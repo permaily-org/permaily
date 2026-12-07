@@ -22,6 +22,11 @@ updates:
       # (scripts/check-release-notes.mjs catches it).
       - dependency-name: conventional-changelog-conventionalcommits
         update-types: ["version-update:semver-major"]
+      # 26 runs on the new @semantic-release/core engine, whose notes push GitHub
+      # rejected on 2026-12-07 ("missing necessary objects"), leaving a tag with
+      # no release. Stay on 25 until 26 is proven elsewhere.
+      - dependency-name: semantic-release
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     target-branch: develop
