@@ -110,7 +110,7 @@ const documentNodes = 5
 // charged at least one for each token in it.
 //
 // The bound is a sum over the stream's tokens, read off the places in
-// x/net/html v0.62.0's parse.go that create a node (TestTheBoundsChecklist
+// x/net/html v0.63.0's parse.go that create a node (TestTheBoundsChecklist
 // lists them): one for each start tag, text, comment and doctype, two more for a <td>
 // or <th> (the tbody and tr it may imply), one more for a <tr> (its tbody),
 // two more for a <col> (its colgroup, and the white space a following text
