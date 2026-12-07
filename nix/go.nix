@@ -32,7 +32,7 @@ let
     pname = "permaily-go-modules";
     version = "0";
     inherit src;
-    vendorHash = "sha256-QwEKYtyFlHmYMoOMrpzaADk4HZxQ4eZIj7jjhaMMdaM=";
+    vendorHash = "sha256-FZ1KeZpCqgcduwYqyd3onfUjfQOE7fVWFl0ssihhiWA=";
   }).goModules;
 
   ldflags = lib.concatStringsSep " " [
