@@ -3,6 +3,10 @@ name: flake-lock
 # Dependabot does not update flake.lock. This opens a weekly PR into develop;
 # CI then shows whether the enclave image is still reproducible and how the
 # PCRs change.
+#
+# The permaily-release app pushes the branch and opens the pull request: the
+# repository does not let GITHUB_TOKEN create pull requests, and one opened
+# with it would not start CI anyway.
 
 on:
   schedule:
@@ -10,19 +14,28 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   update:
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: permaily
+          permission-contents: write
+          permission-pull-requests: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: develop
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - uses: DeterminateSystems/update-flake-lock@da03c0f078bc4b2c37ee4f7e072d34bf8f188bb3 # v29
         with:
+          token: ${{ steps.app-token.outputs.token }}
           base: develop
           branch: build/update-flake-lock
           pr-title: "build: update flake.lock"
