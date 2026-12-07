@@ -48,7 +48,7 @@ let
     outputHashAlgo = "sha256";
     outputHash = {
       x86_64-linux = "sha256-ZufnsQ8lQuu/xqAZmxN7jLQc0j5LJtGQYG0rROBerSU=";
-      aarch64-linux = "sha256-yd9rTgv9gsxx1yL9FMAsrvPxzqmee1M/zKThTRL43m4=";
+      aarch64-linux = "sha256-RkArvR/jIdixYxl9uDR5epsfaOkB5qBTtXPjN0tGJdk=";
     }.${stdenv.hostPlatform.system};
   };
 in
