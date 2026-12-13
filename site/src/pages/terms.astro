@@ -13,7 +13,6 @@ import Legal from '../layouts/Legal.astro';
 >
   <div class="prose">
     <h2>1. Who runs Permaily</h2>
-    {/* TODO LEGAL: the operator's state (Florida) is not confirmed; docs/legal.md. */}
     <p>Permaily is run by one person, {OPERATOR.name}, in {OPERATOR.state}, {OPERATOR.country} (“we”, “us”), not by a company. You can reach us at <a class="link" href={`mailto:${OPERATOR.support}`}>{OPERATOR.support}</a>. How we handle your data is in the <a class="link" href={LINKS.privacy}>privacy policy</a>.</p>
     <p>We wrote these terms ourselves, without a lawyer. This is version <span data-terms-version>{TERMS_VERSION}</span>, and it applies from the date at the top of the page.</p>
 
@@ -86,7 +85,6 @@ import Legal from '../layouts/Legal.astro';
     <p>If we change these terms in a way that matters to you, such as how we use your data or what we’re liable for, we’ll tell you by mail at least 30 days before the change takes effect, and you can delete your account before then. Small changes, such as fixing wording, take effect when published. Each change gets a new version and date at the top of this page.</p>
 
     <h2>14. Law and courts</h2>
-    {/* TODO LEGAL: Florida law and courts depend on the operator's state; docs/legal.md. */}
     <p>These terms, and any dispute about them or the service, are governed by the law of {GOVERNING_LAW} and the federal law of the United States. Disputes go to {COURTS}, unless the law where you live gives you a right to bring them in your own courts that can’t be waived by agreement. There is no arbitration, and nothing here stops you from joining a class action the law allows.</p>
     <p>If part of these terms can’t be enforced, the rest still applies. These terms and the privacy policy are the whole agreement between you and us about the service.</p>
   </div>

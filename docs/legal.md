@@ -5,7 +5,7 @@ Everything here is research by non-lawyers against primary sources (the law itse
 ## Decided (2026-11-12)
 
 - **Operator.** One natural person, Tony Raúl Blanco Fernández, in the United States, operates the service and is the contracting party in the terms and the privacy page. The licensors of the code (`license.md`) are a separate matter and stay as they are. A sole operator with no company is personally liable, with everything they own, for what the service does and for what the terms promise; nothing in the terms changes that, the liability cap only limits what is claimed under the contract and only against someone bound by it (see "Residual risks").
-- **State: Florida, not confirmed.** Taken from a public profile. The pages are written for Florida law and the courts of Florida; every place that depends on it carries the marker `TODO LEGAL` in the code (`site/src/config/legal.ts`, `terms.astro`, `privacy.astro`) and is listed below.
+- The operator’s state, the governing law and the courts were provisional until the owner confirmed Florida for all three on 2026-12-12.
 - **No postal address is published for now.** What that gives up is in "No postal address".
 - **Who can be invited.** Adults (18 and over) in any country, unless the United States sanctions that bind the operator, a US person, forbid serving them. The service is invitation-only because it is closed for now, not to limit where people live. The terms say this in general words, with no list of places, so they do not go stale; the rule the operator follows before each invitation, and the places it covers today, is in "Procedures".
 - **Europe is not excluded by the terms.** Whether and when people in the EU, the EEA, Switzerland and the UK are invited is the operator's choice at the moment of inviting, against "Before inviting anyone in Europe". Inviting someone there before that checklist is met is a risk the operator takes knowingly (see "Residual risks"). The privacy page has a section for a person there, "If you live in Europe": what applies to them, and what is not in place.
@@ -62,7 +62,7 @@ Decided by the owner for the release that composes ADR 0039, 0040 and 0041 (v0.1
 
 Places that depend on something not confirmed. Each is a comment in the code, never text a visitor sees.
 
-- [ ] `site/src/config/legal.ts` `OPERATOR.state`, `GOVERNING_LAW`, `COURTS`; `terms.astro` sections 1 and 14; `privacy.astro` "Who we are": Florida is not confirmed. If the state differs, change these together, and redo "Florida" below for that state's breach law and consumer law.
+- [x] The owner confirmed Florida on 2026-12-12 for the operator’s state, governing law and courts. The existing terms (sections 1 and 14) and privacy page already use these values.
 - [ ] `site/src/config/legal.ts` `OPERATOR`: no postal address (see "No postal address").
 
 ## Engineering items
@@ -104,9 +104,9 @@ Each needs code that is not this document's. Blocking ones first.
 - **Changes to the terms.** Bump `TERMS_VERSION` and `LEGAL_UPDATED`; for a material change, mail every account at least 30 days before (by hand until there is tooling) and, once item 1 is built, ask for acceptance again.
 - **Shutting down.** Mail every account as early as possible, aiming at 30 days, then remove accounts as a deletion would.
 
-## Open questions for the maintainers
+## Questions for the maintainers
 
-1. **Confirm the state.** Florida is assumed. Recommended: confirm it before inviting anyone beyond the maintainers, since the governing law, the courts and the breach procedure depend on it.
+1. **Resolved on 2026-12-12.** The operator is based in Florida. The terms specify Florida law and the state and federal courts in Florida.
 2. **Who owns the marks.** Unregistered rights belong to whoever uses the mark for the service, which is now the operator; the license names two copyright holders. Recommended: a short written assignment or agreement between the operator and the licensors saying who owns "Permaily", before registering it (USPTO, $350 a class, after a clearance search).
 3. **A yearly count of requests from authorities.** The first draft promised it; the pages no longer do, and it stays out until someone owns the task (decided 2026-11-12). Recommended: yes, a line a year, once someone owns it.
 4. **Deleting abandoned accounts.** Microsoft's API Terms 5(c) ask for deletion of all data "when your user ... abandons the account"; nothing deletes an account that stops being used. Recommended: delete after two years without a sign-in, with a notice by mail a month before (item 10).
@@ -158,7 +158,7 @@ Conditions to meet first, not things done. "Europe" means the EU, the EEA, Switz
   - *North Korea.* No general licence for internet services was found on OFAC's North Korea FAQs; the procedure invites nobody there.
   - *Other people's terms.* Microsoft's API Terms 3(b)(17)(3) forbid access "from an embargoed country", whatever OFAC allows; the terms of AWS, OpenAI, Google, GitHub and Meta for those places were not read.
   - *So:* the terms make eligibility depend on sanctions not forbidding the service, in general words, and allow blocking; the invitation procedure applies the rule, and an IP block is not compliance by itself. A person on a list can live anywhere, the United States included.
-- **Florida** (assumed; see TODO LEGAL).
+- **Florida** (confirmed by the owner on 2026-12-12).
   - *Florida Digital Bill of Rights.* A "controller" must, among other conditions, make "in excess of $1 billion in global gross annual revenues" and meet one of the advertising, smart-speaker or app-store tests (Fla. Stat. 501.702(9)(a)). Not met. [Source](https://www.flsenate.gov/Laws/Statutes/2025/501.702).
   - *FDUTPA.* "Unfair or deceptive acts or practices in the conduct of any trade or commerce" are unlawful (501.204(1)), and "trade or commerce" includes "providing, offering, or distributing, whether by sale, rental, or otherwise, of any good or service", including nonprofit activity (501.203(8)). A free service is in scope: a promise on the site that the code does not keep is the main exposure, which is why the pages say only what is built. Sources: [501.204](https://www.flsenate.gov/Laws/Statutes/2025/501.204), [501.203](https://www.flsenate.gov/Laws/Statutes/2025/501.203).
   - *Florida Information Protection Act (501.171).* A "covered entity" includes "a sole proprietorship". "Personal information" includes "a user name or e-mail address, in combination with a password or security question and answer" that would permit access to an online account; Permaily keeps no passwords, so a breach of account data alone is probably not a notifiable breach, but one that exposed sessions or sign-in codes with addresses may be argued to be. Notice to individuals "no later than 30 days after the determination of a breach or reason to believe a breach occurred" ((4)(a)), unless a documented determination of no likely "identity theft or any other financial harm" ((4)(c)); to the Department of Legal Affairs within 30 days for "500 or more individuals in this state" ((3)(a)); to credit reporting agencies for "more than 1,000 individuals at a single time" ((5)); a third-party agent tells the covered entity within 10 days ((6)(a)). Enforced as an unfair practice by the Department, with no private cause of action ((9), (10)). [Source](https://www.flsenate.gov/Laws/Statutes/2025/501.171).
@@ -210,13 +210,12 @@ Largest first.
 1. **Personal, unlimited liability of one person.** The operator is a natural person with no company and no insurance, holding other people's account data and, soon, mail; any claim reaches personal assets, and Microsoft's API Terms add an indemnity.
 2. **Terms accepted before acceptance was recorded.** The accounts made before engineering item 1 (one in production) have no record of acceptance, and the cap, the venue and the eligibility rules may not bind them until they agree at their next visit, which the service asks of them. Since item 1, every account made records the version and the time.
 3. **Releases already published without the GPL source or a valid offer** for the kernel and `nsm.ko` (v0.1.0 to v0.10.0) until item 3; later releases publish no image (ADR 0023).
-4. Florida is assumed, not confirmed: the governing law, courts and breach procedure may be wrong.
-5. **Real mail to OpenAI before zero data retention**, decided against the review's advice (ADR 0020). Since the model opened (v0.15.0) and with connections, OpenAI keeps the text it is sent up to 30 days, and flagged text and a sample of requests for a time it does not state; a breach there, or a demand made to OpenAI, reaches mail that the operator itself cannot read. Disclosed on the privacy page and on `/subprocessors/`, not avoided.
-6. **Inviting someone in Europe before "Before inviting anyone in Europe" is met**: no representative, no impact assessment, a 30-day session cookie with no choice, no notice to senders; complaints and fines under the GDPR or the UK GDPR. The operator's choice at each invitation.
-7. Sanctions: invitations are open to any country, liability does not depend on knowing, and the only control is the invitation check.
-8. No DMCA designated agent, so no safe harbour.
-9. Disclosures of mail content once connections and models open, if item 2 is not built first.
-10. The admin log, the anchors and backups keep identifiers of removed accounts for 400 days, ten years or more, and one day; until an account is removed, the earlier closed epochs of its connection list keep the connections they held (item 15); disclosed, not avoided.
-11. Senders' sensitive data in forwarded mail.
-12. Notices that are dropped (item 5): the account's notices tried once; the notices about connections and receipts after a day of failed attempts, counted on `/status` (`dropped`). A sign-out of every device by the operator or an admin is told since ADR 0041.
-13. **A connection's longer lifetime without 30 days' notice** ("Decided (2026-11-16)"): an existing account holder could say the privacy policy's 90-day promise was changed without the notice the terms promise. Today the only accounts are the founders' and a test account being closed.
+4. **Real mail to OpenAI before zero data retention**, decided against the review's advice (ADR 0020). Since the model opened (v0.15.0) and with connections, OpenAI keeps the text it is sent up to 30 days, and flagged text and a sample of requests for a time it does not state; a breach there, or a demand made to OpenAI, reaches mail that the operator itself cannot read. Disclosed on the privacy page and on `/subprocessors/`, not avoided.
+5. **Inviting someone in Europe before "Before inviting anyone in Europe" is met**: no representative, no impact assessment, a 30-day session cookie with no choice, no notice to senders; complaints and fines under the GDPR or the UK GDPR. The operator's choice at each invitation.
+6. Sanctions: invitations are open to any country, liability does not depend on knowing, and the only control is the invitation check.
+7. No DMCA designated agent, so no safe harbour.
+8. Disclosures of mail content once connections and models open, if item 2 is not built first.
+9. The admin log, the anchors and backups keep identifiers of removed accounts for 400 days, ten years or more, and one day; until an account is removed, the earlier closed epochs of its connection list keep the connections they held (item 15); disclosed, not avoided.
+10. Senders' sensitive data in forwarded mail.
+11. Notices that are dropped (item 5): the account's notices tried once; the notices about connections and receipts after a day of failed attempts, counted on `/status` (`dropped`). A sign-out of every device by the operator or an admin is told since ADR 0041.
+12. **A connection's longer lifetime without 30 days' notice** ("Decided (2026-11-16)"): an existing account holder could say the privacy policy's 90-day promise was changed without the notice the terms promise. Today the only accounts are the founders' and a test account being closed.
