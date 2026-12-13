@@ -184,7 +184,7 @@ About twenty-two and a half weeks (nineteen and a half before step 7's design co
 - ~~Zero data retention approved by OpenAI for the organization (ADR 0020).~~ Not a condition for real users: decided on 2026-11-12 that real mail goes to OpenAI before it is approved, under OpenAI's ordinary retention, disclosed on the privacy page; zero data retention is asked for and stays a residual risk until approved (docs/legal.md).
 - ~~SES out of its sandbox (ADR 0017).~~ Done on 2026-11-11: AWS granted production access in `us-east-2`, 50,000 messages a day and 14 a second.
 - The mailbox's state and every record of F2 whose going back matters stored through `store.Anchored` (ADR 0016). For mailboxes: step 2 (ADR 0026).
-- Whoever can merge into `main` decides what the enclave accepts: require two-factor sign-in in the GitHub organization and a second person's review (docs/threat-model.md).
+- The GitHub organization requires two-factor authentication as of 2026-12-13 UTC. A second person's review still needs to be required before merging into `main` (docs/threat-model.md).
 
 ## F2: lessons to apply
 

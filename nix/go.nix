@@ -10,15 +10,15 @@
 { lib, stdenvNoCC, buildGoModule, fetchurl, rev, subPackage, goarch, web ? null }:
 
 let
-  goVersion = "1.26.11";
+  goVersion = "1.26.12";
   goToolchain = {
     x86_64-linux = fetchurl {
       url = "https://go.dev/dl/go${goVersion}.linux-amd64.tar.gz";
-      hash = "sha256-mEn04E7jUwNxTjT7w6yKtE6j5EipWqGC+R47m3nHEOw=";
+      hash = "sha256-Yl5rP3Fwh2ZFqYCpxYE8G7qLMYK6LQbwArjcu1mbnx8=";
     };
     aarch64-linux = fetchurl {
       url = "https://go.dev/dl/go${goVersion}.linux-arm64.tar.gz";
-      hash = "sha256-bC8ptFi1rdCDXxi3dvaciIGm2IQo8UhKbaVXVeYgdX4=";
+      hash = "sha256-+dF7GjVop0z1/1GfQ95k3WuQRg+w/IdTJLPfirqZFCg=";
     };
   }.${stdenvNoCC.buildPlatform.system};
 
@@ -32,7 +32,7 @@ let
     pname = "permaily-go-modules";
     version = "0";
     inherit src;
-    vendorHash = "sha256-QwEKYtyFlHmYMoOMrpzaADk4HZxQ4eZIj7jjhaMMdaM=";
+    vendorHash = "sha256-N9epuYzc+preFqdnIjqkDCMG5fCeJQR5MQRgsPV+Nkw=";
   }).goModules;
 
   ldflags = lib.concatStringsSep " " [
