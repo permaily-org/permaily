@@ -2,7 +2,7 @@ module github.com/permaily-org/permaily
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.49.0
@@ -21,7 +21,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261105095718-a1058eb15227
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/text v0.44.0
 )
 
