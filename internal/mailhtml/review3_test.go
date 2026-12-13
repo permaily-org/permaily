@@ -311,8 +311,8 @@ func TestReviewThirdCTheDrawnNameMakesThePartUnreadable(t *testing.T) {
 // insideLink are the declarations everything inside a kept link carries
 // but its images, with !important (ADR 0026, "What each link carries"):
 // what a holder carries, so nothing inside collapses or clips the link,
-// and square corners.
-var insideLink = append(slices.Clone(ancestorHolds), "border-radius:0!important")
+// automatic width and square corners.
+var insideLink = append(slices.Clone(ancestorHolds), "border-radius:0!important", "width:auto!important")
 
 // D: an element inside a link could collapse it: a span made an inline
 // block of no width and a hidden overflow left the link's box zero wide in
@@ -350,7 +350,8 @@ func TestReviewThirdDNothingInsideALinkCollapsesIt(t *testing.T) {
 	// wider than the frame.
 	_, out := renderOK(t, input(`<a href="https://a.example"><img id="i" src="`+dataURI("image/png", pngImage(t, 4, 4, true))+`" width="40" style="width:40px"></a>`))
 	style, _ := styleOf(t, out, "i")
-	if strings.Contains(style, "min-width") || strings.Contains(style, "max-width") || !strings.Contains(style, "border-radius:0!important") {
+	if !strings.Contains(style, "width:40px") || strings.Contains(style, "width:auto") ||
+		strings.Contains(style, "min-width") || strings.Contains(style, "max-width") || !strings.Contains(style, "border-radius:0!important") {
 		t.Errorf("an image inside a link: %q", style)
 	}
 }
