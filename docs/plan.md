@@ -6,7 +6,7 @@ What is built, what comes next and how the planned parts are designed. Current a
 
 - **F0** (deployed): verifiable hello end to end.
 - **F1 inbox** (deployed with v0.2.0 on 2026-11-10): MX inside the enclave, encrypted storage, KMS bound to attestation, one test mailbox (ADR 0009).
-- **F2** (deployed with v0.18.0 on 2026-11-21; left: the designer's review of the words, the owner's guided session and the checks before real users): accounts, mailboxes per account, connections with queries that a person approves, rules, receipts, the API and remote MCP (ADR 0017 to 0020). Deciding by meaning, which was F3, is part of it.
+- **F2** (deployed with v0.18.0 on 2026-11-21; left: the wording follow-ups in docs/design.md, the owner's guided session and the checks before real users): accounts, mailboxes per account, connections with queries that a person approves, rules, receipts, the API and remote MCP (ADR 0017 to 0020). Deciding by meaning, which was F3, is part of it.
 - **F3** (next): what F2 leaves out: reaching mail through a provider's API instead of forwarding (designed in ADR 0042, proposed), more languages, limits and paid plans.
 - **F4**: per-agent inboxes, a private inbox, scaling (NLB TCP passthrough, ASG), CT and Rekor monitoring in the verifier.
 
@@ -148,7 +148,7 @@ Step 8's rest, the activity screen and the CSV export, designed in ADR 0041 (202
 - [x] The design, the contract and the seams: ADR 0041; `Receipt` and `readReceipt` in `web/src/lib/api.ts`, read against the receipts service's golden documents and null for any shape the screen cannot use; `CSV_COLUMNS`, `csvCell`, `csvRow`, `EXPORT_PART_BYTES` and the files' names in `web/src/lib/csv.ts` (2026-11-20; revised after the design review the same day). The web app's build is byte for byte the same.
 - [x] **5. The activity screen.** The rows, filters and pages, a receipt's panel, the verdicts, the head, the states, the limited shell, the link from a connection's page (E1 to E11), and `readReceipt`'s nested lists normalized at every depth (the re-review's finding 5) (2026-11-20). Both downloads in the limited shell come with 6.
 - [x] **6. The export.** The CSV's rows from the walk, both downloads in parts of 16 MiB with a manifest past that, the names, the offline check of the JSON download and of its parts joined (E12 to E18), and both downloads in the limited shell (E10's) (2026-11-20).
-- [ ] The words of the screen reviewed with the designer (the owner's).
+- [x] Reviewed the wording of the activity and receipt screens on 2026-12-12. The owner accepted a copy review without an external design review.
 
 Step 7 (rules) has a prerequisite from ADR 0028's design review: before any rule that protects relies on a kept answer of the model, rule-mode answers must be rollback resistant (`store.Anchored`, or a commitment that tells a decision never made from one lost), failing closed when a prior decision cannot be recovered. Today whoever writes the table can delete or put back a kept answer, which forces a new ask; for a query that is harmless, for a protecting rule it could release a message after a silent change of the model (ADR 0028, "What it guarantees", finding 1). Step 5 meets it for every rule that protects, the default rule first: a rule's model-dependent decision is begun in a strict anchored record of the mailbox's day before the model is asked, settled after, and a decision whose settlement was lost, or a record that cannot be read, holds the message (ADR 0031, "Holds that cannot be undone").
 
@@ -175,7 +175,7 @@ Step 9's notices, designed in ADR 0041 (2026-11-20, with step 8's rest): seven n
 - [x] **4. Receipts.** An incident's notice, once a day per account (E34) (2026-11-20).
 - [x] **7. The image.** The composition (`cmd/permaily-enclave/notices.go`: the queue over the table and the root secret's key, accounts as its Deliverer, its runner in every enclave, the queue given to accounts, connections and receipts), `/status`'s `mail.notices` and `permaily-verify`'s counts and warnings, `TestMailEndToEnd`'s notices, the threat model, data, operations, legal, ADR 0017's "Notices by mail" and the privacy page (E27, E29, E40) (2026-11-20; the privacy page's words for the owner's review).
 - [x] The staging check (E41) and the release, with ADR 0039's and 0040's images. The staging check passed (#205), its human half (the notices in Gmail on the web and a phone, the CSV in a spreadsheet) left to the owner. Released in v0.18.0 (release pull request #209, commit `1e7ad66`) and in production since 2026-11-21, replacing v0.17.0.
-- [ ] The words of every message reviewed with the designer (the owner's), with the notices of ADR 0017 and 0026.
+- [x] Reviewed the 65 transactional mail fixtures, including the notices of ADR 0017 and 0026, on 2026-12-12. The owner accepted a copy review without an external design review. See the follow-ups in docs/design.md.
 
 About twenty-two and a half weeks (nineteen and a half before step 7's design counted words, removing by meaning and its evals). Steps 3 and 4 do not depend on 1 and 2, and can go first if seeing `about` work early is worth more than having accounts.
 

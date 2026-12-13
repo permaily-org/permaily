@@ -743,7 +743,7 @@ var (
 	descendantOwned = set("color", "background", "background-color", "font-size", "font", "line-height",
 		"display", "letter-spacing", "word-spacing", "text-indent", "vertical-align", "border-radius",
 		"border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius")
-	descendantSizing = set("height", "max-height", "max-width", "min-width", "overflow", "overflow-x", "overflow-y")
+	descendantSizing = set("width", "height", "max-height", "max-width", "min-width", "overflow", "overflow-x", "overflow-y")
 )
 
 // descendantStyle is the style of an element inside a link: its own
@@ -751,7 +751,9 @@ var (
 // square corners and a display of its own that a rule cannot set to none,
 // and, but on an image, what a holder carries, so that nothing inside a
 // link clips or collapses it (ADR 0026, "What each link carries"). An image
-// keeps its own sizes, within the frame's max-width of 100%.
+// keeps its own sizes, within the frame's max-width of 100%. Safari can
+// size an inline-block link to zero from its child's width:0 even when
+// min-width:min-content gives the child a box. Reset that width too.
 func descendantStyle(decls []cssDecl, image bool) string {
 	var kept []cssDecl
 	display := "revert"
@@ -774,7 +776,7 @@ func descendantStyle(decls []cssDecl, image bool) string {
 	s.WriteString(display)
 	s.WriteString("!important")
 	if !image {
-		s.WriteString(";" + holderForced)
+		s.WriteString(";width:auto!important;" + holderForced)
 	}
 	return s.String()
 }

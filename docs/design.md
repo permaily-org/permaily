@@ -50,6 +50,16 @@ The one exception to the tokens. A button that signs in with a provider shows th
 
 `scripts/check-design-system.ts` (part of `make check`) fails on raw color values outside `packages/ui/colors.css` and the providers' marks, on a colour in the mail's templates that is not a token's value, (the `.tsx` and `.css` files directly in `web/src/components/brands/`), and on em dashes used as punctuation in copy. It first runs fixed cases that show the exception lets nothing else through: a colour anywhere else in the app, in a folder below `brands/` or next to it, or in the site still fails. A line containing `design-check-ignore` is skipped.
 
+## F2 wording review (2026-12-12)
+
+The review covered the account, forwarding, inbox, consent, connection, rule and activity flows and the 65 sample messages in `packages/mail/fixtures`. The consent screen explains that revocation cannot recall mail an app already read. Keep that warning. The following changes are proposed for a later copy edit.
+
+- [ ] In the new mailbox notice, replace the claim that only the owner can read mail. Suggested wording is “You can read forwarded mail in Permaily. Apps you authorize can read the messages your rules allow.”
+- [ ] In Accounts, distinguish verification of the sender from confirmation of forwarding. “Google sent this request. Forwarding is still off until you confirm it in Gmail.” Make clear that a verified request can still be unexpected.
+- [ ] On the connection page, use “can read” for a permission. Reserve “read” for a recorded access in Activity. Keep the selected mailbox, date range and rule restrictions next to the permission.
+- [ ] In connection approval and renewal notices, replace “the mail it allows until it ends” and “keeps reading the mail it reads now” with “This app can read mail within the permissions below until the end date, unless you revoke access sooner.”
+- [ ] In the deletion notice, distinguish removal of the account and mail from the separate retention of integrity records and administrative logs described in the privacy policy.
+
 ## TODO
 
 - [ ] Look at the mail in real clients: Gmail (web, Android, iOS, which invert colours on their own), Apple Mail, Outlook for Windows and Outlook.com. Only Chromium was tried (ADR 0025).

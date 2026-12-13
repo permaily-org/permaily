@@ -20,9 +20,7 @@ export const LEGAL_UPDATED = '21 November 2026';
 // (license.md) are a separate matter.
 export const OPERATOR = {
   name: 'Tony Raúl Blanco Fernández',
-  // TODO LEGAL: the state is taken from a public profile and not confirmed.
-  // If it is not Florida, change STATE, GOVERNING_LAW, COURTS and the Florida
-  // sections of docs/legal.md together.
+  // The owner confirmed the state, governing law and courts on 2026-12-12.
   state: 'Florida',
   country: 'the United States',
   // TODO LEGAL: no postal address is published for now (docs/legal.md, "No
@@ -32,7 +30,6 @@ export const OPERATOR = {
   security: 'security@permaily.com',
 };
 
-// TODO LEGAL: Florida, see OPERATOR.state.
 export const GOVERNING_LAW = 'the State of Florida';
 export const COURTS = 'the state and federal courts located in Florida';
 
