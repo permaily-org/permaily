@@ -1,14 +1,23 @@
 # MCP compatibility
 
-How each MCP client connects to `mcp.permaily.com` (F2, ADR 0030). Every row must be tested against production (or a staging image on the production hosts) and dated. The MCP server is designed, not built: what is known so far comes from the spike of ADR 0030 (2026-11-16), a prototype run against the real clients through a public tunnel.
+How each MCP client connects to `mcp.permaily.com` (F2, ADR 0030). Every row must be tested against production (or a staging image on the production hosts) and dated. The spike of ADR 0030 (2026-11-16) used a prototype through a public tunnel. The December checks used the production service with a dedicated synthetic mailbox.
 
 | Client | Registration | Protocol version | Scope step-up | Status |
 |---|---|---|---|---|
 | Claude Code 2.1.325 | CIMD `https://claude.ai/oauth/claude-code-client-metadata`, PKCE S256, `resource=`; loopback redirect on any port; no client authentication | 2026-07-28 for MCP calls (no `initialize`, no session); 2025-11-25 in its discovery requests | Says to run `/mcp`; the next login asks for the union of scopes and revokes its old tokens first | Spike, 2026-11-16 (not production) |
 | Codex CLI 0.169.0 | CIMD `https://chatgpt.com/oauth/codex/client.json`, PKCE S256, `resource=`; loopback redirect; no client authentication | 2025-06-18 (`initialize`); unauthenticated probes 2024-11-05 | Never: the tool fails; `codex mcp login --scopes …` asks for everything up front | Spike, 2026-11-16 (not production); its refresh succeeded on a `304 Not Modified` from chatgpt.com |
-| Claude.ai custom connector | CIMD `https://claude.ai/oauth/mcp-oauth-client-metadata` (published), redirect `https://claude.ai/api/mcp/auth_callback`, no client authentication | to observe | to observe | not tested: the owner's guided session (ADR 0030) |
+| Codex CLI 0.177.4 (app server) | Built-in OAuth login with a loopback callback | not captured | The call failed with a scope error and no new consent screen | Production, 2026-12-13 UTC. Search and read succeeded. After revocation the client reported `notLoggedIn`. |
+| Claude.ai custom connector | CIMD `https://claude.ai/oauth/mcp-oauth-client-metadata` (published), redirect `https://claude.ai/api/mcp/auth_callback`, no client authentication | not captured | Offered to reconnect for more permission | Production, 2026-12-13 UTC. Search and read succeeded. The client refused a fresh call after revocation. |
 | Claude Desktop | expected to be Claude.ai's connector | to observe | to observe | not tested: the owner's guided session |
-| ChatGPT | CIMD `https://chatgpt.com/oauth/client.json` or `https://chatgpt.com/oauth/chatgpt/client.json` (both published), both declaring `private_key_jwt` with `https://chatgpt.com/oauth/jwks.json` | to observe | expected never | not tested: the owner's guided session, which also shows whether it sends a client assertion |
+| ChatGPT | CIMD `https://chatgpt.com/oauth/client.json` or `https://chatgpt.com/oauth/chatgpt/client.json` (both published), both declaring `private_key_jwt` with `https://chatgpt.com/oauth/jwks.json` | not captured | Asked to reconnect, describing the connection as expired | Production, 2026-12-13 UTC. OAuth, search and read succeeded. After revocation it prompted to reconnect. The token exchange was not inspected. |
+
+## Synthetic mailbox check on v0.18.4
+
+Claude.ai (incognito), ChatGPT (temporary chat) and Codex each had a separate grant for new mail. The owner could see two synthetic deliveries forwarded by a Gmail filter. All three clients saw only the permitted delivery and returned the reference from its body. A subject rule held back the other delivery. No client obtained the attachment without permission. Codex also found a formatted delivery and neither of two security messages. The operator revoked all three grants and checked that each client lost access within a minute. The forwarding filter and its destination were removed, with the previous forwarding configuration unchanged.
+
+This covers part of ADR 0030's guided session. Claude Desktop and Claude Code, an extended grant, refresh after expiry, a second device, model unavailability and revoking a transfer across two enclaves remain unverified in this run.
+
+## Earlier observations
 
 Earlier expectations came from Portifact's production tests on 2026-11-08 (same clients, same flows); see [decisions/0007-oauth-server.md](decisions/0007-oauth-server.md), superseded by [decisions/0030-connections-and-the-authorization-server-how.md](decisions/0030-connections-and-the-authorization-server-how.md).
 
