@@ -247,6 +247,19 @@ describe('E2: every kind of receipt, and one this app cannot read', () => {
     expect(rowSaying('Refused a request').textContent).toContain('Refused')
     expect(rowSaying('A device ended').textContent).toContain('Permaily ended it')
   })
+
+  it('names no app and no way in for a change of rules, which the person made in the app', async () => {
+    // Seen in production on 2026-12-14: a `rules` receipt (no vendor, no resource) said "Through: The API, for apps".
+    signedIn().on(firstPage, ok(pageOf([linkOf(3, [receiptOf('rules')])])))
+    await openActivity()
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    const shown = screen.getByRole('complementary', { name: 'Receipt' }).textContent ?? ''
+    expect(shown).not.toContain('The API, for apps')
+    expect(shown).not.toContain('MCP, for agents')
+    expect(panel().queryByText('Through')).toBeNull()
+    expect(panel().queryByText('App')).toBeNull()
+    await expectAccessible()
+  })
 })
 
 describe('E3: what the walk found, in words', () => {

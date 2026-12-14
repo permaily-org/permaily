@@ -271,6 +271,9 @@ function Consent({ consent: c, known }: { consent: api.ReceiptConsent; known: Kn
 
 /** Why it was allowed: the connection, the vendor, the resource, the device, and the search in words on a press. */
 function Allowed({ receipt: r, known }: { receipt: api.Receipt; known: Known }) {
+  // A change of rules is the person's own, made in the app: no app asked and no way in was used (vendor and resource
+  // are empty), so there is nothing to say why it was allowed.
+  if (!r.connection && !r.vendor && r.resource !== 'api' && r.resource !== 'mcp') return null
   const listed = r.connection ? known.connections.get(r.connection) : undefined
   const search = r.formulas.find((f) => f.role === 'search' && f.formula)?.formula
   return (
