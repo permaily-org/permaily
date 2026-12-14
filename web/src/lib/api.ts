@@ -445,10 +445,21 @@ export type ConnectionPart = 'sender' | 'subject' | 'body' | 'attachments'
 export type ConnectionResource = 'api' | 'mcp'
 
 /**
- * Who asks: the host of its document's URL, and the owner the image's list names for it. Nothing else of a vendor is
- * believed; `client_name` is its own claim.
+ * Who asks: the host of its document's URL, and the owner and product the image's list names for it. Nothing else of
+ * a vendor is believed; `client_name` is its own claim.
  */
-export type ConnectionVendor = { domain: string; verified?: string }
+export type ConnectionVendor = { domain: string; verified?: string; product?: string }
+
+/**
+ * How a verified vendor is named, as the notices name it (ADR 0041, choice 9): "Claude, by Anthropic", or "An app by
+ * Anthropic" when the image's list gives it no product; undefined for a vendor Permaily hasn't verified.
+ */
+export function verifiedName(vendor: ConnectionVendor): string | undefined {
+  if (!vendor.verified) return undefined
+  return vendor.product
+    ? `${vendor.product}, by ${vendor.verified}`
+    : `An app by ${vendor.verified}`
+}
 
 /** New mail only (from the approval, `at` then set in a connection), mail since `at`, or with neither all the mail kept. */
 export type MailSince = { new: boolean; at?: string }

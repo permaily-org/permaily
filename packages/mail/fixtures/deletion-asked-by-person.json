@@ -5,7 +5,7 @@
   "blocks": [
     {
       "kind": "lead",
-      "text": "You asked to delete your Permaily account. It will be removed, with everything in it, on 19 November 2026, 09:30 UTC."
+      "text": "You asked to delete your Permaily account. The account will be removed, and the mail in it deleted, on 19 November 2026, 09:30 UTC."
     },
     {
       "kind": "facts",
@@ -21,6 +21,10 @@
           "machine": true
         }
       ]
+    },
+    {
+      "kind": "paragraph",
+      "text": "Some records are kept apart from the account, as the privacy policy says: integrity records of its changes, which hold no address or mail, for up to ten years, and, if an admin acted on the account, the admin log's entries that name it, for 400 days."
     },
     {
       "kind": "paragraph",

@@ -310,7 +310,7 @@ describe('E16: the downloads, on the screen', () => {
       .split('\r\n')
       .slice(1, -1)
       .map((line) => line.split('","')[7])
-    expect(verified).toEqual(['Anthropic', 'Anthropic', ''])
+    expect(verified).toEqual(['Claude, by Anthropic', 'Claude, by Anthropic', ''])
   })
 })
 
@@ -417,7 +417,7 @@ describe('both downloads on the Activity screen', () => {
   it('saves the record for checking and as a spreadsheet', async () => {
     signedIn()
     const csv = await bothWork()
-    expect(csv).toContain('"Anthropic"')
+    expect(csv).toContain('"Claude, by Anthropic"')
   })
 
   it('both work in the limited shell while the account is closing (E10)', async () => {

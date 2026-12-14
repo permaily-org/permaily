@@ -72,7 +72,7 @@ describe("an account's mailboxes", () => {
       .getAllByRole('listitem')
       .map((row) => row.textContent)
     expect(rows).toEqual([
-      'mbx_receivingReceiving. Keeps mail 90 days. Google confirmed its Gmail account.Added 6 Mar 2026, receiving since 7 Mar 2026Pause mailbox',
+      'mbx_receivingReceiving. Keeps mail 90 days. Google verified its Gmail account.Added 6 Mar 2026, receiving since 7 Mar 2026Pause mailbox',
       'mbx_pausedPaused since 12 Nov 2026, 09:30 UTC. Keeps mail 30 days.Added 6 Mar 2026Resume mailbox',
       "mbx_unreadableUnreadable. What Permaily stores for it can't be read: it accepts no mail and nobody can open it.Added 6 Mar 2026",
     ])

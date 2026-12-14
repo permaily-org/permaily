@@ -361,7 +361,7 @@ func TestE35AQueueThatFailsFailsNoSignOut(t *testing.T) {
 func TestE38NoticesAboutConnectionsHoldNoCodeLinkOrToken(t *testing.T) {
 	ctx := context.Background()
 	hostile := []string{"permaily-security.example", "xn--pymal-ksa.com", "login.permaily.com.evil.example", "a1234567.example"}
-	verified := map[string]string{"claude.ai": "Anthropic", "chatgpt.com": "OpenAI"}
+	verified := map[string]string{"claude.ai": "Claude, by Anthropic", "chatgpt.com": "ChatGPT, by OpenAI"}
 	var (
 		link   = regexp.MustCompile(`(?i)://|https?:|www\.|[#?&=]|token|attempt`)
 		digits = regexp.MustCompile(`\d{5,}`)
@@ -402,7 +402,7 @@ func TestE38NoticesAboutConnectionsHoldNoCodeLinkOrToken(t *testing.T) {
 					t.Errorf("%s names %q:\n%s", kind, name, text)
 				}
 			}
-			if owner, ok := verified[n.Facts.Vendor]; ok && !strings.Contains(text, "App: An app by "+owner+" ("+n.Facts.Vendor+")") {
+			if named, ok := verified[n.Facts.Vendor]; ok && !strings.Contains(text, "App: "+named+" ("+n.Facts.Vendor+")") {
 				t.Errorf("%s does not name the verified vendor:\n%s", kind, text)
 			}
 			if _, ok := verified[n.Facts.Vendor]; !ok && n.Facts.Vendor != "" && !strings.Contains(text, "App: An app Permaily hasn't verified") {

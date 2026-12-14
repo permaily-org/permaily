@@ -21,32 +21,64 @@ import (
 	"github.com/permaily-org/permaily/internal/oauth"
 )
 
-// Owner is a verified vendor: the exact host of its client_id URLs and who it
-// is. A client_id whose host is Domain carries the mark and Name; no other
-// host does, a subdomain of it included.
+// Owner is a verified vendor: the exact host of its client_id URLs, who it
+// is, and the product a person knows its apps on that host by. A client_id
+// whose host is Domain carries the mark, Name and Product; no other host
+// does, a subdomain of it included.
 type Owner struct {
 	Domain string
 	Name   string
+	// Product is "" when the vendor's apps on Domain share no one name a
+	// person would know them by: Named then says "An app by" Name.
+	Product string
 }
 
-// verified is the list in the image (the owner's decision 3, 2026-11-16):
-// Claude Code, Claude.ai and Claude Desktop publish their documents on
-// claude.ai; ChatGPT and Codex on chatgpt.com. A change of it is a change of
-// the image, and of ADR 0030.
+// verified is the list in the image (the owner's decision 3, 2026-11-16;
+// products the owner's decision of 2026-12-13, ADR 0041 choice 9): Claude
+// Code, Claude.ai and Claude Desktop publish their documents on claude.ai;
+// ChatGPT and Codex, which is ChatGPT's, on chatgpt.com. A change of it is a
+// change of the image, and of ADR 0030.
 var verified = []Owner{
-	{Domain: "claude.ai", Name: "Anthropic"},
-	{Domain: "chatgpt.com", Name: "OpenAI"},
+	{Domain: "claude.ai", Name: "Anthropic", Product: "Claude"},
+	{Domain: "chatgpt.com", Name: "OpenAI", Product: "ChatGPT"},
+}
+
+// Named is how a person is told who a verified vendor is: "Claude, by
+// Anthropic", or "An app by Anthropic" when it has no Product.
+func (o Owner) Named() string {
+	if o.Product == "" {
+		return "An app by " + o.Name
+	}
+	return o.Product + ", by " + o.Name
+}
+
+// Named is the name of domain's vendor (Owner.Named) when the image's list
+// names it; "" and false otherwise, which a caller words as a vendor
+// Permaily has not verified, never by its domain or what it calls itself.
+func Named(domain string) (string, bool) {
+	o, ok := Find(domain)
+	if !ok {
+		return "", false
+	}
+	return o.Named(), true
 }
 
 // Verified is who owns domain, the host of a client_id URL in lower case as
 // an A-label, when the image's list names it; "" and false otherwise.
 func Verified(domain string) (string, bool) {
+	o, ok := Find(domain)
+	return o.Name, ok
+}
+
+// Find is the image's list's entry for domain, as Verified compares it; the
+// zero Owner and false for a domain it does not name.
+func Find(domain string) (Owner, bool) {
 	for _, o := range verified {
 		if o.Domain == domain {
-			return o.Name, true
+			return o, true
 		}
 	}
-	return "", false
+	return Owner{}, false
 }
 
 // List is the verified vendors, for /status, in the image's order.

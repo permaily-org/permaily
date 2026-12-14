@@ -206,3 +206,18 @@ describe('the person’s connections', () => {
     })
   })
 })
+
+describe('verifiedName: how a verified vendor is named (ADR 0041, choice 9)', () => {
+  it('names it by its product and owner, by its owner without a product, and not at all unverified', () => {
+    expect(
+      api.verifiedName({ domain: 'claude.ai', verified: 'Anthropic', product: 'Claude' }),
+    ).toBe('Claude, by Anthropic')
+    expect(
+      api.verifiedName({ domain: 'chatgpt.com', verified: 'OpenAI', product: 'ChatGPT' }),
+    ).toBe('ChatGPT, by OpenAI')
+    expect(api.verifiedName({ domain: 'example.org', verified: 'Example' })).toBe(
+      'An app by Example',
+    )
+    expect(api.verifiedName({ domain: 'claude-ai.example', product: 'Claude' })).toBeUndefined()
+  })
+})

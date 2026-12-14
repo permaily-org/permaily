@@ -41,7 +41,7 @@ async function openConnection(c: Record<string, unknown>) {
     .on('GET /api/v1/connections', ok({ connections: [c] }))
     .on('GET /api/v1/connections/con_tripapp', ok(c))
   const opened = await open('/connections/trips.example/con_tripapp')
-  await screen.findByRole('heading', { level: 1, name: /reads your mail\.$/ })
+  await screen.findByRole('heading', { level: 1, name: /can read your mail\.$/ })
   return opened
 }
 
@@ -155,7 +155,7 @@ describe('K55: the webhook on the connection’s page', () => {
       .on('GET /api/v1/connections', ok({ connections: [gone] }))
       .on('GET /api/v1/connections/con_tripapp', ok(gone))
     await open('/connections/trips.example/con_tripapp')
-    await screen.findByRole('heading', { level: 1, name: 'Trip App no longer reads your mail.' })
+    await screen.findByRole('heading', { level: 1, name: 'Trip App can no longer read your mail.' })
     expect(row('State')).toContain('Ended with the connection')
     expect(section().queryByRole('button')).toBeNull()
     expect(section().queryByText('Next')).toBeNull()
@@ -238,7 +238,7 @@ describe('K55: the webhook on the connection’s page', () => {
       .on('GET /api/v1/connections', ok({ connections: [withWebhook()] }))
       .on('GET /api/v1/connections/con_tripapp', ok(withWebhook()))
     const { user } = await open('/connections/trips.example/con_tripapp')
-    await screen.findByRole('heading', { level: 1, name: /reads your mail\.$/ })
+    await screen.findByRole('heading', { level: 1, name: /can read your mail\.$/ })
     // The limited shell: no renewing, but revoking and turning the webhook off.
     expect(screen.queryByRole('button', { name: named('Renew Trip App') })).toBeNull()
     await user.click(

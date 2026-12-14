@@ -69,7 +69,7 @@ describe('V62: the connections under unagreed terms', () => {
       .on('POST /api/v1/connections/con_claudecode/devices/dev_two/revoke', ok(withoutTwo))
       .on('POST /api/v1/connections/con_claudecode/revoke', ok(revoked))
     const { user } = await open('/connections/claude.ai/con_claudecode')
-    await screen.findByRole('heading', { level: 1, name: 'Claude Code reads your mail.' })
+    await screen.findByRole('heading', { level: 1, name: 'Claude Code can read your mail.' })
     expect(screen.queryByRole('button', { name: /^Renew/ })).toBeNull()
     await expectAccessible()
 
@@ -82,7 +82,10 @@ describe('V62: the connections under unagreed terms', () => {
     await user.click(screen.getByRole('button', { name: named('Revoke Claude Code') }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Revoke Claude Code?' }))
     await user.click(dialog.getByRole('button', { name: 'Revoke' }))
-    await screen.findByRole('heading', { level: 1, name: 'Claude Code no longer reads your mail.' })
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Claude Code can no longer read your mail.',
+    })
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 })),
     )
@@ -132,7 +135,7 @@ describe('V62: the connections under unagreed terms', () => {
     await screen.findByRole('heading', { level: 1, name: '1 connection.' })
     expect(screen.getByRole('region', { name: 'The terms changed' })).toBeTruthy()
     await open('/Connections/claude.ai/con_claudecode/')
-    await screen.findByRole('heading', { level: 1, name: 'Claude Code reads your mail.' })
+    await screen.findByRole('heading', { level: 1, name: 'Claude Code can read your mail.' })
     expect(screen.getByRole('region', { name: 'The terms changed' })).toBeTruthy()
   })
 
@@ -156,7 +159,7 @@ describe('V62: the connections under unagreed terms', () => {
       .on('GET /api/v1/connections', ok({ connections: [claude] }))
       .on('GET /api/v1/connections/con_claudecode', ok(claude))
     await open('/connections/claude.ai/con_claudecode')
-    await screen.findByRole('heading', { level: 1, name: 'Claude Code reads your mail.' })
+    await screen.findByRole('heading', { level: 1, name: 'Claude Code can read your mail.' })
     expect(screen.getByRole('navigation', { name: 'Main' })).toBeTruthy()
     expect(screen.queryByRole('region', { name: 'The terms changed' })).toBeNull()
     expect(screen.getByRole('button', { name: named('Renew Claude Code') })).toBeTruthy()

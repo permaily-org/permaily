@@ -73,15 +73,15 @@ describe('the overview', () => {
     // The connections that read mail now, each opening its own page; the ended one is on the Connections page.
     expect(rows('Your connections')).toEqual([
       [
-        'Claude Codeclaude.aiMCP, for agentsReads: All mail',
+        'Claude Codeclaude.aiMCP, for agentsCan read: All mail',
         '/connections/claude.ai/con_claudecode',
       ],
       [
-        'Trip Apptrips.exampleThe API, for appsReads: Flight and hotel bookings',
+        'Trip Apptrips.exampleThe API, for appsCan read: Flight and hotel bookings',
         '/connections/trips.example/con_tripapp',
       ],
       [
-        'claude.aiclaude.aiMCP, for agentsReads: All mailGets no mail now',
+        'claude.aiclaude.aiMCP, for agentsCan read: All mailGets no mail now',
         '/connections/claude.ai/con_quiet',
       ],
     ])
@@ -123,7 +123,7 @@ describe('the overview', () => {
     expect(rows('Your rules')).toEqual([
       ['Sign-in and securityHolds the email back. Every connection.', '/rules'],
     ])
-    expect(await screen.findByText(/^No app or agent reads your mail\./)).toBeTruthy()
+    expect(await screen.findByText(/^No app or agent can read your mail\./)).toBeTruthy()
     expect(screen.queryByRole('list', { name: 'Your connections' })).toBeNull()
     expect(screen.queryByRole('list', { name: 'Your mailboxes' })).toBeNull()
     await expectAccessible()
@@ -136,7 +136,7 @@ describe('the overview', () => {
       .on('GET /api/v1/rules', ok(ruleListOf([], { on: false })))
       .on('GET /api/v1/connections', ok({ connections: [ended] }))
     await openOverview()
-    expect(await screen.findByText(/^No app or agent reads your mail\./)).toBeTruthy()
+    expect(await screen.findByText(/^No app or agent can read your mail\./)).toBeTruthy()
     await screen.findByRole('list', { name: 'Your rules' })
     expect(rows('Your rules')).toEqual([
       ['Sign-in and securityHolds the email back. Every connection.Off', '/rules'],
@@ -193,7 +193,7 @@ describe('the sample screens are gone', () => {
       await screen.findByRole('heading', { level: 1, name: 'Overview' })
       await waitFor(() => expect(current().startsWith('/')).toBe(true))
       if (!path.startsWith('/?')) expect(current()).toBe('/')
-      expect(await screen.findByText(/^No app or agent reads your mail\./)).toBeTruthy()
+      expect(await screen.findByText(/^No app or agent can read your mail\./)).toBeTruthy()
       expect(screen.queryByText(/Nothing can read your mail|Connect an agent/)).toBeNull()
     })
   }

@@ -149,7 +149,7 @@ describe('U32: a connection’s page lists the rules that apply to it', () => {
       .on('GET /api/v1/connections', ok({ connections: [c] }))
       .on(`GET /api/v1/connections/${c.id as string}`, ok(c))
     await open(`/connections/${(c.vendor as { domain: string }).domain}/${c.id as string}`)
-    await screen.findByRole('heading', { level: 1, name: /reads your mail\.$/ })
+    await screen.findByRole('heading', { level: 1, name: /can read your mail\.$/ })
     return within(screen.getByRole('region', { name: 'Your rules apply first' }))
   }
 

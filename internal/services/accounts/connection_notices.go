@@ -23,12 +23,15 @@ import (
 // What a notice may say is ADR 0017's, applied to connections: fixed words;
 // no code, link, token or identifier; nothing a person typed; and nothing a
 // vendor chose. A vendor is named only when the image's verified list names
-// it (vendors.Verified); any other is "An app Permaily hasn't verified",
+// it (vendors.Named: "Claude, by Anthropic (claude.ai)"); any other is "An
+// app Permaily hasn't verified",
 // never its domain, which a vendor chooses. The parts, the resource and who
 // signed devices out are worded from fixed lists: one Deliver does not know
 // is notices.ErrInvalid, never interpolated.
 //
-// The words are a first draft, to review with the designer (ADR 0041).
+// The words are ADR 0041's, as the wording review of 2026-12-12 changed them
+// (docs/design.md, "F2 wording review"): a connection "can read" mail within
+// its permissions; "read" is for an access Activity records.
 
 var _ notices.Deliverer = (*Service)(nil)
 
@@ -117,7 +120,7 @@ func connectionNotice(app string, n notices.Notice) (string, []mail.Block, error
 	when := at("When", n.At)
 	who := mail.Fact{Label: "App", Value: appName(f.Vendor)}
 	ends := at("Ends", f.EndsAt)
-	seeIt := "You can see what it reads, and revoke it, in Connections at " + app + "."
+	seeIt := "You can see what it can read, and revoke it, in Connections at " + app + "."
 	ifNotYou := "If this wasn't you, sign in at " + app + ", revoke it in Connections, sign out the devices you don't know, and write to " + supportAddress + "."
 	switch n.Kind {
 	case notices.KindConnectionApproved:
@@ -126,23 +129,23 @@ func connectionNotice(app string, n notices.Notice) (string, []mail.Block, error
 		if !ok || !known {
 			return "", nil, notices.ErrInvalid
 		}
-		lead := "A connection to your mail was approved on your Permaily account. The app below can read the mail it allows until it ends."
+		lead := "A connection to your mail was approved on your Permaily account. This app can read mail within the permissions below until the end date, unless you revoke access sooner."
 		if f.Replaced {
 			lead += " It replaces the connection that app had before."
 		}
 		return "A connection to your mail was approved", connectionBlocks(lead,
-			[]mail.Fact{when, who, {Label: "Reads", Value: reads}, {Label: "Through", Value: through}, ends}, seeIt, ifNotYou), nil
+			[]mail.Fact{when, who, {Label: "Can read", Value: reads}, {Label: "Through", Value: through}, ends}, seeIt, ifNotYou), nil
 	case notices.KindDeviceAdded:
 		reads, ok := readsOf(f.Parts)
 		if !ok {
 			return "", nil, notices.ErrInvalid
 		}
 		return "A device was added to one of your connections", connectionBlocks(
-			"A new device was added to one of your connections. It reads the same mail the connection reads.",
-			[]mail.Fact{when, who, {Label: "Reads", Value: reads}, ends}, seeIt, ifNotYou), nil
+			"A new device was added to one of your connections. It can read the same mail the connection can.",
+			[]mail.Fact{when, who, {Label: "Can read", Value: reads}, ends}, seeIt, ifNotYou), nil
 	case notices.KindConnectionRenewed:
 		return "One of your connections was renewed", connectionBlocks(
-			"One of your connections was renewed. It keeps reading the mail it reads now until its new end.",
+			"One of your connections was renewed. This app can read mail within the permissions it already had until the new end date, unless you revoke access sooner.",
 			[]mail.Fact{when, who, ends}, seeIt, ifNotYou), nil
 	case notices.KindConnectionEnding:
 		return "One of your connections ends in a week", connectionBlocks(
@@ -181,12 +184,14 @@ func connectionBlocks(lead string, facts []mail.Fact, paragraph, note string) []
 	return blocks
 }
 
-// appName names a connection's vendor: by the owner the image's verified list
-// gives its domain, and otherwise as an app Permaily has not verified, never
-// by its domain or by what its client calls itself, which a vendor chooses.
+// appName names a connection's vendor: by the product and owner the image's
+// verified list gives its domain, with the domain ("Claude, by Anthropic
+// (claude.ai)"; "An app by" the owner for one without a product), and
+// otherwise as an app Permaily has not verified, never by its domain or by
+// what its client calls itself, which a vendor chooses.
 func appName(domain string) string {
-	if owner, ok := vendors.Verified(domain); ok {
-		return "An app by " + owner + " (" + domain + ")"
+	if named, ok := vendors.Named(domain); ok {
+		return named + " (" + domain + ")"
 	}
 	return "An app Permaily hasn't verified"
 }

@@ -35,13 +35,15 @@ type Run =
 
 const what: Record<Ext, string> = { jsonl: 'for checking', csv: 'as a spreadsheet' }
 
-/** The owner the image's list verified for a receipt's vendor, from the connections listed now. */
+/** The product and owner the image's list verified for a receipt's vendor, from the connections listed now. */
 function verifiedFrom(connections: ReadonlyMap<string, api.Connection>): VerifiedOf {
   return (receipt) => {
     const listed =
       (receipt.connection && connections.get(receipt.connection)) ||
       [...connections.values()].find((c) => c.vendor.domain === receipt.vendor)
-    return listed && listed.vendor.domain === receipt.vendor ? listed.vendor.verified : undefined
+    return listed && listed.vendor.domain === receipt.vendor
+      ? api.verifiedName(listed.vendor)
+      : undefined
   }
 }
 

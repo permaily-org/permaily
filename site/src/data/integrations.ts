@@ -3,7 +3,7 @@
 // Each mark is its owner's trademark. Read its owner's rules before adding one, as for the vendors of the
 // Companies page. A provider with no such shape is left out, not set as a name alone.
 
-import logos from './logos.json';
+import type logos from './logos.json';
 
 export interface Integration {
   name: string;

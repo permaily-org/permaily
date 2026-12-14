@@ -89,7 +89,7 @@ export function ConnectionsPage() {
                 action={
                   vendor.verified ? (
                     <span className="text-small text-ink-2">
-                      Verified: <bdi>{vendor.verified}</bdi>
+                      Verified: <bdi>{api.verifiedName(vendor)}</bdi>
                     </span>
                   ) : undefined
                 }

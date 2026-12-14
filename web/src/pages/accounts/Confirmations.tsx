@@ -4,7 +4,8 @@ import { CopyButton, formatWhen } from './shared.tsx'
 
 /**
  * One forwarding confirmation Gmail sent: the link to confirm (as Gmail sends it since 2026) or the code to copy
- * into Gmail, the Gmail account that asked, when, and whether Google confirmed it. One for another address shows
+ * into Gmail, the Gmail account that asked, when, and whether Google verified that it sent it (which is not the
+ * person's confirmation of forwarding in Gmail, and a verified request can still be unexpected). One for another address shows
  * neither. The link is text to copy, never a link of the app: the server keeps it only when it is Gmail's own
  * confirmation page (`https://mail-settings.google.com/mail/vf-…`), Permaily never follows it, and the person opens
  * it in the browser where they use Gmail, having read which account asked (ADR 0026).
@@ -40,8 +41,8 @@ export function Confirmation({ confirmation }: { confirmation: api.ForwardingCon
       </p>
       <p className={cx('mt-2 text-body', confirmation.verified ? 'text-ok' : 'text-attention')}>
         {confirmation.verified
-          ? 'Google confirmed this request.'
-          : "Not confirmed by Google: if you didn't ask Gmail to forward here, ignore it."}
+          ? 'Google sent this request. Forwarding is still off until you confirm it in Gmail.'
+          : "Not verified by Google: if you didn't ask Gmail to forward here, ignore it."}
       </p>
       {link && (
         <>
@@ -68,6 +69,12 @@ export function Confirmation({ confirmation }: { confirmation: api.ForwardingCon
         <p className="mt-1 text-body">
           Copy this code into Gmail only if{' '}
           <span className="font-mono wrap-anywhere">{requester}</span> is your account.
+        </p>
+      )}
+      {confirmation.verified && (
+        <p className="mt-1 text-body">
+          A request Google verified can still be one you didn't expect: confirm it only if you asked
+          Gmail to forward here.
         </p>
       )}
     </div>

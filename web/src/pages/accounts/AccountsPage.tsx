@@ -259,21 +259,22 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-/** "Google confirmed: <Gmail account>", or that Google did not. */
+/** "Verified by Google: <Gmail account>", or that Google did not verify one: who sent the request, not forwarding. */
 function Verified({ mailbox }: { mailbox: api.Mailbox }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-x-1.5">
       {mailbox.source ? (
         <span>
-          Google confirmed:{' '}
+          Verified by Google:{' '}
           <span className="font-mono wrap-anywhere">{mailbox.source.address}</span>
         </span>
       ) : (
-        <span>Not confirmed by Google</span>
+        <span>Not verified by Google</span>
       )}
-      <InfoTip label="What Google confirms" align="end">
-        Google confirmed that this Gmail account asked to forward its mail here. It doesn't show
-        that forwarding is on, or where later mail comes from.
+      <InfoTip label="What Google verifies" align="end">
+        Google sent the request from this Gmail account to forward its mail here. Forwarding is
+        still off until you confirm it in Gmail, and a verified request can still be one you didn't
+        expect. It doesn't show where later mail comes from.
       </InfoTip>
     </span>
   )

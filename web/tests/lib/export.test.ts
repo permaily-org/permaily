@@ -264,14 +264,14 @@ describe('E15: the rows of the CSV, from the walk', () => {
     expect(rows.at(-1)?.record).toBe("can't be read")
   })
 
-  it('names the owner the image verified only when the caller knows it', () => {
+  it('names the vendor the image verified only when the caller knows it', () => {
     const doc = receiptOf('ended')
     const [none] = rowsOf(walk([linkOf(3, [doc])]))
     expect(none?.verified).toBe('')
     const [named] = rowsOf(walk([linkOf(3, [doc])]), (r) =>
-      r.vendor === 'claude.ai' ? 'Anthropic' : undefined,
+      r.vendor === 'claude.ai' ? 'Claude, by Anthropic' : undefined,
     )
-    expect(named?.verified).toBe('Anthropic')
+    expect(named?.verified).toBe('Claude, by Anthropic')
   })
 
   it('never writes a cell that starts a formula or holds a control, whatever mail and vendors wrote', () => {

@@ -34,6 +34,35 @@ func TestTheVerifiedVendorsAreTheOwnersList(t *testing.T) {
 	}
 }
 
+// The owner's decision of 2026-12-13 (ADR 0041, choice 9): a verified vendor
+// is named by its product and its owner, "Claude, by Anthropic"; one the
+// list gives no product is "An app by" its owner; any other domain has no
+// name at all, and its caller says it is not verified.
+func TestAVerifiedVendorIsNamedByItsProduct(t *testing.T) {
+	products := map[string]string{"claude.ai": "Claude", "chatgpt.com": "ChatGPT"}
+	for _, o := range List() {
+		if o.Product != products[o.Domain] {
+			t.Errorf("%s: product %q, want %q", o.Domain, o.Product, products[o.Domain])
+		}
+	}
+	cases := map[string]string{
+		"claude.ai":     "Claude, by Anthropic",
+		"chatgpt.com":   "ChatGPT, by OpenAI",
+		"www.claude.ai": "",
+		"example.com":   "",
+		"":              "",
+	}
+	for domain, want := range cases {
+		got, ok := Named(domain)
+		if got != want || ok != (want != "") {
+			t.Errorf("%q: %q %v, want %q", domain, got, ok, want)
+		}
+	}
+	if got := (Owner{Domain: "example.org", Name: "Example"}).Named(); got != "An app by Example" {
+		t.Errorf("without a product: %q", got)
+	}
+}
+
 // N7 (the second design review): a stored document or key set is served
 // stale on a failed revalidation only when its directives allow it, within
 // StaleMax; no-cache, must-revalidate, proxy-revalidate, s-maxage and

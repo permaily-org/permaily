@@ -419,13 +419,13 @@ export function groupByDay(rows: Row[]): { day: string; rows: Row[] }[] {
   return groups
 }
 
-/** The vendor as a row shows it: the owner the image's list verified, or the domain in monospace. */
+/** The vendor as a row shows it: the product and owner the image's list verified, or the domain in monospace. */
 function VendorCell({ receipt, known }: { receipt: api.Receipt; known: Known }) {
   const listed =
     (receipt.connection && known.connections.get(receipt.connection)) ||
     [...known.connections.values()].find((c) => c.vendor.domain === receipt.vendor)
   const owner =
-    listed && listed.vendor.domain === receipt.vendor ? listed.vendor.verified : undefined
+    listed && listed.vendor.domain === receipt.vendor ? api.verifiedName(listed.vendor) : undefined
   return owner ? (
     <span className="truncate">{owner}</span>
   ) : (

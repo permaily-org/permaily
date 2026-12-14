@@ -5,7 +5,7 @@
   "blocks": [
     {
       "kind": "lead",
-      "text": "A connection to your mail was approved on your Permaily account. The app below can read the mail it allows until it ends."
+      "text": "A connection to your mail was approved on your Permaily account. This app can read mail within the permissions below until the end date, unless you revoke access sooner."
     },
     {
       "kind": "facts",
@@ -17,10 +17,10 @@
         },
         {
           "label": "App",
-          "value": "An app by Anthropic (claude.ai)"
+          "value": "Claude, by Anthropic (claude.ai)"
         },
         {
-          "label": "Reads",
+          "label": "Can read",
           "value": "Sender and date, body text"
         },
         {
@@ -36,7 +36,7 @@
     },
     {
       "kind": "paragraph",
-      "text": "You can see what it reads, and revoke it, in Connections at app.permaily.com."
+      "text": "You can see what it can read, and revoke it, in Connections at app.permaily.com."
     },
     {
       "kind": "note",

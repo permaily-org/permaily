@@ -35,7 +35,7 @@ function connections(items: unknown[] = [claude, tripApp, ended]) {
 async function openConnection(c: Record<string, unknown> = claude, items?: unknown[]) {
   connections(items ?? [c, tripApp, ended]).on(one(c.id as string), ok(c))
   const opened = await open(`/connections/${(c.vendor as { domain: string }).domain}/${c.id}`)
-  await screen.findByRole('heading', { level: 1, name: /reads your mail\.$/ })
+  await screen.findByRole('heading', { level: 1, name: /can read your mail\.$/ })
   return opened
 }
 
@@ -115,7 +115,9 @@ describe('V55: one connection', () => {
   it('shows its sentence, parts, mailboxes, mail since, end and devices', async () => {
     await openConnection(tripApp)
     const main = screen.getByRole('main')
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Trip App reads your mail.')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+      'Trip App can read your mail.',
+    )
     expect(main.textContent).toContain('allowed 1 Nov 2026, ends 30 Jan 2027')
     expect(screen.getByText('Flight and hotel bookings')).toBeTruthy()
     expect(main.textContent).toContain('Who sent it and when and the subject')
@@ -135,7 +137,7 @@ describe('V55: one connection', () => {
     expect(screen.getByRole('main').textContent).toContain('New mail only, from 1 Nov 2026')
     const devices = within(screen.getByRole('region', { name: 'Devices' }))
     expect(devices.getAllByRole('listitem')).toHaveLength(2)
-    expect(devices.getByText(/Reads less than the connection/)).toBeTruthy()
+    expect(devices.getByText(/Can read less than the connection/)).toBeTruthy()
   })
 
   it('says plainly when it gets no mail because the model cannot be asked', async () => {
@@ -210,7 +212,10 @@ describe('V55: one connection', () => {
     const dialog = within(await screen.findByRole('dialog', { name: 'Revoke Claude Code?' }))
     await expectAccessible()
     await user.click(dialog.getByRole('button', { name: 'Revoke' }))
-    await screen.findByRole('heading', { level: 1, name: 'Claude Code no longer reads your mail.' })
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Claude Code can no longer read your mail.',
+    })
     expect(screen.getByText('You revoked it.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: named('Renew Claude Code') })).toBeNull()
     expect(screen.queryByRole('button', { name: /^Revoke/ })).toBeNull()
@@ -266,7 +271,10 @@ describe('V55: one connection', () => {
   it('an ended one says why, and leads to the one that replaced it', async () => {
     connections().on(one('con_old'), ok(ended))
     await open('/connections/claude.ai/con_old')
-    await screen.findByRole('heading', { level: 1, name: 'Claude Code no longer reads your mail.' })
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Claude Code can no longer read your mail.',
+    })
     expect(screen.getByText('A new connection replaced it.')).toBeTruthy()
     expect(
       screen.getByRole('link', { name: 'See the one that replaced it' }).getAttribute('href'),
@@ -287,6 +295,6 @@ describe('V55: one connection', () => {
     const { user } = await open('/connections/claude.ai/con_claudecode')
     await screen.findByText(/This connection couldn't load\./)
     await user.click(screen.getByRole('button', { name: 'Try again' }))
-    await screen.findByRole('heading', { level: 1, name: 'Claude Code reads your mail.' })
+    await screen.findByRole('heading', { level: 1, name: 'Claude Code can read your mail.' })
   })
 })
