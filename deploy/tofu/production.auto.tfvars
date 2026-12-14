@@ -7,9 +7,6 @@
 # before handing it the root secret; remove one to delete its key once no
 # rollback to it is planned. Never remove the release that is running.
 release_keys = {
-  "v0.18.3" = "1225c8ae5e8becc27a0400d7f6d0582c327a8e3b7d28bb1a8ab86138fb242b14a09407df986afd0b67a9268de06c430e"
-  "v0.18.4" = "a1972b307fb9c7536a804499e42c3cb53ff1ed49584d085a9cf3877a808b01d6dd5b98eb029356655ff86c62f24439d6"
-  "v0.18.5" = "3f43750a026aa129fe4552a42ebd2e2a67c42401ee2fc7a400001b5860ac7792177b0e065b1caf57465953ab34a66566"
   "v0.19.0" = "60e6627393931e13d99cdf37e7945518912f2b9e34f24cd8efd2898d0f2fc40c23e49890449c48201ab67aca350d380a"
 }
 
