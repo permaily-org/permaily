@@ -105,17 +105,14 @@ export function VendorLine({
   )
 }
 
-/** One part of a sentence the server wrote: fixed words, or a value set apart, marked when a model decides it. */
+/**
+ * One part of a sentence the server wrote: fixed words, or a value set apart. A condition a model decides already ends
+ * in the server's own " (a model decides)" (internal/query/sentence.go), so `model` adds no words of the app's: it
+ * marks every part of that condition, and a label after each would say it once a part.
+ */
 function Part({ part }: { part: api.SentencePart }) {
-  if (!part.value && !part.model) return <>{part.text}</>
-  return (
-    <>
-      <bdi className={part.value ? 'font-medium break-words' : undefined}>{part.text}</bdi>
-      {part.model && (
-        <span className="ml-1 font-mono text-micro text-ink-2">(a model decides)</span>
-      )}
-    </>
-  )
+  if (!part.value) return <>{part.text}</>
+  return <bdi className="font-medium break-words">{part.text}</bdi>
 }
 
 /** A formula's sentence as the server wrote it: its lead, then a line for each group. Never words of the app's. */
