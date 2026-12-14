@@ -65,7 +65,15 @@ func newPlayedProxy(t *testing.T, answers ...[]netip.Addr) *playedProxy {
 			}
 			return (&net.Dialer{}).DialContext(ctx, network, echo.Addr().String())
 		},
-		Log: slog.New(slog.NewJSONHandler(&lockedWriter{w: &pp.logs, mu: &pp.mu}, nil)),
+		// No time: tests look for words in the log, which a timestamp can hold.
+		Log: slog.New(slog.NewJSONHandler(&lockedWriter{w: &pp.logs, mu: &pp.mu}, &slog.HandlerOptions{
+			ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+				if len(groups) == 0 && a.Key == slog.TimeKey {
+					return slog.Attr{}
+				}
+				return a
+			},
+		})),
 	}
 	pp.srv = httptest.NewServer(proxy)
 	t.Cleanup(pp.srv.Close)
@@ -294,6 +302,17 @@ func TestV16PublicProxyFailures(t *testing.T) {
 	}).ServeHTTP(rec, httptest.NewRequest(http.MethodConnect, "vendor.example.net:443", nil))
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("no hijacker: status %d", rec.Code)
+	}
+}
+
+// The played proxy's log holds no time: V19 looks for a port's digits in it,
+// which a timestamp's fraction can hold (".180844342" holds "8443"), so a
+// time made it fail at random.
+func TestPlayedProxyLogHoldsNoTime(t *testing.T) {
+	pp := newPlayedProxy(t, []netip.Addr{publicAddr})
+	pp.connect(t, http.MethodConnect, "claude.ai:443")
+	if l := pp.log(); l == "" || strings.Contains(l, `"time":`) {
+		t.Errorf("the log is empty or holds a time: %s", l)
 	}
 }
 
