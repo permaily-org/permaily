@@ -5,7 +5,7 @@
   "blocks": [
     {
       "kind": "lead",
-      "text": "One of your connections was renewed. It keeps reading the mail it reads now until its new end."
+      "text": "One of your connections was renewed. This app can read mail within the permissions it already had until the new end date, unless you revoke access sooner."
     },
     {
       "kind": "facts",
@@ -17,7 +17,7 @@
         },
         {
           "label": "App",
-          "value": "An app by Anthropic (claude.ai)"
+          "value": "Claude, by Anthropic (claude.ai)"
         },
         {
           "label": "Ends",
@@ -28,7 +28,7 @@
     },
     {
       "kind": "paragraph",
-      "text": "You can see what it reads, and revoke it, in Connections at app.permaily.com."
+      "text": "You can see what it can read, and revoke it, in Connections at app.permaily.com."
     },
     {
       "kind": "note",

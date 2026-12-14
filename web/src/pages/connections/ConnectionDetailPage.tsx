@@ -138,7 +138,11 @@ const renewProof = {
   says: "Renewing lets this connection read your mail without you for longer, so Permaily asks you to show it's you again. It counts for the next 10 minutes.",
 }
 
-/** One connection: what it reads, its devices, whether it gets mail now, and revoking or renewing it. */
+/**
+ * One connection: what it can read (with its mailboxes, mail since and the rules that apply first beside it), its
+ * devices, whether it gets mail now, and revoking or renewing it. "Can read" is a permission; "read" is an access
+ * Activity records (the wording review of 2026-12-12).
+ */
 function Detail({ id, onChanged }: { id: string; onChanged: (c: api.Connection) => void }) {
   const { failed } = useSession()
   const confirmed = useConfirmed()
@@ -253,7 +257,7 @@ function Detail({ id, onChanged }: { id: string; onChanged: (c: api.Connection) 
             tabIndex={-1}
             className="text-display-s font-medium md:text-display outline-none"
           >
-            <bdi>{name}</bdi> {active ? 'reads your mail.' : 'no longer reads your mail.'}
+            <bdi>{name}</bdi> {active ? 'can read your mail.' : 'can no longer read your mail.'}
           </h1>
           <p className="mt-2.5 font-mono text-mono text-ink-2">
             {active
@@ -322,8 +326,8 @@ function Detail({ id, onChanged }: { id: string; onChanged: (c: api.Connection) 
 
       <div className="mt-6 grid max-w-[880px] grid-cols-1 gap-9">
         <section aria-labelledby="reads-heading">
-          <SectionHeading id="reads-heading" title="What it reads" />
-          <TermRow label="Reads">
+          <SectionHeading id="reads-heading" title="What it can read" />
+          <TermRow label="Can read">
             {c.query ? <Sentence sentence={c.query.sentence} /> : 'All mail'}
           </TermRow>
           <TermRow label={c.mailboxes.length === 1 ? 'Mailbox' : 'Mailboxes'}>
@@ -481,8 +485,8 @@ function Detail({ id, onChanged }: { id: string; onChanged: (c: api.Connection) 
             Renew <bdi>{name}</bdi>?
           </h2>
           <p className="mt-3 text-ink-2">
-            It reads as it does now for as many days again as you allowed it, from today, under what
-            applies now:
+            It can read as it can now for as many days again as you allowed it, from today, under
+            what applies now:
           </p>
           <h3 className="mt-4 font-medium">{modelNoticeTitle}</h3>
           <div className="mt-2 flex flex-col gap-2 text-small text-ink-2">
@@ -650,7 +654,7 @@ function DeviceRow({
       <span className="min-w-0 flex-1 text-small text-ink-2">
         {device.state === 'active'
           ? device.narrower
-            ? `Reads less than the connection: ${partsWords(device.parts).toLowerCase()}, within its own scope`
+            ? `Can read less than the connection: ${partsWords(device.parts).toLowerCase()}, within its own scope`
             : partsWords(device.parts)
           : endWords(device.end_reason)}
       </span>

@@ -43,7 +43,7 @@ describe('W1: the list of mailboxes', () => {
     const first = row('Personal')
     expect(first.getByText(personalAddress)).toBeTruthy()
     expect(first.getByText('Receiving since 3 Nov 2026')).toBeTruthy()
-    expect(first.getByText('Not confirmed by Google')).toBeTruthy()
+    expect(first.getByText('Not verified by Google')).toBeTruthy()
     expect((first.getByLabelText('Keep mail for') as HTMLSelectElement).value).toBe('90')
     expect(
       first.getByRole('link', { name: named('Open inbox of Personal') }).getAttribute('href'),
@@ -241,7 +241,7 @@ describe('W1: connecting a mailbox and its forwarding set-up', () => {
     // This one Google did not confirm: it is said to be not verified.
     expect(
       confirmation.getByText(
-        "Not confirmed by Google: if you didn't ask Gmail to forward here, ignore it.",
+        "Not verified by Google: if you didn't ask Gmail to forward here, ignore it.",
       ),
     ).toBeTruthy()
     expect(confirmation.getByText(/is your account\.$/).textContent).toBe(
@@ -304,7 +304,11 @@ describe('W1: connecting a mailbox and its forwarding set-up', () => {
         expect(element.getAttribute(name) ?? '').not.toContain('mail-settings')
       }
     }
-    expect(within(items[0]).getByText('Google confirmed this request.')).toBeTruthy()
+    expect(
+      within(items[0]).getByText(
+        'Google sent this request. Forwarding is still off until you confirm it in Gmail.',
+      ),
+    ).toBeTruthy()
     expect(
       within(items[0]).getByText(
         'Google sent a link to confirm it. Copy it into the browser where you use Gmail.',
@@ -312,10 +316,15 @@ describe('W1: connecting a mailbox and its forwarding set-up', () => {
     ).toBeTruthy()
     expect(
       within(items[1]).getByText(
-        "Not confirmed by Google: if you didn't ask Gmail to forward here, ignore it.",
+        "Not verified by Google: if you didn't ask Gmail to forward here, ignore it.",
       ),
     ).toBeTruthy()
     expect(within(items[1]).queryByText(/^Google sent a link/)).toBeNull()
+    // Verified says who sent the request, not that it is expected (the wording review of 2026-12-12).
+    expect(
+      within(items[0]).getByText(/^A request Google verified can still be one you didn't expect/),
+    ).toBeTruthy()
+    expect(within(items[1]).queryByText(/^A request Google verified/)).toBeNull()
     // After the page opened: the library that plays the person brings a clipboard of its own.
     const writeText = vi.fn(async () => {})
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -344,7 +353,9 @@ describe('W1: connecting a mailbox and its forwarding set-up', () => {
       ok({ ...waiting, confirmations: [confirmationOf({ verified: true })] }),
     )
     await user.click(screen.getByRole('button', { name: 'Check again' }))
-    await screen.findByText('Google confirmed this request.')
+    await screen.findByText(
+      'Google sent this request. Forwarding is still off until you confirm it in Gmail.',
+    )
     expect(server.asked('GET /api/v1/mailboxes/mbx_personal')).toHaveLength(before + 1)
   })
 
@@ -467,7 +478,11 @@ describe('W2: what Google confirmed', () => {
     ).getAllByRole('listitem')
     expect(items).toHaveLength(3)
     expect(within(items[0]).getByText('111222333')).toBeTruthy()
-    expect(within(items[0]).getByText('Google confirmed this request.')).toBeTruthy()
+    expect(
+      within(items[0]).getByText(
+        'Google sent this request. Forwarding is still off until you confirm it in Gmail.',
+      ),
+    ).toBeTruthy()
     expect(items[1].textContent).toContain(
       'Gmail sent this for another address. It says nothing about this mailbox.',
     )
@@ -476,7 +491,7 @@ describe('W2: what Google confirmed', () => {
     expect(within(items[2]).getByText('444555666')).toBeTruthy()
     expect(
       within(items[2]).getByText(
-        "Not confirmed by Google: if you didn't ask Gmail to forward here, ignore it.",
+        "Not verified by Google: if you didn't ask Gmail to forward here, ignore it.",
       ),
     ).toBeTruthy()
     await expectAccessible()
@@ -494,10 +509,10 @@ describe('W2: what Google confirmed', () => {
     const { user } = await open('/accounts')
     await screen.findByText(personalAddress)
     expect(row('Personal').getByText('ana.ruiz@gmail.example')).toBeTruthy()
-    expect(row('Personal').getByText(/^Google confirmed:/)).toBeTruthy()
-    await user.hover(row('Personal').getByRole('button', { name: 'What Google confirms' }))
+    expect(row('Personal').getByText(/^Verified by Google:/)).toBeTruthy()
+    await user.hover(row('Personal').getByRole('button', { name: 'What Google verifies' }))
     expect(screen.getByRole('tooltip').textContent).toBe(
-      "Google confirmed that this Gmail account asked to forward its mail here. It doesn't show that forwarding is on, or where later mail comes from.",
+      "Google sent the request from this Gmail account to forward its mail here. Forwarding is still off until you confirm it in Gmail, and a verified request can still be one you didn't expect. It doesn't show where later mail comes from.",
     )
   })
 })

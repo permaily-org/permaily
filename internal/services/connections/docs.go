@@ -512,8 +512,8 @@ func (s *Service) delivery(ctx context.Context, d *connDoc) contracts.Connection
 
 func vendorOf(domain string) contracts.Vendor {
 	v := contracts.Vendor{Domain: domain}
-	if owner, ok := vendors.Verified(domain); ok {
-		v.Verified = owner
+	if o, ok := vendors.Find(domain); ok {
+		v.Verified, v.Product = o.Name, o.Product
 	}
 	return v
 }

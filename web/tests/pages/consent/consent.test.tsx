@@ -264,7 +264,7 @@ describe('V54: every section of the consent screen', () => {
     await consent()
     const main = screen.getByRole('main')
     expect(main.textContent).toContain('claude.ai')
-    expect(screen.getByText('Anthropic')).toBeTruthy()
+    expect(screen.getByText('Claude, by Anthropic')).toBeTruthy()
     expect(main.textContent).toContain('Calls itself Claude Code')
     // Where the browser goes, and that any program on the computer can be this client.
     expect(screen.getByText('localhost')).toBeTruthy()

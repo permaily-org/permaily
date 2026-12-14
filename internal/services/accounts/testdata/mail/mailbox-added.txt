@@ -3,7 +3,7 @@ Subject: A mailbox was added to your Permaily account
 
 A mailbox was added to your Permaily account.
 
-Mail forwarded to it is kept in your account, and only you can read it, in the app.
+Mail forwarded to it is kept in your account. You can read forwarded mail in Permaily. Apps you authorize can read the messages your rules allow.
 
     When: 12 November 2026, 09:30 UTC
 

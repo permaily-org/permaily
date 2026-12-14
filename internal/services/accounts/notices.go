@@ -223,8 +223,14 @@ func who(by string) string {
 	return "You"
 }
 
-// deletionAskedMail tells that the account is closing: who asked, and the day
-// it is removed.
+// deletionKeeps is what stays after an account is removed, apart from it, as
+// the privacy policy and "Deleting your data" say: the integrity records,
+// locked for ten years from when each is written, and the admin log's
+// entries naming the account, for 400 days.
+const deletionKeeps = "Some records are kept apart from the account, as the privacy policy says: integrity records of its changes, which hold no address or mail, for up to ten years, and, if an admin acted on the account, the admin log's entries that name it, for 400 days."
+
+// deletionAskedMail tells that the account is closing: who asked, the day it
+// is removed, and what stays after it (deletionKeeps).
 func deletionAskedMail(doc *accountDoc, app string, moment time.Time) Mail {
 	by := doc.closingBy()
 	last := "If it was not you, sign in and cancel it, and then sign out the devices you do not know and remove every way of signing in that is not yours. If you cannot sign in, write to " + supportAddress + "."
@@ -236,8 +242,9 @@ func deletionAskedMail(doc *accountDoc, app string, moment time.Time) Mail {
 		// Only the operator deletes a blocked account: its person is not signed in.
 		after = []string{"The account is blocked, so nobody can sign in to cancel the deletion. To ask why, or to ask for the account to be kept, write to " + supportAddress + "."}
 	}
+	after = append([]string{deletionKeeps}, after...)
 	return noticeMail(doc.Address, "Your Permaily account is being deleted",
-		who(by)+" asked to delete your Permaily account. It will be removed, with everything in it, on "+when(doc.ClosesAt)+".",
+		who(by)+" asked to delete your Permaily account. The account will be removed, and the mail in it deleted, on "+when(doc.ClosesAt)+".",
 		[]mail.Fact{at("Asked", moment), at("Removed", doc.ClosesAt)}, after...)
 }
 
@@ -290,15 +297,15 @@ var mailboxNotices = map[mailboxes.NoticeKind]struct {
 	mailboxes.NoticeAdded: {
 		subject:   "A mailbox was added to your Permaily account",
 		lead:      "A mailbox was added to your Permaily account.",
-		paragraph: "Mail forwarded to it is kept in your account, and only you can read it, in the app.",
+		paragraph: "Mail forwarded to it is kept in your account. You can read forwarded mail in Permaily. Apps you authorize can read the messages your rules allow.",
 		note: func(app string) string {
 			return "If this wasn't you, sign in at " + app + ", disconnect it, and write to " + supportAddress + "."
 		},
 	},
 	mailboxes.NoticeForwarding: {
 		subject:   "Gmail asked to forward to your Permaily mailbox",
-		lead:      "Google confirmed that a Gmail account asked to forward its mail to one of your Permaily mailboxes.",
-		paragraph: "Open Accounts in the app to see which Gmail account asked. Confirm the request in Gmail, with the link or the code shown there, only if that account is yours.",
+		lead:      "Google sent a request from a Gmail account to forward its mail to one of your Permaily mailboxes. Forwarding is still off until you confirm it in Gmail.",
+		paragraph: "Open Accounts in the app to see which Gmail account asked. Google verified who sent the request, but it can still be one you didn't expect: confirm it in Gmail, with the link or the code shown there, only if that account is yours.",
 		note: func(string) string {
 			return "If you didn't ask, do nothing: no mail is forwarded until the request is confirmed in Gmail."
 		},

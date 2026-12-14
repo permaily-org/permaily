@@ -5,11 +5,11 @@
   "blocks": [
     {
       "kind": "lead",
-      "text": "Google confirmed that a Gmail account asked to forward its mail to one of your Permaily mailboxes."
+      "text": "Google sent a request from a Gmail account to forward its mail to one of your Permaily mailboxes. Forwarding is still off until you confirm it in Gmail."
     },
     {
       "kind": "paragraph",
-      "text": "Open Accounts in the app to see which Gmail account asked. Confirm the request in Gmail, with the link or the code shown there, only if that account is yours."
+      "text": "Open Accounts in the app to see which Gmail account asked. Google verified who sent the request, but it can still be one you didn't expect: confirm it in Gmail, with the link or the code shown there, only if that account is yours."
     },
     {
       "kind": "facts",
