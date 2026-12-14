@@ -465,7 +465,7 @@ The adversarial review of the queue at `51de7f3` found three P2, all accepted an
 
 - Whether the incident notice should wait for the later decision of ADR 0037 to accept a known incident: today an incident keeps `permaily-verify` failing for good, and the notice says so.
 - The terms promise 30 days' notice by mail of a material change (docs/legal.md). That is a message to every account at once, started by the operator: not a notice of this kind, and not designed here.
-- Whether Excel and LibreOffice, opening the CSV by a double click, honour the byte order mark and the quote as tested; E41 checks it by hand, and the guard's alternative (choice 15) is ready if one does not.
+- Settled on 2026-12-14: Excel and LibreOffice, opening the CSV as a double click does, honour the byte order mark and the quote (docs/acceptance.md, E41); the guard's alternative (choice 15) is not needed.
 - Whether the receipts' screen needs a search of senders and subjects across pages, as the sample had: left out at launch (it would read the whole record in the browser to find anything old).
 
 ## What changes in other documents

@@ -316,10 +316,18 @@ describe('V54: every section of the consent screen', () => {
           id: 'qry_x',
           sentence: {
             lang: 'en',
-            text: 'Mail about invoices',
+            text: 'Mail about “invoices” (a model decides).',
             lead: [],
             lines: [
-              { parts: [{ text: 'Mail about ' }, { text: 'invoices', value: true, model: true }] },
+              {
+                parts: [
+                  { text: 'Mail ' },
+                  { text: 'about ', model: true },
+                  { text: '“invoices”', value: true, model: true },
+                  { text: ' (a model decides)', model: true },
+                  { text: '.' },
+                ],
+              },
             ],
           },
           model: true,
@@ -333,7 +341,13 @@ describe('V54: every section of the consent screen', () => {
     expect(screen.queryByText(/^Verified/)).toBeNull()
     expect(main.textContent).toContain('Calls itself Claude')
     expect(screen.queryByText('This app runs on your computer.')).toBeNull()
-    expect(main.textContent).toContain('Mail about invoices(a model decides)')
+    // The server's sentence says once that a model decides; the app adds no label of its own.
+    expect(
+      screen.getByText(
+        (_, el) =>
+          el?.tagName === 'SPAN' && el.textContent === 'Mail about “invoices” (a model decides).',
+      ),
+    ).toBeTruthy()
     // The person accepts the query whole: no picker of mailboxes, no choice of mail since it did not ask a date.
     expect(screen.queryByRole('group', { name: 'Mailboxes' })).toBeNull()
     expect(screen.queryByRole('checkbox')).toBeNull()

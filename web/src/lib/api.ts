@@ -384,7 +384,7 @@ export function clientProblemOf(details: unknown): ClientProblem | undefined {
 
 /**
  * Fixed words of a template, or a value of the formula (`value`), shown set apart and isolated. `model` marks the
- * parts of a condition a model decides. A mailbox is a value part: its label, its address, or, once disconnected,
+ * parts of a condition a model decides, whose last part is already the server's " (a model decides)". A mailbox is a value part: its label, its address, or, once disconnected,
  * its identifier between the fixed parts "a mailbox you disconnected (" and ")".
  */
 export type SentencePart = { text: string; value?: boolean; model?: boolean }

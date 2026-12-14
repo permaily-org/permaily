@@ -144,6 +144,17 @@ describe('K55: the webhook on the connection’s page', () => {
     // A stopped webhook's failures and next run are not news any more.
     expect(section().queryByText('Next')).toBeNull()
 
+    // A stop drops the queue's state, and with it when a notice was last
+    // taken: the page claims no "Not yet" it cannot know (staging round of
+    // 2026-12-14, after three notices taken and a 410).
+    server.reset()
+    await openConnection(withWebhook({ state: 'stopped', last_sent_at: undefined }))
+    expect(section().queryByText('Last told')).toBeNull()
+    expect(section().queryByText('Not yet')).toBeNull()
+    server.reset()
+    await openConnection(withWebhook({ state: 'off', next_at: undefined, last_sent_at: undefined }))
+    expect(section().queryByText('Not yet')).toBeNull()
+
     // A connection that ended: its webhook ended with it, and nothing turns it off.
     server.reset()
     signedInWithMailboxes()
