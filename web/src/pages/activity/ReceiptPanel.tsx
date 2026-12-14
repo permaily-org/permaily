@@ -292,7 +292,9 @@ function Allowed({ receipt: r, known }: { receipt: api.Receipt; known: Known }) 
         <Fact label="App">
           <bdi className="font-mono text-mono">{r.vendor}</bdi>
           {listed?.vendor.verified && (
-            <span className="ml-2 text-small text-ink-2">Verified: {listed.vendor.verified}</span>
+            <span className="ml-2 text-small text-ink-2">
+              Verified: {api.verifiedName(listed.vendor)}
+            </span>
           )}
         </Fact>
         <Fact label="Through">{resourceWords(r.resource)}</Fact>

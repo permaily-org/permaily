@@ -37,7 +37,7 @@ export function snapshotOf(overrides: Record<string, unknown> = {}) {
 export function requestOf(overrides: Record<string, unknown> = {}) {
   return {
     id: requestId,
-    vendor: { domain: 'claude.ai', verified: 'Anthropic' },
+    vendor: { domain: 'claude.ai', verified: 'Anthropic', product: 'Claude' },
     client_name: 'Claude Code',
     redirect_host: 'localhost',
     loopback: true,
@@ -118,7 +118,7 @@ export const device2 = {
 export function connectionOf(overrides: Record<string, unknown> = {}) {
   return {
     id: 'con_claudecode',
-    vendor: { domain: 'claude.ai', verified: 'Anthropic' },
+    vendor: { domain: 'claude.ai', verified: 'Anthropic', product: 'Claude' },
     client_id: 'https://claude.ai/oauth/claude-code-client-metadata',
     client_name: 'Claude Code',
     resource: 'mcp',

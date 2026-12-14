@@ -1,6 +1,6 @@
 # 0039 Delivery on new mail and on a schedule: how (webhooks, the queue and the scheduler)
 
-Status: Accepted, built and in production since v0.18.0 (2026-11-21); first proposed. Designed on 2026-11-20 for step 6 of F2 (docs/plan.md) while the owner was away, who asked for steps 6 to 9 to be done without waiting. Builds on ADR 0019 ("Delivery, three ways") and amends it ("What changes in ADR 0019 and 0030"); builds on ADR 0016 and 0026 (strict anchored records), 0024 (two enclaves), 0030 (connections, the authorization server, pushed requests, the vendor egress on vsock 8004, the release order, revocation within five seconds) and 0031 (the default rule, receipts). The product choices ADR 0019, 0030 and 0031 left open were made here as the owner asked, each the one that fails closed and is simplest to build and test, and are listed for the owner to confirm or reverse in "Choices made for the owner (to confirm)". Its pull requests are in "Implementation pull requests"; its tests are K1 to K62. Its design review (2026-11-20, four P1 and six P2 findings) is answered in "Changed after the design review (2026-11-20)", and the record below says the design as revised; a re-review comes before any implementation pull request.
+Status: Accepted, built and in production since v0.18.0 (2026-11-21); first proposed. Designed on 2026-11-20 for step 6 of F2 (docs/plan.md) while the owner was away, who asked for steps 6 to 9 to be done without waiting. Builds on ADR 0019 ("Delivery, three ways") and amends it ("What changes in ADR 0019 and 0030"); builds on ADR 0016 and 0026 (strict anchored records), 0024 (two enclaves), 0030 (connections, the authorization server, pushed requests, the vendor egress on vsock 8004, the release order, revocation within five seconds) and 0031 (the default rule, receipts). The product choices ADR 0019, 0030 and 0031 left open were made here as the owner asked, each the one that fails closed and is simplest to build and test, and are listed in "Choices made for the owner (confirmed 2026-12-13)", which the owner confirmed, all of them, on 2026-12-13. Its pull requests are in "Implementation pull requests"; its tests are K1 to K62. Its design review (2026-11-20, four P1 and six P2 findings) is answered in "Changed after the design review (2026-11-20)", and the record below says the design as revised; a re-review comes before any implementation pull request.
 Date: 2026-11-20
 
 ## Context
@@ -394,9 +394,9 @@ What changed in the rest of the record with them: the owner's choices 3, 9, 12 a
 - **Redirects followed to the same host**: a vendor would rather fix its URL; none followed is what documents do.
 - **A notice for MCP clients** (a server-sent notification, MCP's own): not what ADR 0019 decided, and stateless MCP keeps no stream; left for when a client asks.
 
-## Choices made for the owner (to confirm)
+## Choices made for the owner (confirmed 2026-12-13)
 
-Made on 2026-11-20 without the owner, as asked: for each, the one that fails closed and is simplest to build and test. Each can be reversed by a later decision; what reversing costs is said.
+The owner confirmed all of them on 2026-12-13. Made on 2026-11-20 without the owner, as asked: for each, the one that fails closed and is simplest to build and test. Each can be reversed by a later decision; what reversing costs is said.
 
 1. **The webhook's URL comes from the pushed request only**, so only apps ask for one and MCP clients get none. Alternative: a member of the vendor's document (per client), or both. Reversing: a member read by `oauth.Document` and a rule for when both are given.
 2. **On exactly the `client_id`'s host.** Alternative: any host under the registrable domain, with the public suffix list in the image. Reversing: the list, its updates and a test of lookalikes.

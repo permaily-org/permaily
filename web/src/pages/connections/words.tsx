@@ -1,5 +1,5 @@
 import { BadgeCheck } from 'lucide-react'
-import type * as api from '../../lib/api.ts'
+import * as api from '../../lib/api.ts'
 import { formatDay } from '../settings/signin/shared.ts'
 
 /*
@@ -72,7 +72,7 @@ export function mailboxWords(id: string, known: ReadonlyMap<string, api.Mailbox>
   return mailbox ? mailbox.label || mailbox.address || id : id
 }
 
-/** Who asks: the domain first, the owner the image's list names for it, then what the client calls itself. */
+/** Who asks: the domain first, the product and owner the image's list names for it, then what the client calls itself. */
 export function VendorLine({
   vendor,
   clientName,
@@ -80,15 +80,16 @@ export function VendorLine({
   vendor: api.ConnectionVendor
   clientName: string
 }) {
+  const named = api.verifiedName(vendor)
   return (
     <span className="flex min-w-0 flex-col gap-1">
       <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
         <bdi className="font-mono text-mono break-all">{vendor.domain}</bdi>
-        {vendor.verified ? (
+        {named ? (
           <span className="inline-flex items-center gap-1 text-small">
             <BadgeCheck aria-hidden size={14} />
             <span>
-              Verified: <bdi>{vendor.verified}</bdi>
+              Verified: <bdi>{named}</bdi>
             </span>
           </span>
         ) : (

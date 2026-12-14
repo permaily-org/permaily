@@ -180,7 +180,7 @@ const sendersCell = (from: readonly api.MailAddress[]): string =>
   from.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join('; ')
 
 /**
- * The owner the image's list verified for a receipt's vendor, from the connections listed now; none when the vendor
+ * The name of the vendor the image's list verified for a receipt ("Claude, by Anthropic", `api.verifiedName`), from the connections listed now; none when the vendor
  * is not one of theirs.
  */
 export type VerifiedOf = (receipt: api.Receipt) => string | undefined

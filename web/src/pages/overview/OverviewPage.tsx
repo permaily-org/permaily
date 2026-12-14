@@ -209,8 +209,8 @@ function Connections() {
         <LoadState failure={failure} what="Your connections" onRetry={() => void load()} />
       ) : active.length === 0 ? (
         <Empty>
-          No app or agent reads your mail. An app or an agent asks to connect from its own settings.
-          You decide here.
+          No app or agent can read your mail. An app or an agent asks to connect from its own
+          settings. You decide here.
         </Empty>
       ) : (
         <ul aria-label="Your connections">
@@ -222,7 +222,7 @@ function Connections() {
                 <span>{resourceWords(c.resource)}</span>
               </span>
               <span className="text-small text-ink-2">
-                Reads: {c.query ? <Sentence sentence={c.query.sentence} /> : 'All mail'}
+                Can read: {c.query ? <Sentence sentence={c.query.sentence} /> : 'All mail'}
               </span>
               {c.delivery !== 'delivering' && (
                 <span className="text-small text-attention">Gets no mail now</span>

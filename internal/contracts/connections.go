@@ -50,6 +50,11 @@ type Vendor struct {
 	// Verified is the owner the image's list names for Domain ("Anthropic",
 	// "OpenAI"); absent for every other domain.
 	Verified string `json:"verified,omitempty"`
+	// Product is what the image's list calls the vendor's apps on Domain
+	// ("Claude", "ChatGPT"), shown as "Claude, by Anthropic"; absent for
+	// every other domain, and for a verified one the list gives none, which
+	// is shown as "An app by" its owner.
+	Product string `json:"product,omitempty"`
 }
 
 // MailSince says from when a connection reads mail: new mail only (from the

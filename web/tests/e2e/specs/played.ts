@@ -136,7 +136,7 @@ export class PlayedApi {
   private request(): Record<string, unknown> {
     return {
       id: 'pmq_played',
-      vendor: { domain: 'claude.ai', verified: 'Anthropic' },
+      vendor: { domain: 'claude.ai', verified: 'Anthropic', product: 'Claude' },
       client_name: 'Claude Code',
       redirect_host: '127.0.0.1',
       loopback: true,
@@ -198,7 +198,7 @@ export class PlayedApi {
   static connection(): Record<string, unknown> {
     return {
       id: 'con_played',
-      vendor: { domain: 'claude.ai', verified: 'Anthropic' },
+      vendor: { domain: 'claude.ai', verified: 'Anthropic', product: 'Claude' },
       client_id: 'https://claude.ai/oauth/claude-code-client-metadata',
       client_name: 'Claude Code',
       resource: 'mcp',
