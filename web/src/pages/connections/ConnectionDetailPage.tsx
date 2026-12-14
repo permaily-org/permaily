@@ -623,9 +623,13 @@ function WebhookSection({
           {zone && !unshown && <span className="text-ink-2"> ({zone})</span>}
         </TermRow>
       )}
-      <TermRow label="Last told">
-        {webhook.last_sent_at ? formatWhen(webhook.last_sent_at, zone) : 'Not yet'}
-      </TermRow>
+      {/* A stop or a turn-off drops the queue's state with the time it
+          keeps, so "Not yet" is said only of a webhook that is on. */}
+      {(webhook.last_sent_at || on) && (
+        <TermRow label="Last told">
+          {webhook.last_sent_at ? formatWhen(webhook.last_sent_at, zone) : 'Not yet'}
+        </TermRow>
+      )}
     </section>
   )
 }
