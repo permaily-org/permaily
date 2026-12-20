@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,7 +123,7 @@ func TestU12AnUnusableAnswerProposesNothing(t *testing.T) {
 		"a removal member":      removal(`{"parts":[],"shapes":["link"],"topics":[],"all":true}`),
 	} {
 		d, err := Read(text)
-		if !errors.Is(err, contracts.ErrRuleWordsUnusable) || !reflect.DeepEqual(d, contracts.RuleDraft{}) {
+		if !errors.Is(err, contracts.ErrRuleWordsUnusable) || !reasoned(err) || !reflect.DeepEqual(d, contracts.RuleDraft{}) {
 			t.Errorf("%s: Read = %+v, %v; want rule_words_unusable and no draft", name, d, err)
 		}
 	}
@@ -186,7 +187,7 @@ func TestU12ANullFieldIsUnusable(t *testing.T) {
 		"a remove's removal 0": removal(`0`),
 	} {
 		d, err := Read(text)
-		if !errors.Is(err, contracts.ErrRuleWordsUnusable) || !reflect.DeepEqual(d, contracts.RuleDraft{}) {
+		if !errors.Is(err, contracts.ErrRuleWordsUnusable) || !reasoned(err) || !reflect.DeepEqual(d, contracts.RuleDraft{}) {
 			t.Errorf("%s: Read = %+v, %v; want rule_words_unusable and no draft", name, d, err)
 		}
 	}
@@ -257,7 +258,7 @@ func TestU12AJoinedOrBrokenTopicIsUnusable(t *testing.T) {
 		"Greek and Latin":    topic("υγεία health"),
 	} {
 		d, err := Read(text)
-		if !errors.Is(err, contracts.ErrRuleWordsUnusable) || !reflect.DeepEqual(d, contracts.RuleDraft{}) {
+		if !errors.Is(err, contracts.ErrRuleWordsUnusable) || !reasoned(err) || !reflect.DeepEqual(d, contracts.RuleDraft{}) {
 			t.Errorf("%s: Read = %+v, %v; want rule_words_unusable and no draft", name, d, err)
 		}
 	}
@@ -285,10 +286,124 @@ func TestU12AJoinedOrBrokenTopicIsUnusable(t *testing.T) {
 	}
 }
 
+// reasoned says err is a refusal of Read's with one of Reasons.
+func reasoned(err error) bool {
+	r, ok := ReasonOf(err)
+	return ok && slices.Contains(Reasons, r)
+}
+
 func strconvQuote(s string) string {
 	b, err := json.Marshal(s)
 	if err != nil {
 		panic(err)
 	}
 	return string(b)
+}
+
+// TestU28EachRefusalSaysWhyInAFixedWord: every refusal of Read says one
+// reason of Reasons, which the code chose and holds nothing of the answer
+// (ADR 0040, "The answer's check"), so a refusal in the logs can be told
+// apart from another without logging the words or the model's text.
+func TestU28EachRefusalSaysWhyInAFixedWord(t *testing.T) {
+	const canary = "Zq7canary"
+	cond := func(c string) string {
+		return `{"possible":true,"name":"n","effect":"hold","criteria":[{"all":[{"any":[` + c + `]}]}],"removal":null}`
+	}
+	removal := func(r string) string {
+		return `{"possible":true,"name":"n","effect":"remove","criteria":[{"all":[]}],"removal":` + r + `}`
+	}
+	topic := func(t string) string { return removal(`{"parts":[],"shapes":[],"topics":[` + strconvQuote(t) + `]}`) }
+	about := func(v string) string {
+		return cond(`{"var":"message","op":"about","value":` + strconvQuote(v) + `,"not":false}`)
+	}
+	var fs []string
+	for i := range contracts.MaxRuleCriteria {
+		var gs []string
+		for j := range 16 {
+			v := string(rune('a'+i)) + string(rune('a'+j)) + strings.Repeat("w", 98)
+			gs = append(gs, `{"any":[{"var":"subject","op":"contains","value":"`+v+`","not":false}]}`)
+		}
+		fs = append(fs, `{"all":[`+strings.Join(gs, ",")+`]}`)
+	}
+	var ms []string
+	for i := range 2 {
+		var cs []string
+		for j := range 5 {
+			cs = append(cs, `{"var":"message","op":"mentions","value":"topic `+string(rune('a'+i))+string(rune('a'+j))+`","not":false}`)
+		}
+		ms = append(ms, `{"all":[{"any":[`+strings.Join(cs, ",")+`]}]}`)
+	}
+	tooManyModel := `{"possible":true,"name":"n","effect":"hold","criteria":[` + strings.Join(ms, ",") + `],"removal":null}`
+	tooLarge := `{"possible":true,"name":"n","effect":"hold","criteria":[` + strings.Join(fs, ",") + `],"removal":null}`
+	for name, c := range map[string]struct {
+		text string
+		want Reason
+	}{
+		"not JSON":              {canary, ReasonSchema},
+		"an unknown member":     {strings.Replace(hold, `"possible":true,`, `"possible":true,"`+canary+`":1,`, 1), ReasonSchema},
+		"a value null for is":   {cond(`{"var":"from_domain","op":"is","value":null,"not":false}`), ReasonSchema},
+		"a list null":           {removal(`{"parts":null,"shapes":["link"],"topics":[]}`), ReasonSchema},
+		"criteria not a list":   {`{"possible":true,"name":"n","effect":"hold","criteria":{},"removal":null}`, ReasonSchema},
+		"not possible":          {strings.Replace(hold, `"possible":true`, `"possible":false`, 1), ReasonNotPossible},
+		"an empty name":         {strings.Replace(hold, `"Bank mail"`, `"  "`, 1), ReasonName},
+		"a name too long":       {strings.Replace(hold, `"Bank mail"`, `"`+strings.Repeat(canary, 9)+`"`, 1), ReasonName},
+		"no criteria":           {`{"possible":true,"name":"n","effect":"hold","criteria":[],"removal":null}`, ReasonCriteria},
+		"an unknown variable":   {cond(`{"var":"` + canary + `","op":"is","value":"x","not":false}`), ReasonCriteria},
+		"never matches":         {`{"possible":true,"name":"n","effect":"hold","criteria":[{"all":[{"any":[{"var":"received","op":"since","value":"2026-03-01T00:00:00Z","not":false}]},{"any":[{"var":"received","op":"before","value":"2026-02-01T00:00:00Z","not":false}]}]}],"removal":null}`, ReasonCriteria},
+		"10 model conditions":   {tooManyModel, ReasonCriteria},
+		"a value with U+FFFD":   {cond(`{"var":"subject","op":"contains","value":"pay�","not":false}`), ReasonCriteria},
+		"an unknown effect":     {strings.Replace(hold, `"hold"`, `"`+canary+`"`, 1), ReasonEffect},
+		"a hold with a removal": {strings.Replace(hold, `"removal":null`, `"removal":{"parts":["body"],"shapes":[],"topics":[]}`, 1), ReasonEffect},
+		"a remove without one":  {removal(`null`), ReasonEffect},
+		"a removal empty":       {removal(`{"parts":[],"shapes":[],"topics":[]}`), ReasonRemoval},
+		"an unknown shape":      {removal(`{"parts":[],"shapes":["` + canary + `"],"topics":[]}`), ReasonRemoval},
+		"a topic twice":         {removal(`{"parts":[],"shapes":[],"topics":["Health","health"]}`), ReasonRemoval},
+		"4 topics":              {removal(`{"parts":[],"shapes":[],"topics":["a","b","c","d"]}`), ReasonRemoval},
+		"a value's or":          {about(canary + " or loans"), ReasonJoinedAlternatives},
+		"a value's comma":       {about(canary + ", loans"), ReasonJoinedAlternatives},
+		"a value's question":    {about(canary + "?"), ReasonJoinedAlternatives},
+		"a value's ¿":           {about("¿" + canary), ReasonJoinedAlternatives},
+		"a topic's или":         {topic("долги или кредиты"), ReasonJoinedAlternatives},
+		"a topic's 或":           {topic("债务或贷款"), ReasonJoinedAlternatives},
+		"a value's brace":       {about(canary + "},{"), ReasonBrokenValue},
+		"a topic's colon":       {topic(canary + ": x"), ReasonBrokenValue},
+		"a corner bracket":      {topic("パスワード」"), ReasonBrokenValue},
+		"scripts mixed":         {topic(canary + " счет"), ReasonMixedScripts},
+		"past the rule's bytes": {tooLarge, ReasonTooLarge},
+	} {
+		d, err := Read(c.text)
+		if !errors.Is(err, contracts.ErrRuleWordsUnusable) || !reasoned(err) || !reflect.DeepEqual(d, contracts.RuleDraft{}) {
+			t.Errorf("%s: Read = %+v, %v; want rule_words_unusable and no draft", name, d, err)
+			continue
+		}
+		got, ok := ReasonOf(err)
+		if !ok || got != c.want {
+			t.Errorf("%s: reason %q (%v), want %q", name, got, ok, c.want)
+		}
+		if strings.Contains(err.Error(), canary) || strings.Contains(string(got), canary) {
+			t.Errorf("%s: the refusal holds the answer: %v", name, err)
+		}
+	}
+	if r, ok := ReasonOf(contracts.ErrRuleWordsUnusable); ok {
+		t.Errorf("a refusal not of Read's has reason %q", r)
+	}
+}
+
+// TestU28TheReasonsAreAFixedSet: every reason is listed once in Reasons,
+// in lowercase letters and underscores, and every refusal of the tables
+// above says one of them.
+func TestU28TheReasonsAreAFixedSet(t *testing.T) {
+	seen := map[Reason]bool{}
+	for _, r := range Reasons {
+		if seen[r] || r == "" || strings.Trim(string(r), "abcdefghijklmnopqrstuvwxyz_") != "" {
+			t.Errorf("reason %q", r)
+		}
+		seen[r] = true
+	}
+	for _, text := range []string{"", "[]", hold + hold, strings.Replace(hold, `"Bank mail"`, `null`, 1)} {
+		_, err := Read(text)
+		if r, ok := ReasonOf(err); !ok || !seen[r] {
+			t.Errorf("%q: reason %q (%v)", text, r, ok)
+		}
+	}
 }

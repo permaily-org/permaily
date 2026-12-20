@@ -2,6 +2,7 @@ package rulewords
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"unicode"
 
@@ -9,9 +10,82 @@ import (
 	"github.com/permaily-org/permaily/internal/query"
 )
 
-// errUnusable is every refusal of Read: contracts.ErrRuleWordsUnusable,
-// which says nothing of the answer.
-var errUnusable = contracts.ErrRuleWordsUnusable
+// Reason says why an answer to words was unusable, in one word of a fixed
+// set the code chooses (Reasons), never anything of the words, the answer,
+// a value, a topic or a name: so it can be logged (ADR 0040, "The answer's
+// check"). The check's own are ReasonSchema to ReasonTooLarge; Write's
+// caller uses ReasonRefused, ReasonCut and ReasonWords, and the rules route
+// ReasonAccount.
+type Reason string
+
+const (
+	// ReasonSchema: not exactly the schema's JSON (a member unknown,
+	// missing, twice or null where the schema has none, text after it).
+	ReasonSchema Reason = "schema"
+	// ReasonNotPossible: the model answered that no rule does it.
+	ReasonNotPossible Reason = "not_possible"
+	// ReasonName: an empty name, one too long or holding a rune no answer
+	// should.
+	ReasonName Reason = "name"
+	// ReasonCriteria: none or too many criteria, a variable not offered, a
+	// formula the language refuses or that never matches, a value holding
+	// a rune no answer should, or too many conditions a model decides.
+	ReasonCriteria Reason = "criteria"
+	// ReasonEffect: an unknown effect, a hold with a removal or a removal
+	// without one.
+	ReasonEffect Reason = "effect"
+	// ReasonRemoval: a removal empty, with too many topics, an unknown or
+	// repeated part or shape, or a topic the language refuses or repeated.
+	ReasonRemoval Reason = "removal"
+	// ReasonJoinedAlternatives: a topic or a text value joining
+	// alternatives: a disjunction, a question mark or a comma (single).
+	ReasonJoinedAlternatives Reason = "joined_alternatives"
+	// ReasonBrokenValue: a topic or a text value holding JSON's other
+	// punctuation or a corner bracket, which the model wrote into broken
+	// values (single).
+	ReasonBrokenValue Reason = "broken_value"
+	// ReasonMixedScripts: a topic or a text value with letters of more
+	// than one script (single).
+	ReasonMixedScripts Reason = "mixed_scripts"
+	// ReasonTooLarge: the draft past contracts.MaxRuleBytes.
+	ReasonTooLarge Reason = "too_large"
+	// ReasonRefused: the model refused to answer.
+	ReasonRefused Reason = "refused"
+	// ReasonCut: the answer was cut at MaxOutputTokens.
+	ReasonCut Reason = "cut"
+	// ReasonWords: words ValidWords refuses, never sent.
+	ReasonWords Reason = "words"
+	// ReasonAccount: the account's own check refused the draft.
+	ReasonAccount Reason = "account"
+)
+
+// Reasons is every Reason.
+var Reasons = []Reason{
+	ReasonSchema, ReasonNotPossible, ReasonName, ReasonCriteria, ReasonEffect, ReasonRemoval,
+	ReasonJoinedAlternatives, ReasonBrokenValue, ReasonMixedScripts, ReasonTooLarge,
+	ReasonRefused, ReasonCut, ReasonWords, ReasonAccount,
+}
+
+// refusal is a refusal of Read: contracts.ErrRuleWordsUnusable, which says
+// nothing of the answer, with its reason.
+type refusal struct{ reason Reason }
+
+func (r *refusal) Error() string { return contracts.ErrRuleWordsUnusable.Error() }
+func (r *refusal) Unwrap() error { return contracts.ErrRuleWordsUnusable }
+
+// ReasonOf is the reason of a refusal of Read's, or false for any other
+// error.
+func ReasonOf(err error) (Reason, bool) {
+	if r, ok := errors.AsType[*refusal](err); ok {
+		return r.reason, true
+	}
+	return "", false
+}
+
+// unusable refuses an answer for reason.
+func unusable(reason Reason) (contracts.RuleDraft, error) {
+	return contracts.RuleDraft{}, &refusal{reason}
+}
 
 // Read checks the text of an answer and makes it a draft (ADR 0040, "What
 // the person confirms"): exactly the schema's JSON, nothing before or after
@@ -26,7 +100,7 @@ var errUnusable = contracts.ErrRuleWordsUnusable
 // contracts.MaxRuleTopics topics the language accepts, not all three empty;
 // within contracts.MaxRuleBytes; no topic and no value but a date or a size
 // joining alternatives, broken or of mixed scripts (single). Anything else is
-// contracts.ErrRuleWordsUnusable.
+// contracts.ErrRuleWordsUnusable, whose reason ReasonOf says.
 //
 // The draft is for every connection (ScopeAll) and on, its criteria and
 // topics canonical and the removal's lists in their canonical order. The
@@ -35,34 +109,38 @@ var errUnusable = contracts.ErrRuleWordsUnusable
 func Read(text string) (contracts.RuleDraft, error) {
 	var a wireAnswer
 	if !strictly([]byte(text), &a, []string{"possible", "name", "effect", "criteria", "removal"}, "removal") {
-		return contracts.RuleDraft{}, errUnusable
+		return unusable(ReasonSchema)
 	}
 	if !a.Possible {
-		return contracts.RuleDraft{}, errUnusable
+		return unusable(ReasonNotPossible)
 	}
 	d := contracts.RuleDraft{Scope: contracts.RuleScope{To: contracts.ScopeAll}, On: true}
 	var ok bool
 	if d.Name, ok = ruleName(a.Name); !ok {
-		return contracts.RuleDraft{}, errUnusable
+		return unusable(ReasonName)
 	}
-	if d.Criteria, ok = criteria(a.Criteria); !ok {
-		return contracts.RuleDraft{}, errUnusable
+	var why Reason
+	if d.Criteria, why = criteria(a.Criteria); why != "" {
+		return unusable(why)
 	}
 	d.Effect = contracts.RuleEffect(a.Effect)
 	switch d.Effect {
 	case contracts.EffectHold:
 		if string(a.Removal) != "null" {
-			return contracts.RuleDraft{}, errUnusable
+			return unusable(ReasonEffect)
 		}
 	case contracts.EffectRemove:
-		if d.Removal, ok = removal(a.Removal); !ok {
-			return contracts.RuleDraft{}, errUnusable
+		if string(a.Removal) == "null" {
+			return unusable(ReasonEffect)
+		}
+		if d.Removal, why = removal(a.Removal); why != "" {
+			return unusable(why)
 		}
 	default:
-		return contracts.RuleDraft{}, errUnusable
+		return unusable(ReasonEffect)
 	}
 	if b, err := json.Marshal(d); err != nil || len(b) > contracts.MaxRuleBytes {
-		return contracts.RuleDraft{}, errUnusable
+		return unusable(ReasonTooLarge)
 	}
 	return d, nil
 }
@@ -195,11 +273,14 @@ func unwritten(r rune) bool {
 // clean says s holds no unwritten rune.
 func clean(s string) bool { return strings.IndexFunc(s, unwritten) < 0 }
 
-// criteria are the answer's criteria as canonical formulas.
-func criteria(raw json.RawMessage) ([]contracts.Formula, bool) {
+// criteria are the answer's criteria as canonical formulas, or why not.
+func criteria(raw json.RawMessage) ([]contracts.Formula, Reason) {
 	var formulas []json.RawMessage
-	if !list(raw, &formulas) || len(formulas) == 0 || len(formulas) > contracts.MaxRuleCriteria {
-		return nil, false
+	if !list(raw, &formulas) {
+		return nil, ReasonSchema
+	}
+	if len(formulas) == 0 || len(formulas) > contracts.MaxRuleCriteria {
+		return nil, ReasonCriteria
 	}
 	out := make([]contracts.Formula, 0, len(formulas))
 	model := 0
@@ -207,31 +288,28 @@ func criteria(raw json.RawMessage) ([]contracts.Formula, bool) {
 		var wf wireFormula
 		var groups []json.RawMessage
 		if !strictly(fr, &wf, []string{"all"}) || !list(wf.All, &groups) {
-			return nil, false
+			return nil, ReasonSchema
 		}
 		f := contracts.Formula{V: contracts.FormulaVersion, All: []contracts.Group{}}
 		for _, gr := range groups {
 			var wg wireGroup
 			var conds []json.RawMessage
 			if !strictly(gr, &wg, []string{"any"}) || !list(wg.Any, &conds) {
-				return nil, false
+				return nil, ReasonSchema
 			}
 			g := contracts.Group{Any: []contracts.Condition{}}
 			for _, cr := range conds {
 				var wc wireCondition
 				if !strictly(cr, &wc, []string{"var", "op", "value", "not"}, "value") ||
 					(wc.Value == nil && contracts.Operator(wc.Op) != contracts.OpExists) {
-					return nil, false
+					return nil, ReasonSchema
 				}
 				c := contracts.Condition{Var: contracts.Variable(wc.Var), Op: contracts.Operator(wc.Op), Not: wc.Not}
 				if wc.Value != nil {
 					c.Value = *wc.Value
 				}
-				if !clean(c.Value) {
-					return nil, false
-				}
-				if !offered(c.Var) {
-					return nil, false
+				if !clean(c.Value) || !offered(c.Var) {
+					return nil, ReasonCriteria
 				}
 				g.Any = append(g.Any, c)
 			}
@@ -239,21 +317,27 @@ func criteria(raw json.RawMessage) ([]contracts.Formula, bool) {
 		}
 		c, err := query.Canonicalise(f)
 		if err != nil || c.Never {
-			return nil, false
+			return nil, ReasonCriteria
 		}
 		for _, g := range c.Formula.All {
 			for _, cond := range g.Any {
 				if cond.Op == contracts.OpAbout || cond.Op == contracts.OpMentions {
 					model++
 				}
-				if !typed(cond.Op) && !single(cond.Value) {
-					return nil, false
+				if typed(cond.Op) {
+					continue
+				}
+				if why := single(cond.Value); why != "" {
+					return nil, why
 				}
 			}
 		}
 		out = append(out, c.Formula)
 	}
-	return out, model <= contracts.MaxRuleModelConditions
+	if model > contracts.MaxRuleModelConditions {
+		return nil, ReasonCriteria
+	}
+	return out, ""
 }
 
 // offered says v is one of the schema's variables.
@@ -266,45 +350,49 @@ func offered(v contracts.Variable) bool {
 	return false
 }
 
-// removal is the answer's removal, its lists in their canonical order.
-func removal(raw json.RawMessage) (*contracts.RuleRemoval, bool) {
+// removal is the answer's removal, its lists in their canonical order, or
+// why not.
+func removal(raw json.RawMessage) (*contracts.RuleRemoval, Reason) {
 	var wr wireRemoval
 	var ps, shapes, topics []string
 	if !strictly(raw, &wr, []string{"parts", "shapes", "topics"}) ||
 		!list(wr.Parts, &ps) || !list(wr.Shapes, &shapes) || !list(wr.Topics, &topics) {
-		return nil, false
+		return nil, ReasonSchema
 	}
 	if len(ps)+len(shapes)+len(topics) == 0 || len(topics) > contracts.MaxRuleTopics {
-		return nil, false
+		return nil, ReasonRemoval
 	}
 	r := &contracts.RuleRemoval{}
 	var ok bool
 	if r.Parts, ok = inOrder(ps, parts); !ok {
-		return nil, false
+		return nil, ReasonRemoval
 	}
 	if r.Shapes, ok = inOrder(shapes, contracts.ShapeKinds); !ok {
-		return nil, false
+		return nil, ReasonRemoval
 	}
 	seen := map[string]bool{}
 	for _, t := range topics {
 		if !clean(t) {
-			return nil, false
+			return nil, ReasonRemoval
 		}
 		f := contracts.Formula{V: contracts.FormulaVersion, All: []contracts.Group{{Any: []contracts.Condition{
 			{Var: contracts.VarMessage, Op: contracts.OpMentions, Value: t},
 		}}}}
 		c, err := query.Canonicalise(f)
 		if err != nil || c.Never || len(c.Formula.All) != 1 || len(c.Formula.All[0].Any) != 1 {
-			return nil, false
+			return nil, ReasonRemoval
 		}
 		topic := c.Formula.All[0].Any[0].Value
-		if !single(topic) || seen[topic] {
-			return nil, false
+		if why := single(topic); why != "" {
+			return nil, why
+		}
+		if seen[topic] {
+			return nil, ReasonRemoval
 		}
 		seen[topic] = true
 		r.Topics = append(r.Topics, topic)
 	}
-	return r, true
+	return r, ""
 }
 
 // inOrder is values in the order of known, or false when one is not known
@@ -333,27 +421,31 @@ func typed(op contracts.Operator) bool {
 	return op == contracts.OpSince || op == contracts.OpBefore || op == contracts.OpAtLeast || op == contracts.OpBelow
 }
 
-// single says a topic or a text value, canonical, names one thing as the
-// prompt asks: no disjunction joining alternatives in the corpus's
-// languages, no question mark and none of JSON's punctuation (which the
-// model wrote into broken values), and its letters of one script (CJK's
-// counted as one). The model joins alternatives into one topic now and
-// then whatever the prompt says, which protects less than asked; such an
-// answer is unusable instead, and the person writes conditions (ADR 0040,
-// "Words, as built").
-func single(s string) bool {
-	if strings.ContainsAny(s, "?¿؟？{}[]\"\\:,「」『』") {
-		return false
+// single says why a topic or a text value, canonical, does not name one
+// thing as the prompt asks, or "" when it does: JSON's punctuation but the
+// comma, or a corner bracket, which the model wrote into broken values
+// (ReasonBrokenValue); a disjunction joining alternatives in the corpus's
+// languages, a question mark or a comma (ReasonJoinedAlternatives); letters of
+// more than one script, CJK's counted as one (ReasonMixedScripts). The
+// model joins alternatives into one topic now and then whatever the prompt
+// says, which protects less than asked; such an answer is unusable instead,
+// and the person writes conditions (ADR 0040, "Words, as built").
+func single(s string) Reason {
+	if strings.ContainsAny(s, "{}[]\"\\:「」『』") {
+		return ReasonBrokenValue
+	}
+	if strings.ContainsAny(s, "?¿؟？,") {
+		return ReasonJoinedAlternatives
 	}
 	for _, w := range []string{"或", "または"} {
 		if strings.Contains(s, w) {
-			return false
+			return ReasonJoinedAlternatives
 		}
 	}
 	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.Is(unicode.M, r) }) {
 		switch w {
 		case "or", "o", "ou", "oder", "или":
-			return false
+			return ReasonJoinedAlternatives
 		}
 	}
 	first := ""
@@ -368,10 +460,10 @@ func single(s string) bool {
 		if first == "" {
 			first = sc
 		} else if sc != first {
-			return false
+			return ReasonMixedScripts
 		}
 	}
-	return true
+	return ""
 }
 
 // cjk are the scripts written together in Chinese, Japanese and Korean.
