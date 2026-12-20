@@ -68,7 +68,7 @@
     },
     "words": {
       "model": "gpt-6-luna",
-      "prompt": "w4-2026-11-20",
+      "prompt": "w5-2026-12-20",
       "calls": {
         "proposed": 0,
         "too_many": 0,

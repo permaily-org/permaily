@@ -23,7 +23,7 @@ func sum(b []byte) string {
 // words, as U33 measured them. A change here is a new PromptVersion, never
 // an edit.
 func TestU11ThePromptIsPinned(t *testing.T) {
-	if PromptVersion != "w4-2026-11-20" || ModelName != "gpt-6-luna" || MaxOutputTokens != 2000 || ReasoningEffort != "medium" {
+	if PromptVersion != "w5-2026-12-20" || ModelName != "gpt-6-luna" || MaxOutputTokens != 2000 || ReasoningEffort != "medium" {
 		t.Fatalf("the prompt's constants changed: %s %s %d %s", PromptVersion, ModelName, MaxOutputTokens, ReasoningEffort)
 	}
 	for _, c := range []struct {
@@ -32,9 +32,9 @@ func TestU11ThePromptIsPinned(t *testing.T) {
 		hash string
 		n    int
 	}{
-		{"Developer", []byte(Developer), "c3c37320b41ff488c07c2d3dbfd4972c442c836110c980d5ef8310987601bdf0", 4549},
+		{"Developer", []byte(Developer), "eb63e2a7ef58283a7257c0c8f44877b1e5a3b9eb84199ff6267b35be0115b45b", 5001},
 		{"Schema", Schema(), "b9f7fe43971aa3d1d160b3aac81db4c65948f63aa919b0791bf2fad010c546d2", 1492},
-		{"Request", Request("Hide emails from acmebank.com <b>&\"x\""), "003803a3d0c59313b458d1dde05eb4634c39ea9110ff47283332040ef9e2328e", 6473},
+		{"Request", Request("Hide emails from acmebank.com <b>&\"x\""), "342744fa66e3aee537de9a0dab2b1e583fad8914111ec6293c2817f0342fc33b", 6949},
 	} {
 		if got := sum(c.b); got != c.hash || len(c.b) != c.n {
 			t.Errorf("%s is not what U33 measured: sha256 %s, %d bytes", c.name, got, len(c.b))
