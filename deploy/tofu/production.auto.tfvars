@@ -8,6 +8,7 @@
 # rollback to it is planned. Never remove the release that is running.
 release_keys = {
   "v0.19.1" = "f271497ae05185fcc0dc85a5d04bf4a05bd991fb64bb97c814649e41f4704753490be7743e2e601c6404d1eb0dd46bda"
+  "v0.20.0" = "a257fd07b4124928a6f3512c6f44adb631d0c6f19dc16f624234c5f0036b8119798a9f8efb56481d2024c3b0e62d77aa"
 }
 
 # Where senders send SMTP TLS reports: the "TLS reports" mailbox the super admin
