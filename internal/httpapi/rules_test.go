@@ -462,10 +462,15 @@ func TestU27WordsToARule(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	// A draft the account's check refuses: unusable, nothing proposed.
+	// It is logged with its reason, account, and nothing of the draft.
 	a.words.Answer = func(string) contracts.RuleDraft {
-		return contracts.RuleDraft{Name: strings.Repeat("n", 61), Effect: contracts.EffectHold}
+		return contracts.RuleDraft{Name: marker + strings.Repeat("n", 61), Effect: contracts.EffectHold}
 	}
-	want(t, words("hold my bank mail", rulesNotice), 400, "rule_words_unusable")
+	before := a.logs.Len()
+	want(t, words("hold my bank mail "+marker, rulesNotice), 400, "rule_words_unusable")
+	if out := a.logs.String()[before:]; strings.Count(out, `"kind":"words_unusable","reason":"account"`) != 1 || strings.Contains(out, marker) {
+		t.Fatalf("log: %s", out)
+	}
 	a.words.Answer = nil
 	for err, status := range map[error]int{
 		contracts.ErrModelUnavailable: 503, contracts.ErrRuleWordsUnusable: 400,

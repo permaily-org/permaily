@@ -68,6 +68,10 @@ export const patternsOverRemove =
 export const topicsOverRemove =
   'A model reads each sentence of the subject and the text with every address, number and link hidden from it; a sentence it says mentions a topic, or that it can’t decide, is taken out. The pieces it could not be shown (addresses, numbers and links) are taken out too, whatever it answers.'
 
+/** What the words' status says while the model is asked to turn them into a rule. */
+export const askingModel =
+  'Asking the model to turn your words into a rule. This can take a few seconds.'
+
 /** What a rule a model decides does while the model can't be asked. */
 export const modelDown =
   'While Permaily can’t ask its model, a rule that holds mail back holds every message it might apply to, and one that takes out topics takes out the whole subject and text.'

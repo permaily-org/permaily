@@ -33,7 +33,9 @@ var _ rulewords.Writer = (*Service)(nil)
 // was not. A refused key and the provider's limit stop the guard as Ask's
 // do. An answer naming another model is contracts.ErrModelUnavailable; a
 // refusal, an answer cut at rulewords.MaxOutputTokens or one that
-// rulewords.Read refuses is contracts.ErrRuleWordsUnusable.
+// rulewords.Read refuses is contracts.ErrRuleWordsUnusable, logged with its
+// rulewords.Reason (refused, cut, or the check's), as words refused before
+// anything is sent are (words).
 //
 // Each call is counted by its outcome for /status (WordsCalls).
 func (s *Service) Write(ctx context.Context, account, words string) (*rulewords.Written, error) {
@@ -83,6 +85,7 @@ func (s *Service) write(ctx context.Context, account, words string) (*rulewords.
 		return nil, err
 	}
 	if !rulewords.ValidWords(words) {
+		s.logUnusable(rulewords.ReasonWords)
 		return nil, contracts.ErrRuleWordsUnusable
 	}
 	if account == "" {
@@ -127,16 +130,28 @@ func (s *Service) write(ctx context.Context, account, words string) (*rulewords.
 		r.settle(est)
 	}
 	s.answered(r)
-	if ans.Refused || ans.Incomplete {
-		s.logKind(slog.LevelInfo, "decisions: a words answer was refused or cut", "words_unusable")
+	if ans.Refused {
+		s.logUnusable(rulewords.ReasonRefused)
+		return nil, contracts.ErrRuleWordsUnusable
+	}
+	if ans.Incomplete {
+		s.logUnusable(rulewords.ReasonCut)
 		return nil, contracts.ErrRuleWordsUnusable
 	}
 	d, err := rulewords.Read(ans.Text)
 	if err != nil {
-		s.logKind(slog.LevelInfo, "decisions: a words answer was outside its schema", "words_unusable")
+		why, _ := rulewords.ReasonOf(err) // every refusal of Read's has one
+		s.logUnusable(why)
 		return nil, contracts.ErrRuleWordsUnusable
 	}
 	return &rulewords.Written{Draft: d, Model: ans.Model, Prompt: rulewords.PromptVersion}, nil
+}
+
+// logUnusable logs one unusable words call: its kind and its reason, one of
+// rulewords.Reasons, which the code chose and holds nothing of the words or
+// the answer.
+func (s *Service) logUnusable(why rulewords.Reason) {
+	s.cfg.Log.Log(context.Background(), slog.LevelInfo, "decisions: a words answer was unusable", "kind", "words_unusable", "reason", string(why))
 }
 
 // wordsFailed settles a failed attempt and says what it means: the

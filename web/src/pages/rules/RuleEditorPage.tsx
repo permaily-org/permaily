@@ -1,5 +1,5 @@
 import { ChevronLeft, X } from 'lucide-react'
-import { type ReactNode, useEffect, useId, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { useConfirmed } from '../../components/Confirm.tsx'
 import {
@@ -24,6 +24,7 @@ import { RulePreview } from './RulePreview.tsx'
 import { ModelOffNotice } from './RulesPage.tsx'
 import { noticeAgreed, RuleSentence, RulesNotice, useRuleList } from './shared.tsx'
 import {
+  askingModel,
   confirmationLines,
   inFlight,
   modelDown,
@@ -482,24 +483,51 @@ function Words({
   const [said, setSaid] = useState<string | null>(null)
   const [down, setDown] = useState(false)
   const wordsId = useId()
+  // The question being asked of the model, if any: only its answer is used, and only while the words are the ones
+  // asked. Changing them or leaving drops it, so a slow answer to earlier words never fills the fields.
+  const asked = useRef<AbortController | null>(null)
+  useEffect(
+    () => () => {
+      asked.current?.abort()
+      asked.current = null
+    },
+    [],
+  )
+
+  function drop() {
+    asked.current?.abort()
+    asked.current = null
+    setPending(false)
+  }
 
   async function turn() {
     const w = words.trim()
     if (pending || !w) return
+    const asking = new AbortController()
+    asked.current = asking
     setPending(true)
-    setSaid(null)
+    setSaid(askingModel)
     try {
-      onProposal(await api.ruleWords(w, RULES_NOTICE_VERSION))
+      const proposal = await api.ruleWords(w, RULES_NOTICE_VERSION, asking.signal)
+      if (asked.current !== asking) return
+      onProposal(proposal)
       setSaid(
         'Proposed: the fields below are the model’s. Read the sentence Permaily wrote of it before you save.',
       )
     } catch (problem) {
+      if (asked.current !== asking) return
       const code = failed(problem)
-      if (!code) return
+      if (!code) {
+        setSaid(null)
+        return
+      }
       if (code === 'model_unavailable') setDown(true)
       setSaid(messageFor(code))
     } finally {
-      setPending(false)
+      if (asked.current === asking) {
+        asked.current = null
+        setPending(false)
+      }
     }
   }
 
@@ -522,7 +550,13 @@ function Words({
             value={words}
             maxLength={1000}
             rows={3}
-            onChange={(event) => setWords(event.target.value)}
+            onChange={(event) => {
+              setWords(event.target.value)
+              if (asked.current) {
+                drop()
+                setSaid(null)
+              }
+            }}
             placeholder="Take my home address out of everything apps read"
             className={cx(
               'w-full rounded-sm border border-ink bg-transparent px-3 py-2 text-body placeholder:text-ink-3',

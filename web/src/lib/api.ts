@@ -1007,15 +1007,36 @@ export function onTermsNeeded(listener: (() => void) | null) {
 }
 
 /** How long a request may take before it counts as no answer. */
-const timeout = 20_000
+const defaultTimeout = 20_000
+
+/**
+ * How long a request that may wait for the model may take (`waitsForModel`): a little longer than the server works on
+ * it, so an answer it finished is never taken for no answer. The server ends such a request at its deadline, one minute
+ * (`mailboxes.RequestDeadline`, the HTTP server's `WriteTimeout`), which holds the wait for a slot of the model and its
+ * call (words: one call of up to 30 seconds, `rulewords/openai.CallTimeout`; a page: 20 seconds a message,
+ * `decide.MessageDeadline`, begun within the page's 20 seconds, `inbox.MatchSoftDeadline`). Change it with them.
+ */
+const modelTimeout = 65_000
+
+/**
+ * The routes whose answer may wait for the model: the words of a rule, and the previews (a rule's, a mailbox's matches
+ * and the consent screen's), which ask it with `ask_model` and take up to their 20 seconds of messages without it.
+ */
+function waitsForModel(path: string): boolean {
+  return (
+    path === '/api/v1/rules/words' || path === '/api/v1/rules/preview' || path.endsWith('/matches')
+  )
+}
 
 /** The server's answer to a request, once it is one that succeeded; any other is thrown as an `ApiError`. */
 async function answered(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<Response> {
   let response: Response
+  const timeout = waitsForModel(path) ? modelTimeout : defaultTimeout
   try {
     response = await fetch(path, {
       method,
@@ -1026,7 +1047,9 @@ async function answered(
           ? { Accept: 'application/json' }
           : { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeout),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(timeout)])
+        : AbortSignal.timeout(timeout),
     })
   } catch {
     throw new ApiError('network')
@@ -1056,8 +1079,9 @@ async function request<T>(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const response = await answered(method, path, body)
+  const response = await answered(method, path, body, signal)
   if (response.status === 204) return undefined as T
   try {
     return (await response.json()) as T
@@ -1897,13 +1921,20 @@ export async function checkRule(draft: RuleDraft): Promise<RuleCheck> {
  * Asks the model to turn the person's own words into a draft, under the rules' notice the screen showed
  * (`rules_notice_needed` when it is not the one the account agreed to). Nothing is saved: the person reads the
  * proposal's sentence and saves it. `model_unavailable` while the model can't be asked; `rule_words_unusable` when its
- * answer is not a rule. The words are kept nowhere, here or on the server.
+ * answer is not a rule. The words are kept nowhere, here or on the server. `signal` drops the question: the screen
+ * asks again when the words change.
  */
-export async function ruleWords(words: string, notice: string): Promise<RuleProposal> {
-  const answer = await request<Partial<RuleProposal> | null>('POST', '/api/v1/rules/words', {
-    words,
-    notice,
-  } satisfies RuleWords)
+export async function ruleWords(
+  words: string,
+  notice: string,
+  signal?: AbortSignal,
+): Promise<RuleProposal> {
+  const answer = await request<Partial<RuleProposal> | null>(
+    'POST',
+    '/api/v1/rules/words',
+    { words, notice } satisfies RuleWords,
+    signal,
+  )
   return {
     check: ruleCheckOf(answer?.check),
     model: typeof answer?.model === 'string' ? answer.model : '',
