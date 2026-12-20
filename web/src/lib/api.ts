@@ -1014,6 +1014,7 @@ async function answered(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<Response> {
   let response: Response
   try {
@@ -1026,7 +1027,9 @@ async function answered(
           ? { Accept: 'application/json' }
           : { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeout),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(timeout)])
+        : AbortSignal.timeout(timeout),
     })
   } catch {
     throw new ApiError('network')
@@ -1056,8 +1059,9 @@ async function request<T>(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const response = await answered(method, path, body)
+  const response = await answered(method, path, body, signal)
   if (response.status === 204) return undefined as T
   try {
     return (await response.json()) as T
@@ -1897,13 +1901,20 @@ export async function checkRule(draft: RuleDraft): Promise<RuleCheck> {
  * Asks the model to turn the person's own words into a draft, under the rules' notice the screen showed
  * (`rules_notice_needed` when it is not the one the account agreed to). Nothing is saved: the person reads the
  * proposal's sentence and saves it. `model_unavailable` while the model can't be asked; `rule_words_unusable` when its
- * answer is not a rule. The words are kept nowhere, here or on the server.
+ * answer is not a rule. The words are kept nowhere, here or on the server. `signal` drops the question: the screen
+ * asks again when the words change.
  */
-export async function ruleWords(words: string, notice: string): Promise<RuleProposal> {
-  const answer = await request<Partial<RuleProposal> | null>('POST', '/api/v1/rules/words', {
-    words,
-    notice,
-  } satisfies RuleWords)
+export async function ruleWords(
+  words: string,
+  notice: string,
+  signal?: AbortSignal,
+): Promise<RuleProposal> {
+  const answer = await request<Partial<RuleProposal> | null>(
+    'POST',
+    '/api/v1/rules/words',
+    { words, notice } satisfies RuleWords,
+    signal,
+  )
   return {
     check: ruleCheckOf(answer?.check),
     model: typeof answer?.model === 'string' ? answer.model : '',

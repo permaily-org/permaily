@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { RULES_NOTICE_VERSION, rulesNotice } from '../../../src/lib/rules-notice.ts'
 import { messageFor } from '../../../src/pages/auth/messages.ts'
 import {
+  askingModel as asking,
   asLeavingUnavailable,
   inFlight,
   senderAndAttachments,
@@ -326,6 +327,58 @@ describe('U32: making a rule', () => {
     server.on('POST /api/v1/rules/words', refused(422, 'rule_words_unusable'))
     await user.click(screen.getByRole('button', { name: 'Turn into a rule' }))
     await screen.findByText(/Permaily couldn't turn that into a rule/)
+  })
+
+  it('applies only the answer to the words in the box: a slow answer to earlier words is dropped', async () => {
+    // Seen on 2026-12-20: an answer to the first words arrived after the person had changed them and asked again,
+    // filled the fields, and was saved under the second words.
+    const first = later()
+    const second = later()
+    const answers = [first.answer, second.answer]
+    rulesServer(ruleListOf([]))
+      .on('POST /api/v1/rules/check', echoCheck())
+      .on('POST /api/v1/rules/words', (asked) => {
+        const answer = answers.shift()
+        if (typeof answer !== 'function') throw new Error('asked more than twice')
+        return answer(asked)
+      })
+    const { user } = await open('/rules/new')
+    const box = await screen.findByRole('textbox', { name: /Only these words go to the model/ })
+    const turn = screen.getByRole('button', { name: 'Turn into a rule' })
+    await user.type(box, 'Hold back mail about my bank')
+    await user.click(turn)
+    await screen.findByText(asking)
+    expect(turn.getAttribute('aria-disabled')).toBe('true')
+    // Asking again for the same words while they're asked sends nothing.
+    await user.click(turn)
+    await settle()
+    expect(server.asked('POST /api/v1/rules/words')).toHaveLength(1)
+
+    // Changing the words drops the question asked of the old ones.
+    await user.clear(box)
+    await user.type(box, 'Take my home address out')
+    expect(screen.queryByText(asking)).toBeNull()
+    expect(turn.getAttribute('aria-disabled')).toBe('false')
+    await user.click(turn)
+    await screen.findByText(asking)
+    expect(server.asked('POST /api/v1/rules/words').map((a) => a.body)).toEqual([
+      { words: 'Hold back mail about my bank', notice: RULES_NOTICE_VERSION },
+      { words: 'Take my home address out', notice: RULES_NOTICE_VERSION },
+    ])
+
+    // The first answer arrives late: nothing of it is used.
+    first.give(
+      ok({ check: checkOf({ draft_id: 'rdr_bank' }, { name: 'Bank' }), model: 'm', prompt: 'p' }),
+    )
+    await settle()
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('')
+    expect(screen.getByText(asking)).toBeTruthy()
+
+    second.give(refused(422, 'rule_words_unusable'))
+    await screen.findByText(/Permaily couldn't turn that into a rule/)
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('')
+    expect(turn.getAttribute('aria-disabled')).toBe('false')
+    await expectAccessible()
   })
 
   it('builds a rule from conditions, says why the server refuses one, and picks apps by their document', async () => {
