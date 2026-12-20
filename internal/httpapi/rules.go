@@ -209,9 +209,10 @@ func (a *rulesAPI) check(w http.ResponseWriter, r *http.Request, p accountrules.
 // writer, whose refusals are answered as they are (model_unavailable,
 // too_many_requests, rule_words_unusable); then the account's own check of
 // the draft, for every connection and on (the model is told nothing of the
-// account's connections), any refusal of which is rule_words_unusable:
-// nothing is proposed that the person could not save. Nothing of the words
-// is kept or logged.
+// account's connections), any refusal of which is rule_words_unusable,
+// logged with its reason (rulewords.ReasonAccount) alone: nothing is
+// proposed that the person could not save. Nothing of the words is kept or
+// logged.
 func (a *rulesAPI) words(w http.ResponseWriter, r *http.Request, p accountrules.Person) {
 	var in contracts.RuleWords
 	if !a.standing(w, r, p, true) || !decodeRule(w, r, &in) {
@@ -235,6 +236,7 @@ func (a *rulesAPI) words(w http.ResponseWriter, r *http.Request, p accountrules.
 	c, err := a.cfg.Rules.Check(ctx, p.Account, d)
 	if err != nil {
 		if refusedDraft(err) {
+			a.cfg.Log.Info("rules: a words draft was refused by the account's check", "kind", "words_unusable", "reason", string(rulewords.ReasonAccount))
 			err = contracts.ErrRuleWordsUnusable
 		}
 		a.fail(w, r, err)

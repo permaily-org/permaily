@@ -367,3 +367,46 @@ func (m *wordsModel) Write(context.Context, string) (*rulewords.Answer, error) {
 	}
 	return &rulewords.Answer{Text: decidetest.HoldText, Model: rulewords.ModelName}, nil
 }
+
+// TestU28AnUnusableAnswerIsLoggedWithItsReason: each unusable answer logs
+// one line with its kind and one reason of rulewords.Reasons (the check's,
+// or refused, cut, words), and nothing of the words, the answer's text or
+// the account.
+func TestU28AnUnusableAnswerIsLoggedWithItsReason(t *testing.T) {
+	const canary = "Zq7canary"
+	words := "hold mail about " + canary
+	for name, c := range map[string]struct {
+		reply decidetest.WriterReply
+		words string
+		want  rulewords.Reason
+	}{
+		"joined": {reply: decidetest.WriterReply{Text: `{"possible":true,"name":"` + canary + `","effect":"hold","criteria":[{"all":[{"any":[{"var":"message","op":"about","value":"` + canary + ` or loans","not":false}]}]}],"removal":null}`},
+			want: rulewords.ReasonJoinedAlternatives},
+		"not the schema": {reply: decidetest.WriterReply{Text: `{"` + canary + `":"hold everything"}`}, want: rulewords.ReasonSchema},
+		"not possible":   {reply: decidetest.WriterReply{Text: `{"possible":false,"name":"` + canary + `","effect":"hold","criteria":[],"removal":null}`}, want: rulewords.ReasonNotPossible},
+		"refused":        {reply: decidetest.WriterReply{Refusal: true}, want: rulewords.ReasonRefused},
+		"cut":            {reply: decidetest.WriterReply{Incomplete: true}, want: rulewords.ReasonCut},
+		"words":          {words: strings.Repeat(canary, 200), want: rulewords.ReasonWords},
+	} {
+		w := newWorld(t)
+		pw := decidetest.NewWriter(t, false, func(string) decidetest.WriterReply { return c.reply })
+		e := w.keyed(withWriter(pw))
+		ws := words
+		if c.words != "" {
+			ws = c.words
+		}
+		if _, err := e.Write(context.Background(), account, ws); !errors.Is(err, contracts.ErrRuleWordsUnusable) {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		logs := w.logs.String()
+		if strings.Count(logs, "kind=words_unusable") != 1 || !strings.Contains(logs, "kind=words_unusable reason="+string(c.want)+"\n") {
+			t.Errorf("%s: want one line of reason %s:\n%s", name, c.want, logs)
+		}
+		for _, banned := range []string{canary, account, "loans", "hold everything"} {
+			if strings.Contains(logs, banned) {
+				t.Errorf("%s: the log holds %q:\n%s", name, banned, logs)
+			}
+		}
+	}
+}
