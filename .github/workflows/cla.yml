@@ -36,7 +36,7 @@ jobs:
           path-to-signatures: signatures/cla-1.2.json
           branch: cla-signatures
           # The licensors (license.md) do not sign the CLA.
-          allowlist: leynier,tonyrbf96,dependabot[bot],github-actions[bot]
+          allowlist: leynier,tonyrbf96,dependabot[bot],github-actions[bot],permaily-release[bot]
           custom-notsigned-prcomment: >-
             Thanks for your contribution. Before it can be merged, please read the
             [Contributor License Agreement](https://github.com/permaily-org/permaily/blob/1925b40fc057873d4cd6882c3395c96684715db8/docs/contributing.md#contributor-license-agreement-cla)
