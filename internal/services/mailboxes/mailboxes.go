@@ -48,7 +48,9 @@ const (
 	// store, parsing and writing the response, and long loops check it. It
 	// equals the HTTP server's WriteTimeout, after which nothing is sent
 	// anyway, but it is the context that stops the work (ADR 0026,
-	// "Disconnecting").
+	// "Disconnecting"). The web app waits a little longer for a request
+	// that may ask the model (modelTimeout in web/src/lib/api.ts): change
+	// both together.
 	RequestDeadline = time.Minute
 	// ClockSkew is how far the clocks of two enclaves may differ (ADR 0024).
 	ClockSkew = time.Minute

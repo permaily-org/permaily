@@ -1,3 +1,5 @@
+import { vi } from 'vitest'
+
 /**
  * The server, played for the tests: `fetch` is the one boundary that is mocked. A test says what each route
  * answers, and reads back what the app asked. A request no test expected fails the test (tests/setup.ts).
@@ -164,7 +166,7 @@ class Server {
       this.unexpected.push(`${method} ${path}`)
       throw new TypeError('no such route in this test')
     }
-    const reply = typeof answer === 'function' ? await answer(asked) : answer
+    const reply = await given(typeof answer === 'function' ? answer(asked) : answer, init?.signal)
     if (reply === 'network') throw new TypeError('Failed to fetch')
     const text = reply.text ?? (reply.body === undefined ? null : JSON.stringify(reply.body))
     return new Response(text, {
@@ -172,6 +174,29 @@ class Server {
       headers: { 'Content-Type': 'application/json' },
     })
   }
+}
+
+/** The reply, unless the request's signal ends it first: then the request fails, as a browser's fetch does. */
+function given(reply: Reply | Promise<Reply>, signal?: AbortSignal | null): Promise<Reply> {
+  if (!signal) return Promise.resolve(reply)
+  return new Promise<Reply>((resolve, reject) => {
+    const end = () => reject(signal.reason)
+    if (signal.aborted) return end()
+    signal.addEventListener('abort', end, { once: true })
+    Promise.resolve(reply).then(resolve, reject)
+  })
+}
+
+/**
+ * Makes a request's time limit (`AbortSignal.timeout`, which fake timers do not reach) run on `setTimeout`, so a test
+ * that fakes timers moves it too. Call it before the request starts; the tests' setup puts it back after each test.
+ */
+export function timeLimitsOnFakeTimers() {
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+    const limit = new AbortController()
+    setTimeout(() => limit.abort(new DOMException('The operation timed out.', 'TimeoutError')), ms)
+    return limit.signal
+  })
 }
 
 export const server = new Server()

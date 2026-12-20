@@ -1,5 +1,5 @@
-import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 import { RULES_NOTICE_VERSION, rulesNotice } from '../../../src/lib/rules-notice.ts'
 import { messageFor } from '../../../src/pages/auth/messages.ts'
 import {
@@ -33,6 +33,7 @@ import {
   type Reply,
   refused,
   server,
+  timeLimitsOnFakeTimers,
 } from '../../helpers/server.ts'
 
 // U32 (ADR 0040, pull request 7): the rules screens against a played server. The list, the default's switch, the
@@ -291,6 +292,29 @@ describe('U32: making a rule', () => {
       notice: RULES_NOTICE_VERSION,
     })
     await screen.findByText(`Home address saved. ${inFlight}`)
+  })
+
+  it('waits for the model as long as the server does: a proposal after 20 seconds still fills the editor', async () => {
+    const answer = later()
+    rulesServer(ruleListOf([]))
+      .on('POST /api/v1/rules/words', answer.answer)
+      .on('POST /api/v1/rules/check', echoCheck())
+    const { user } = await open('/rules/new')
+    await user.type(
+      await screen.findByRole('textbox', { name: /Only these words go to the model/ }),
+      'Take my home address out of everything',
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true })
+    timeLimitsOnFakeTimers()
+    await user.click(screen.getByRole('button', { name: 'Turn into a rule' }))
+    // The server gives the model up to its request deadline, a minute; production saw answers past 12 seconds.
+    await act(() => vi.advanceTimersByTimeAsync(55_000))
+    expect(screen.queryByText(messageFor('network'))).toBeNull()
+    answer.give(
+      ok({ check: checkOf({ draft_id: 'rdr_proposed' }), model: 'gpt-6-luna', prompt: 'w1' }),
+    )
+    await screen.findByText(/Proposed: the fields below are the model’s/)
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Home address')
   })
 
   it('without the rules’ notice agreed, shows it where the words go, and sends nothing', async () => {

@@ -35,7 +35,8 @@ const (
 	// decide.ErrInvalidAnswer.
 	MaxAnswer = 64 << 10
 	// CallTimeout is how long one attempt waits for its answer: a person is
-	// waiting for it on the rule's screen.
+	// waiting for it on the rule's screen, whose browser waits longer than
+	// the request's deadline (modelTimeout in web/src/lib/api.ts).
 	CallTimeout = 30 * time.Second
 )
 

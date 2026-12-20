@@ -1,6 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../../src/lib/api.ts'
-import { meOf, network, ok, refused, server } from '../helpers/server.ts'
+import { checkOf } from '../helpers/rules.ts'
+import {
+  later,
+  meOf,
+  network,
+  ok,
+  type Reply,
+  refused,
+  server,
+  timeLimitsOnFakeTimers,
+} from '../helpers/server.ts'
 
 /** The code a request fails with. */
 async function failure(request: Promise<unknown>): Promise<string> {
@@ -553,6 +563,80 @@ describe('the admin API', () => {
     })
     server.on('GET /api/v1/admin/stats', ok({ accounts: null }))
     expect(await failure(api.adminStats())).toBe('other')
+  })
+})
+
+describe('how long a request waits', () => {
+  const page = { messages: [], needs_model: [], unknown: [] }
+  const draft = checkOf().draft as api.RuleDraft
+  // The routes whose answer may wait for the model: the server ends each at its request deadline, a minute.
+  const modelCalls: [string, string, () => Promise<unknown>, Reply][] = [
+    [
+      'the words of a rule',
+      'POST /api/v1/rules/words',
+      () => api.ruleWords('my home address', '2026-11-20'),
+      ok({ check: checkOf(), model: 'gpt-6-luna', prompt: 'w1' }),
+    ],
+    [
+      'a rule’s preview with the model',
+      'POST /api/v1/rules/preview',
+      () => api.previewRule(draft, 'mbx_personal', { askModel: true }),
+      ok({ draft_id: 'rdr_x', page }),
+    ],
+    [
+      'a message as a rule would leave it, with the model',
+      'POST /api/v1/rules/preview',
+      () => api.previewRuleRemoval(draft, 'mbx_personal', 'msg_1', true),
+      ok({ draft_id: 'rdr_x', removed: {} }),
+    ],
+    [
+      'a mailbox’s matches with the model',
+      'POST /api/v1/mailboxes/mbx_personal/matches',
+      () => api.matches('mbx_personal', { v: 1, all: [] }, { askModel: true }),
+      ok(page),
+    ],
+    [
+      'the consent screen’s preview with the model',
+      'POST /api/v1/oauth/requests/req_1/matches',
+      () =>
+        api.previewConsent('req_1', {
+          draft: { mailboxes: ['mbx_personal'], since: { new: false } },
+          mailbox: 'mbx_personal',
+          ask_model: true,
+        }),
+      ok({ draft_id: 'cdr_x', snapshot: { change: 'new' }, page }),
+    ],
+  ]
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    timeLimitsOnFakeTimers()
+  })
+
+  it.each(modelCalls)(
+    'takes %s answered after the default 20 seconds, within the server’s minute',
+    async (_, route, call, reply) => {
+      const answer = later()
+      server.on(route, answer.answer)
+      const asked = call()
+      await vi.advanceTimersByTimeAsync(55_000)
+      answer.give(reply)
+      await expect(asked).resolves.toBeTruthy()
+    },
+  )
+
+  it.each(modelCalls)('gives %s up a little after the server’s minute', async (_, route, call) => {
+    server.on(route, later().answer)
+    const asked = failure(call())
+    await vi.advanceTimersByTimeAsync(65_000)
+    expect(await asked).toBe('network')
+  })
+
+  it('gives any other request up after 20 seconds', async () => {
+    server.on('POST /api/v1/rules/check', later().answer)
+    const asked = failure(api.checkRule(draft))
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(await asked).toBe('network')
   })
 })
 
