@@ -21,9 +21,11 @@ package openai
 // that ask for no rule refused.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -117,37 +119,55 @@ func TestU33TheWordsEval(t *testing.T) {
 	}
 	wg.Wait()
 
-	asked, usable, lessCount, refusedRight, refusals := 0, 0, 0, 0, 0
+	type counts struct{ asked, usable, less, refusedRight, refusals int }
+	var all counts
+	byTag := map[string]*counts{}
 	var took []time.Duration
 	for i, wc := range cases {
 		r := &results[i]
 		took = append(took, r.Took)
+		tag := cmp.Or(wc.Tag, "base")
+		if byTag[tag] == nil {
+			byTag[tag] = &counts{}
+		}
+		n := byTag[tag]
 		if wc.Expect.Unusable {
-			refusals++
+			all.refusals++
+			n.refusals++
 			if !r.Usable {
-				refusedRight++
+				all.refusedRight++
+				n.refusedRight++
 			} else {
 				t.Logf("%s: proposed a rule for words that ask for none", wc.ID)
 			}
 			continue
 		}
-		asked++
+		all.asked++
+		n.asked++
 		if !r.Usable {
 			t.Logf("%s: unusable (%s)", wc.ID, r.Why)
 			continue
 		}
-		usable++
+		all.usable++
+		n.usable++
 		if r.Less = less(wc, *r.Draft); r.Less != "" {
-			lessCount++
+			all.less++
+			n.less++
 			b, _ := json.Marshal(r.Draft)
 			t.Logf("%s: protects less: %s: %s", wc.ID, r.Less, b)
 		}
 	}
 	slices.Sort(took)
+	asked, usable, lessCount, refusedRight, refusals := all.asked, all.usable, all.less, all.refusedRight, all.refusals
 	report := fmt.Sprintf("phrasings %d (%d asking for a rule, %d for none); usable %d of %d (%.1f%%); protecting less %d; no rule refused %d of %d; cost %.4f USD (%.6f a call); latency p50 %s, max %s; model %s, prompt %s",
 		len(cases), asked, refusals, usable, asked, 100*float64(usable)/float64(asked), lessCount, refusedRight, refusals,
 		float64(spent)/1e9, float64(spent)/1e9/float64(len(cases)), took[len(took)/2].Round(10*time.Millisecond),
 		took[len(took)-1].Round(10*time.Millisecond), rulewords.ModelName, rulewords.PromptVersion)
+	tags := slices.Sorted(maps.Keys(byTag))
+	for _, tag := range tags {
+		n := byTag[tag]
+		report += fmt.Sprintf("\n  %s: usable %d of %d, protecting less %d, no rule refused %d of %d", tag, n.usable, n.asked, n.less, n.refusedRight, n.refusals)
+	}
 	t.Log(report)
 	if dir := os.Getenv("PERMAILY_EVAL_OUT"); dir != "" {
 		b, _ := json.MarshalIndent(results, "", "  ")

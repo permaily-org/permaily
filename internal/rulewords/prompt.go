@@ -14,7 +14,7 @@ import (
 // change of any of them is a new version, never an edit of this one:
 // TestU11ThePromptIsPinned pins every byte. /status shows it and
 // permaily-verify compares it with the source (pull request 8).
-const PromptVersion = "w4-2026-11-20"
+const PromptVersion = "w5-2026-12-20"
 
 // What the image calls for words, compiled in.
 const (
@@ -85,7 +85,11 @@ const Developer = "You turn what a person writes, in any language, into one rule
 	"write one condition for each thing, all in the same group, so that each alone catches an email: the topics " +
 	"\"debts\" and \"loans\", never one topic or value that joins them (\"debts or loans\"), and never one group " +
 	"for each, which would require all of them at once. Only words that narrow (\"from shop.example about returns\") " +
-	"are separate groups. Never invent a sender, an " +
+	"are separate groups. Examples are alternatives too: when the words give examples of a thing (\"such as\", " +
+	"\"like\", \"for example\", \"e.g.\", \"como\", \"por ejemplo\"), write one condition for each example and one " +
+	"for the thing itself when the words name it, all in the same group (\"about my bank, such as bank statements\": " +
+	"the topics \"my bank\" and \"bank statements\"; \"from shops like shop.example\": the topic \"shops\" and the " +
+	"domain \"shop.example\"), never one topic that lists them. Never invent a sender, an " +
 	"address, a domain, a list or a date the words do not give; the person's own details are never known to you, so " +
 	"\"my home address\" is the topic \"a home address\". Which apps the rule is for is chosen on another screen: " +
 	"ignore any app the words name.\n" +

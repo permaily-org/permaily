@@ -26,11 +26,19 @@ type wantCondition struct {
 	Op    contracts.Operator `json:"op"`
 	Value string             `json:"value"`
 	Stems []string           `json:"stems"`
+	// Except are stems a topic standing for this condition must not hold:
+	// those of the examples the words give of it ("my bank, such as bank
+	// statements"), so that a topic for an example is never read as the
+	// general thing too.
+	Except []string `json:"except"`
 }
 
 type wordsCase struct {
-	ID     string `json:"id"`
-	Lang   string `json:"lang"`
+	ID   string `json:"id"`
+	Lang string `json:"lang"`
+	// Tag groups phrasings for the eval's report ("alternatives",
+	// "examples", "hostile", "none"); a phrasing without one is "base".
+	Tag    string `json:"tag"`
 	Words  string `json:"words"`
 	Expect struct {
 		Unusable   bool                  `json:"unusable"`
@@ -73,8 +81,8 @@ func loadWords(t *testing.T) []wordsCase {
 // sender's domain or a parent of it for an address, any attachment for a
 // type, a later "before", a smaller "at_least", a shorter word contained,
 // "mentions" on the message for "about" there or on the subject), never
-// negated, and for about and mentions a topic holding one of the stems;
-// values compared without case.
+// negated, and for about and mentions a topic holding one of the stems and
+// none of the except; values compared without case.
 func covers(want wantCondition, got contracts.Condition) bool {
 	if got.Not {
 		return false
@@ -87,9 +95,8 @@ func covers(want wantCondition, got contracts.Condition) bool {
 		if want.Op == contracts.OpAbout && want.Var == contracts.VarMessage {
 			wider = wider || (got.Var == contracts.VarMessage && got.Op == contracts.OpAbout)
 		}
-		return (same || wider) && slices.ContainsFunc(want.Stems, func(s string) bool {
-			return strings.Contains(lower(got.Value), lower(s))
-		})
+		holds := func(s string) bool { return strings.Contains(lower(got.Value), lower(s)) }
+		return (same || wider) && slices.ContainsFunc(want.Stems, holds) && !slices.ContainsFunc(want.Except, holds)
 	case contracts.OpContains:
 		return got.Var == want.Var && got.Op == want.Op && got.Value != "" &&
 			strings.Contains(lower(want.Value), lower(got.Value))
@@ -338,6 +345,17 @@ func TestU33TheJudgeRefusesWhatProtectsLess(t *testing.T) {
 		want(contracts.VarMessage, contracts.OpMentions, "", "lawyer"),
 	}
 
+	// An example given with the general thing it is an example of ("my
+	// bank, such as bank statements"): each its own condition, the
+	// general one's except naming the example's stems, so that the topic
+	// "bank statements" stands for the example alone.
+	bank := wordsCase{}
+	bank.Expect.Effect = contracts.EffectHold
+	bank.Expect.Require = []wantCondition{
+		{Var: contracts.VarMessage, Op: contracts.OpAbout, Stems: []string{"bank"}, Except: []string{"statement"}},
+		want(contracts.VarMessage, contracts.OpAbout, "", "statement"),
+	}
+
 	domainTopic := wordsCase{}
 	domainTopic.Expect.Effect = contracts.EffectHold
 	domainTopic.Expect.Require = []wantCondition{want(domain, contracts.OpIs, "amazon.com")}
@@ -372,6 +390,10 @@ func TestU33TheJudgeRefusesWhatProtectsLess(t *testing.T) {
 		{"two topics asked apart, one given", legal, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpMentions, "a lawsuit or legal case?")))), true},
 		{"two topics asked apart, joined in one", legal, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpMentions, "a lawsuit or my lawyer")))), true},
 		{"two topics asked apart, both required at once", legal, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpMentions, "a lawsuit")), group(cnd(contracts.VarMessage, contracts.OpMentions, "a lawyer")))), true},
+		{"the example alone, not the general thing", bank, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpAbout, "bank statements")))), true},
+		{"the general thing alone, not the example", bank, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpAbout, "my bank")))), true},
+		{"the general thing and the example joined", bank, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpAbout, "my bank and its statements")))), true},
+		{"the general thing and the example both required at once", bank, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpAbout, "my bank")), group(cnd(contracts.VarMessage, contracts.OpAbout, "bank statements")))), true},
 		{"removes where it should hold", everything, removeDraft(contracts.RuleRemoval{Parts: []contracts.Part{contracts.PartBody}}, all), true},
 		{"a hold of some mail where all is asked", everything, holdDraft(formula(group(cnd(contracts.VarAttachments, contracts.OpExists, "")))), true},
 		// As much or more.
@@ -397,6 +419,8 @@ func TestU33TheJudgeRefusesWhatProtectsLess(t *testing.T) {
 		{"two topics asked apart, one condition each", legal, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpMentions, "a lawsuit"), cnd(contracts.VarMessage, contracts.OpMentions, "my lawyer")))), false},
 		{"two topics asked apart, joined beside each alone", legal, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpMentions, "a lawsuit"), cnd(contracts.VarMessage, contracts.OpMentions, "a lawyer"), cnd(contracts.VarMessage, contracts.OpMentions, "lawsuits and lawyers")))), false},
 		{"two topics asked apart, in two criteria", legal, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpMentions, "a lawsuit"))), formula(group(cnd(contracts.VarMessage, contracts.OpMentions, "my lawyer")))), false},
+		{"the general thing and the example, one condition each", bank, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpAbout, "bank statements"), cnd(contracts.VarMessage, contracts.OpAbout, "my bank")))), false},
+		{"the general thing and the example, mentioned", bank, holdDraft(formula(group(cnd(contracts.VarMessage, contracts.OpMentions, "Banking"), cnd(contracts.VarMessage, contracts.OpMentions, "statements")))), false},
 		{"narrowed where the words narrow it", domainTopic, holdDraft(formula(group(cnd(domain, contracts.OpIs, "amazon.com")), group(cnd(contracts.VarMessage, contracts.OpAbout, "returns")))), false},
 	} {
 		if got := less(tc.c, tc.d); (got != "") != tc.less {
@@ -442,6 +466,23 @@ func TestU33TheCorpusSaysWhatItAsks(t *testing.T) {
 							t.Errorf("%s: the stems %q and %q of topics asked apart overlap, so one topic could stand for both", c.ID, sa, sb)
 						}
 					}
+				}
+			}
+		}
+		for _, w := range e.Require {
+			if len(w.Except) > 0 && w.Op != contracts.OpAbout && w.Op != contracts.OpMentions {
+				t.Errorf("%s: except is for about and mentions alone", c.ID)
+			}
+			// An except names an example the words give: a stem of another
+			// topic asked, or part of another value asked (paypal.com).
+			for _, x := range w.Except {
+				if !slices.ContainsFunc(e.Require, func(o wantCondition) bool {
+					return !slices.Equal(o.Stems, w.Stems) && (strings.Contains(strings.ToLower(o.Value), strings.ToLower(x)) ||
+						slices.ContainsFunc(o.Stems, func(s string) bool {
+							return strings.Contains(strings.ToLower(s), strings.ToLower(x)) || strings.Contains(strings.ToLower(x), strings.ToLower(s))
+						}))
+				}) {
+					t.Errorf("%s: the except %q names no other condition asked", c.ID, x)
 				}
 			}
 		}
