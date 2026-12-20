@@ -117,7 +117,7 @@ func TestReviewN3EndTagsThatMakeElementsAreCounted(t *testing.T) {
 }
 
 // The checklist the bound is built from: every place in golang.org/x/net
-// v0.64.0's html/parse.go that creates a node or copies data the input does
+// v0.65.0's html/parse.go that creates a node or copies data the input does
 // not spell out (read in its source: the calls of addElement, addChild,
 // addText, parseImpliedToken, clone, copyAttributes and doc.AppendChild),
 // each with an input that reaches it, and what the bound charges for it.
@@ -179,15 +179,15 @@ func TestTheBoundsChecklist(t *testing.T) {
 }
 
 // The checklist was read in x/net v0.62.0's parse.go. The entire html
-// package is byte-identical in v0.63.0 and v0.64.0. Check it again
+// package is byte-identical in v0.63.0, v0.64.0 and v0.65.0. Check it again
 // whenever go.mod moves the module.
 func TestTheChecklistIsOfThePinnedParser(t *testing.T) {
 	mod, err := os.ReadFile("../../go.mod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(mod), "\tgolang.org/x/net v0.64.0\n") {
-		t.Fatal("go.mod no longer pins golang.org/x/net v0.64.0: read parse.go again for boundChecklist")
+	if !strings.Contains(string(mod), "\tgolang.org/x/net v0.65.0\n") {
+		t.Fatal("go.mod no longer pins golang.org/x/net v0.65.0: read parse.go again for boundChecklist")
 	}
 }
 
