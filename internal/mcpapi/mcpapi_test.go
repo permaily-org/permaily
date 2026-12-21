@@ -297,3 +297,69 @@ func TestTheLogHoldsNoTokenNorMail(t *testing.T) {
 		}
 	}
 }
+
+// V58's protocol version: each request's line names the version the client
+// speaks, from a fixed set: an initialize's params.protocolVersion, else the
+// Mcp-Protocol-Version header; "none" when there is none and "other" for
+// anything else, which never reaches the log as written.
+func TestTheLogNamesTheProtocolFromAFixedSet(t *testing.T) {
+	const hostile = "2025-06-18-secret-version-value"
+	initialize := func(protocol, params string) request {
+		return request{token: tokenMCP, protocol: protocol,
+			body: `{"jsonrpc":"2.0","id":0,"method":"initialize","params":` + params + `}`}
+	}
+	header := func(q request, protocol string) request { q.protocol = protocol; return q }
+	for _, c := range []struct {
+		name string
+		q    request
+		want string
+	}{
+		{"claude code's header", claudeCall(1, "server/discover", ""), "2026-07-28"},
+		{"codex's header", codexCall(2, "tools/list", ""), "2025-06-18"},
+		{"the oldest header", header(codexCall(3, "tools/list", ""), "2024-11-05"), "2024-11-05"},
+		{"no header", header(codexCall(4, "tools/list", ""), ""), "none"},
+		{"a header not known", header(codexCall(5, "tools/list", ""), "1999-01-01"), "other"},
+		{"a hostile header", header(codexCall(6, "tools/list", ""), hostile), "other"},
+		{"no token, the header", request{protocol: protocolCodex, body: "{}"}, "2025-06-18"},
+		{"initialize", initialize("", `{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}`), "2025-03-26"},
+		{"initialize over its header", initialize("2024-11-05", `{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}`), "2025-11-25"},
+		{"initialize without a version", initialize("2025-06-18", `{"capabilities":{},"clientInfo":{"name":"probe","version":"1"}}`), "none"},
+		{"initialize with a hostile version", initialize("", `{"protocolVersion":"`+hostile+`","capabilities":{}}`), "other"},
+		{"initialize with a number", initialize("", `{"protocolVersion":20250618,"capabilities":{}}`), "other"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var l logs
+			do(newWorld().handler(mcpapi.WithLog(l.logger())), c.q)
+			got := l.String()
+			if strings.Count(got, `"msg":"mcp request"`) != 1 || !strings.Contains(got, `"protocol":"`+c.want+`"`) {
+				t.Fatalf("want protocol %q:\n%s", c.want, got)
+			}
+			if strings.Contains(got, "secret-version-value") || strings.Contains(got, "1999-01-01") || strings.Contains(got, "probe") {
+				t.Fatalf("the log holds what the client wrote:\n%s", got)
+			}
+		})
+	}
+}
+
+// Every version the SDK says it supports (server/discover) is logged by
+// name: an upgrade of the SDK that adds one fails here until it is added.
+func TestTheLogNamesEveryVersionTheSDKSupports(t *testing.T) {
+	var d struct {
+		SupportedVersions []string `json:"supportedVersions"`
+	}
+	if err := json.Unmarshal(decode(t, do(newWorld().handler(), claudeCall(1, "server/discover", ""))).Result, &d); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.SupportedVersions) == 0 {
+		t.Fatal("the SDK supports no version")
+	}
+	for _, v := range d.SupportedVersions {
+		var l logs
+		q := codexCall(2, "ping", "")
+		q.protocol = v
+		do(newWorld().handler(mcpapi.WithLog(l.logger())), q)
+		if !strings.Contains(l.String(), `"protocol":"`+v+`"`) {
+			t.Fatalf("%s is not logged by name:\n%s", v, l.String())
+		}
+	}
+}

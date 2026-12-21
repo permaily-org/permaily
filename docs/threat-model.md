@@ -351,6 +351,8 @@ Each one has, or must get, a test that tries to break it.
 
 Never log email content, email addresses, tokens, cookies, codes, presigned URLs or keys, in the enclave or on the host. Enclave logs leave through the untrusted host (vsock port 8003, printed by `permaily-host` into the instance's journal; ADR 0015), so they are public: a log line needs the same care as an API response. The CloudWatch agent on the instance ships that journal, with the host's own lines, to the CloudWatch Logs group `permaily-host`, where AWS keeps it 90 days (ADR 0034): readable by whoever has CloudWatch Logs read permissions in the account (its administrators and the operators, never the public), stored by AWS as a processor. The instance can add lines and cannot read or delete them; because it is untrusted, it can also add lines the enclave never wrote, so a line there is a clue, never evidence of what the enclave did. `TestMailEndToEnd` fails if a line logged while handling a message names an address, the subject, the body or the token.
 
+The MCP server logs one line per request, `mcp request`, holding only fixed kinds: `outcome`, `method` and `tool` from fixed sets (anything else is `other`), and `protocol`, the MCP version the client speaks (an `initialize`'s `params.protocolVersion`, else the `Mcp-Protocol-Version` header) from the versions the SDK knows, `none` when the client names none and `other` for anything else. No client name, client id, address or token reaches it, and nothing the client wrote is logged as written (`TestTheLogHoldsNoTokenNorMail`, `TestTheLogNamesTheProtocolFromAFixedSet`).
+
 ## Review checklist
 
 For every change that touches the enclave, the host, auth, storage or the build:

@@ -2,6 +2,8 @@
 
 How each MCP client connects to `mcp.permaily.com` (F2, ADR 0030). Every row must be tested against production (or a staging image on the production hosts) and dated. The spike of ADR 0030 (2026-11-16) used a prototype through a public tunnel. The December checks used the production service with a dedicated synthetic mailbox.
 
+To fill the Protocol version column, read the `protocol` attribute of the enclave's `mcp request` lines in CloudWatch during the client's round (docs/operations.md, "Look at enclave logs"; for example `aws logs tail permaily-host --region us-east-2 --since 1h --filter-pattern '"mcp request"'`). It is the version of the `initialize` request, or of the `Mcp-Protocol-Version` header on every other request, from the versions the SDK knows (2024-11-05 to 2026-07-28); `none` means the client sent none and `other` one not in that set. The line does not name the client, so tell the clients apart by the time of each one's calls.
+
 | Client | Registration | Protocol version | Scope step-up | Status |
 |---|---|---|---|---|
 | Claude Code 2.1.346 on macOS | Browser sign-in and a loopback callback | not captured | The terminal offered to re-authenticate with the combined scopes. Approving a replacement let the pending attachment call finish. | Production, 2026-12-13 UTC. Search and read succeeded. A new call was refused after revocation. |
