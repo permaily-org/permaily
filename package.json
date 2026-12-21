@@ -11,9 +11,9 @@
     "check:release-notes": "node scripts/check-release-notes.mjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
+    "@biomejs/biome": "^2.6.11",
     "conventional-changelog-conventionalcommits": "^9.3.1",
     "semantic-release": "^25.0.0",
-    "@semantic-release/release-notes-generator": "^14.0.0"
+    "@semantic-release/release-notes-generator": "^15.0.1"
   }
 }

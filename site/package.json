@@ -19,13 +19,13 @@
     "@astrojs/starlight": "^0.43.3",
     "@fontsource-variable/instrument-sans": "^5.3.1",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
-    "astro": "^7.5.1"
+    "astro": "^7.5.2"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
     "@axe-core/playwright": "^4.14.1",
-    "@playwright/test": "~1.66.0",
-    "node-html-parser": "^9.0.18",
+    "@playwright/test": "~1.66.1",
+    "node-html-parser": "^9.0.22",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
   },
