@@ -22,7 +22,7 @@ import { type Choice, ChoiceTerm } from './ChoiceDialog.tsx'
 const day = 86_400_000
 
 /** The choices of mail since a request without a query offers, and the ones a request with a date allows. */
-type Since = 'new' | 'kept' | 'asked' | 'month' | 'year' | 'all'
+export type Since = 'new' | 'kept' | 'asked' | 'month' | 'year' | 'all'
 
 function sinceOf(choice: Since, request: api.AuthorizationRequest): api.MailSince {
   switch (choice) {
@@ -77,6 +77,49 @@ function sinceChoices(request: api.AuthorizationRequest): Choice[] {
 }
 
 /**
+ * What the person chose themselves on a screen that had to load the request again (`consent_changed`,
+ * `model_notice_changed`): the mailboxes they picked, the mail since they saved and the time zone they set. Anything
+ * they did not touch is the request's again.
+ */
+export type OwnChoices = {
+  mailboxes?: string[]
+  since?: { choice: Since; value: api.MailSince }
+  timeZone?: string
+}
+
+/**
+ * The draft a request loaded again starts from: the person's own choices that the request still allows, the request's
+ * for the rest (a mailbox gone from the account, a mail since it no longer offers). `own` is what of them was kept.
+ */
+export function draftAgain(
+  request: api.AuthorizationRequest,
+  choices: OwnChoices = {},
+): { draft: api.ConsentDraft; since: Since; own: OwnChoices } {
+  const own: OwnChoices = {}
+  let { mailboxes, since: value } = request.draft
+  let since = startingSince(request)
+  const picked = choices.mailboxes
+  if (
+    picked &&
+    picked.length > 0 &&
+    picked.every((m) => request.mailboxes.includes(m)) &&
+    (!request.query || picked.length === request.mailboxes.length)
+  ) {
+    mailboxes = request.mailboxes.filter((m) => picked.includes(m))
+    own.mailboxes = mailboxes
+  }
+  const saved = choices.since
+  if (saved && sinceChoices(request).some((c) => c.value === saved.choice)) {
+    since = saved.choice
+    // What the connection reads now and what the app asked for are the request's own, as it is now.
+    value = since === 'kept' || since === 'asked' ? sinceOf(since, request) : saved.value
+    own.since = { choice: since, value }
+  }
+  if (choices.timeZone !== undefined) own.timeZone = choices.timeZone
+  return { draft: { mailboxes, since: value }, since, own }
+}
+
+/**
  * What the request asks for and what approving it does, in "The consent screen"'s order: where the browser goes, what
  * is read (the sentence, or all mail of the mailboxes the person picks), from when, which parts, until when, what never
  * leaves, the model, and what approving does to the client's connection. A request with a webhook (ADR 0039) adds what
@@ -90,17 +133,21 @@ export function ConsentTerms({
   snapshot,
   timeZone,
   onTimeZone,
+  startSince,
 }: {
   request: api.AuthorizationRequest
   draft: api.ConsentDraft
-  onDraft: (draft: api.ConsentDraft) => void
+  /** A change of the draft by the person, with the mail since they chose when that is what they changed. */
+  onDraft: (draft: api.ConsentDraft, since?: Since) => void
   mailboxes: ReadonlyMap<string, api.Mailbox>
   snapshot?: api.ConsentSnapshot
   /** The time zone the schedule of the request's webhook follows, sent with the approval. */
   timeZone: string
   onTimeZone: (zone: string) => void
+  /** The mail since chosen when the screen opens: the request's, or the person's own kept by `draftAgain`. */
+  startSince?: Since
 }) {
-  const [since, setSince] = useState<Since>(() => startingSince(request))
+  const [since, setSince] = useState<Since>(() => startSince ?? startingSince(request))
   const choices = sinceChoices(request)
   const name = request.client_name || request.vendor.domain
   const label = (id: string) => mailboxWords(id, mailboxes)
@@ -150,7 +197,7 @@ export function ConsentTerms({
             onSave={(value) => {
               const chosen = value as Since
               setSince(chosen)
-              onDraft({ ...draft, since: sinceOf(chosen, request) })
+              onDraft({ ...draft, since: sinceOf(chosen, request) }, chosen)
             }}
           />
         ) : (

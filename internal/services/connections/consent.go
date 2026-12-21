@@ -532,16 +532,38 @@ func endsAt(now time.Time, days int) time.Time {
 }
 
 // sameSnapshot says the commit does what the screen showed (N5): the same
-// connection at the same version, the same change and draft, and no end
-// later than a minute past the one shown.
-func sameSnapshot(shown, now contracts.ConsentSnapshot) bool {
+// connection at the same version, the same change and draft, and, for a
+// device added, the connection's own end. A new connection or a replacement
+// ends a number of days after the instant its snapshot was answered, which
+// the commit cannot work out again: the person may take minutes between the
+// preview and the commit (a proof asked again by mail), so the end shown is
+// accepted when it is no earlier than any the server can have answered for
+// this request (earliest), and committedEnd commits it, or the end now when
+// that is earlier.
+func sameSnapshot(shown, now contracts.ConsentSnapshot, earliest time.Time) bool {
 	if shown.Connection != now.Connection || shown.Version != now.Version || shown.Change != now.Change || shown.DraftID != now.DraftID {
 		return false
 	}
 	if now.Change == contracts.ChangeAddDevice {
 		return now.EndsAt.Equal(shown.EndsAt)
 	}
-	return !now.EndsAt.After(shown.EndsAt.Add(time.Minute))
+	return !shown.EndsAt.Before(earliest)
+}
+
+// committedEnd is the end an approval commits: the one the screen showed,
+// never a later one (N5).
+func committedEnd(shown, now contracts.ConsentSnapshot) time.Time {
+	if now.Change != contracts.ChangeAddDevice && shown.EndsAt.Before(now.EndsAt) {
+		return shown.EndsAt
+	}
+	return now.EndsAt
+}
+
+// earliestEnd is the earliest end a snapshot of req can have shown: its
+// days from the request's start, less a minute for the clocks of two
+// enclaves.
+func earliestEnd(req *requestEntry) time.Time {
+	return endsAt(req.Expires.Add(-oauth.RequestTTL), req.Days).Add(-time.Minute)
 }
 
 // Preview implements API.
@@ -684,10 +706,11 @@ func (s *Service) Decide(ctx context.Context, p Person, id string, in contracts.
 	if err := inTime(); err != nil {
 		return nil, err
 	}
-	if !sameSnapshot(*in.Snapshot, snap) {
+	if !sameSnapshot(*in.Snapshot, snap, earliestEnd(req)) {
 		s.count("consent_changed")
 		return nil, contracts.ErrConsentChanged
 	}
+	snap.EndsAt = committedEnd(*in.Snapshot, snap)
 	until := p.ConfirmedUntil
 	if req.Expires.Before(until) {
 		until = req.Expires
