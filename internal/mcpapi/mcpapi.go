@@ -52,7 +52,8 @@
 //
 // The tools only read (tools.go). Nothing here logs a token, a formula, an
 // identifier or anything of the mail: a request is logged by its method and
-// tool from fixed sets, and its outcome by a fixed kind. depguard's
+// tool from fixed sets, the protocol version its client speaks from a fixed
+// set, and its outcome by a fixed kind. depguard's
 // mcp-sdk-only-in-mcpapi keeps the SDK in this package.
 package mcpapi
 
@@ -261,33 +262,41 @@ const extraCall = "permaily.call"
 // them; method, when present, a string, and params, when present and not
 // null, an object. A tool call's params name it as a string. Anything else
 // is not classified (ok false) and never reaches the SDK: what encoding/json
-// read of it might not be what the SDK runs.
-func classify(body []byte) (method, tool string, ok bool) {
+// read of it might not be what the SDK runs. version is an initialize's
+// params.protocolVersion as written, nil when it has none: only logged
+// through protocolOf.
+func classify(body []byte) (method, tool string, version json.RawMessage, ok bool) {
 	members, ok := jws.Object(body)
 	if !ok {
-		return "", "", false
+		return "", "", nil, false
 	}
 	if raw, present := members["method"]; present {
 		if method, ok = jws.Text(raw); !ok {
-			return "", "", false
+			return "", "", nil, false
 		}
 	}
 	raw, present := members["params"]
 	if !present || string(raw) == "null" {
-		return method, "", method != toolsCall
+		return method, "", nil, method != toolsCall
 	}
 	params, ok := jws.Object(raw)
 	if !ok {
-		return "", "", false
+		return "", "", nil, false
 	}
-	if method != toolsCall {
-		return method, "", true
+	switch method {
+	case initialize:
+		return method, "", params["protocolVersion"], true
+	case toolsCall:
+		tool, ok = jws.Text(params["name"])
+		return method, tool, nil, ok
 	}
-	tool, ok = jws.Text(params["name"])
-	return method, tool, ok
+	return method, "", nil, true
 }
 
-const toolsCall = "tools/call"
+const (
+	toolsCall  = "tools/call"
+	initialize = "initialize"
+)
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -297,7 +306,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	method, tool := "", ""
 	outcome := "answered"
-	defer func() { h.logRequest(method, tool, outcome) }()
+	// The version the client speaks: its header, the only place after
+	// initialize (and for a 2026-07-28 client that sends no initialize);
+	// an initialize's own params take its place once the body is read.
+	protocol := protocolOf(r.Header.Get(protocolHeader))
+	defer func() { h.logRequest(method, tool, protocol, outcome) }()
 
 	token, ok := bearer(r)
 	if !ok {
@@ -343,14 +356,20 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_body", "send one JSON-RPC message per request")
 			return
 		}
-		var m string
-		m, name, ok = classify(body)
+		var (
+			m       string
+			version json.RawMessage
+		)
+		m, name, version, ok = classify(body)
 		if !ok {
 			outcome = "invalid_body"
 			writeError(w, http.StatusBadRequest, "invalid_body", "the request is not one JSON-RPC message")
 			return
 		}
 		method = kindOf(m, methods)
+		if m == initialize {
+			protocol = initializeProtocol(version)
+		}
 		if m == toolsCall {
 			tool = kindOf(name, toolNames)
 			c.buffered = true
@@ -536,8 +555,40 @@ func kindOf(s string, known []string) string {
 	return "other"
 }
 
-func (h *handler) logRequest(method, tool, outcome string) {
-	attrs := []slog.Attr{slog.String("outcome", outcome)}
+// protocolHeader carries the version a client speaks on every request after
+// initialize (MCP 2025-06-18 on), and on every request of a 2026-07-28
+// client.
+const protocolHeader = "Mcp-Protocol-Version"
+
+// protocols are the MCP versions logged by name: those go-sdk v1.9.1
+// negotiates (supportedProtocolVersions) and 2024-11-05, which it still
+// knows. Any other is "other".
+var protocols = []string{"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"}
+
+// protocolOf is v from protocols, "none" when the client named no version,
+// else "other": nothing a client writes reaches a log.
+func protocolOf(v string) string {
+	if v == "" {
+		return "none"
+	}
+	return kindOf(v, protocols)
+}
+
+// initializeProtocol is protocolOf an initialize's params.protocolVersion:
+// "none" when absent or null, "other" when not a string.
+func initializeProtocol(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "none"
+	}
+	v, ok := jws.Text(raw)
+	if !ok {
+		return "other"
+	}
+	return protocolOf(v)
+}
+
+func (h *handler) logRequest(method, tool, protocol, outcome string) {
+	attrs := []slog.Attr{slog.String("outcome", outcome), slog.String("protocol", protocol)}
 	if method != "" {
 		attrs = append(attrs, slog.String("method", method))
 	}
