@@ -22,7 +22,7 @@ import { useSession } from '../../lib/session.tsx'
 import { messageFor } from '../auth/messages.ts'
 import { vendorPath } from '../connections/ConnectionsPage.tsx'
 import { browserTimeZone, VendorLine } from '../connections/words.tsx'
-import { ConsentTerms } from './ConsentTerms.tsx'
+import { ConsentTerms, draftAgain, type OwnChoices } from './ConsentTerms.tsx'
 import { PreviewPane } from './PreviewPane.tsx'
 import { draftKey, useDraftCount } from './preview.ts'
 
@@ -32,7 +32,14 @@ type Phase =
   | { kind: 'none' }
   | { kind: 'starting'; changed?: Reloaded }
   | { kind: 'failed'; code: api.ApiErrorCode }
-  | { kind: 'shown'; request: api.AuthorizationRequest; changed?: Reloaded }
+  /** `load` counts the times the request was shown, so that each shows a new screen with nothing of the last. */
+  | {
+      kind: 'shown'
+      request: api.AuthorizationRequest
+      changed?: Reloaded
+      own?: OwnChoices
+      load: number
+    }
   /** The browser is on its way back to the vendor. */
   | { kind: 'leaving'; host: string }
   | { kind: 'ended' }
@@ -60,9 +67,10 @@ export function ConsentPage() {
   const [phase, setPhase] = useState<Phase>(() => (held ? { kind: 'starting' } : { kind: 'none' }))
   // The request handed to the server, so that it is handed once however often the page draws.
   const handed = useRef<string | null>(null)
+  const loads = useRef(0)
 
   const start = useCallback(
-    async (changed?: Reloaded) => {
+    async (changed?: Reloaded, own?: OwnChoices) => {
       const query = heldAuthorization()
       if (!query) {
         setPhase({ kind: 'none' })
@@ -80,7 +88,13 @@ export function ConsentPage() {
           return
         }
         if (answer.request) {
-          setPhase({ kind: 'shown', request: answer.request, ...(changed ? { changed } : {}) })
+          // Loaded again after what allowing does changed: the person's own choices stay, where the request allows.
+          setPhase({
+            kind: 'shown',
+            request: answer.request,
+            load: ++loads.current,
+            ...(changed ? { changed, own } : {}),
+          })
         }
       } catch (error) {
         if (handed.current !== query) return
@@ -171,10 +185,11 @@ export function ConsentPage() {
     case 'shown':
       return (
         <Screen
-          key={phase.request.id}
+          key={`${phase.request.id}:${phase.load}`}
           request={phase.request}
           changed={phase.changed}
-          onReload={(why) => void start(why)}
+          own={phase.own}
+          onReload={(why, own) => void start(why, own)}
           onEnded={ended}
           onLeave={leave}
         />
@@ -220,29 +235,38 @@ const allowProof = {
   says: "A connection reads your mail without you, for as long as it lasts, so Permaily asks you to show it's you again. It counts for the next 10 minutes.",
 }
 
-/** The request, the draft the person sets, the preview of that draft and the decision. */
+/**
+ * The request, the draft the person sets, the preview of that draft and the decision. A screen shown again because
+ * what allowing does changed starts from the person's own choices (`own`), as far as the request still allows them;
+ * its preview works out again what approving that draft does now.
+ */
 function Screen({
   request,
   changed,
+  own,
   onReload,
   onEnded,
   onLeave,
 }: {
   request: api.AuthorizationRequest
   changed?: Reloaded
-  onReload: (why: Reloaded) => void
+  own?: OwnChoices
+  onReload: (why: Reloaded, own: OwnChoices) => void
   onEnded: () => void
   onLeave: (address: string) => void
 }) {
   const { state, failed } = useSession()
   const confirmed = useConfirmed()
-  const [draft, setDraft] = useState<api.ConsentDraft>(request.draft)
+  const [again] = useState(() => draftAgain(request, own))
+  const [draft, setDraft] = useState<api.ConsentDraft>(again.draft)
+  // What the person chose themselves, kept if the request has to be loaded again.
+  const mine = useRef<OwnChoices>(again.own)
   const { count, more, withModel, retry } = useDraftCount(request, draft)
   const [pending, setPending] = useState<'allow' | 'deny' | null>(null)
   const [error, setError] = useState<api.ApiErrorCode | null>(null)
   const [mailboxes, setMailboxes] = useState<ReadonlyMap<string, api.Mailbox>>(new Map())
   // The time zone a webhook's schedule follows: the browser's, until the person picks another (ADR 0039).
-  const [timeZone, setTimeZone] = useState(browserTimeZone)
+  const [timeZone, setTimeZone] = useState(again.own.timeZone ?? browserTimeZone)
   const scheduled = request.webhook?.schedule !== undefined
 
   // The mailboxes' names, for the picker and the sentence: without them, their identifiers.
@@ -307,7 +331,7 @@ function Screen({
   function decline(failure: unknown) {
     const code = failed(failure)
     if (!code) return
-    if (code === 'model_notice_changed' || code === 'consent_changed') onReload(code)
+    if (code === 'model_notice_changed' || code === 'consent_changed') onReload(code, mine.current)
     else if (code === 'request_ended') onEnded()
     else setError(code)
   }
@@ -357,11 +381,20 @@ function Screen({
         <ConsentTerms
           request={request}
           draft={draft}
-          onDraft={setDraft}
+          onDraft={(next, since) => {
+            mine.current = since
+              ? { ...mine.current, since: { choice: since, value: next.since } }
+              : { ...mine.current, mailboxes: next.mailboxes }
+            setDraft(next)
+          }}
+          startSince={again.since}
           mailboxes={mailboxes}
           snapshot={snapshot}
           timeZone={timeZone}
-          onTimeZone={setTimeZone}
+          onTimeZone={(zone) => {
+            mine.current = { ...mine.current, timeZone: zone }
+            setTimeZone(zone)
+          }}
         />
 
         <section aria-labelledby="decision-heading" className="mt-7">

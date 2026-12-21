@@ -575,6 +575,59 @@ describe('V54: deciding', () => {
     expect(server.asked(startRoute)).toHaveLength(2)
   })
 
+  it('keeps the mail since and mailboxes the person chose when it loads the request again', async () => {
+    const { user } = await consent()
+    await user.click(screen.getByRole('button', { name: 'Change mail since' }))
+    const dialog = within(await screen.findByRole('dialog', { name: /^From when .* can read$/ }))
+    await user.click(dialog.getByRole('radio', { name: /The last 30 days/ }))
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+    await user.click(await screen.findByRole('checkbox', { name: 'Work' }))
+    const lastDraft = () => (server.asked(previewRoute).at(-1)?.body as { draft?: unknown })?.draft
+    const chosen = lastDraft()
+    expect(chosen).toMatchObject({ mailboxes: [personal.id], since: { new: false } })
+    const before = server.asked(previewRoute).length
+
+    // The request is read again over the network: the screen says so while it waits.
+    const reading = later()
+    server.on(decisionRoute, refused(409, 'consent_changed')).on(startRoute, reading.answer)
+    await user.click(allowButton())
+    await screen.findByRole('heading', { name: 'Reading the request' })
+    reading.give(ok({ request: requestOf() }))
+    await screen.findByText(
+      'What allowing does changed since this page opened. Read it again, then decide.',
+    )
+    // What approving it does is worked out again for the person's own draft, not the request's.
+    await waitFor(() => expect(server.asked(previewRoute).length).toBeGreaterThan(before))
+    expect(lastDraft()).toEqual(chosen)
+    expect((screen.getByRole('checkbox', { name: 'Work' }) as HTMLInputElement).checked).toBe(false)
+    const month = screen.getByRole('radio', { name: /The last 30 days/, hidden: true })
+    expect((month as HTMLInputElement).checked).toBe(true)
+
+    server.on(decisionRoute, ok({ redirect: allowedRedirect }))
+    await user.click(allowButton())
+    await waitFor(() => expect(server.asked(decisionRoute)).toHaveLength(2))
+    expect((server.asked(decisionRoute)[1].body as { draft: unknown }).draft).toEqual(chosen)
+  })
+
+  it('drops only what the request loaded again no longer allows', async () => {
+    const { user } = await consent()
+    await user.click(await screen.findByRole('checkbox', { name: 'Work' }))
+    const lastMailboxes = () =>
+      (server.asked(previewRoute).at(-1)?.body as { draft?: { mailboxes: string[] } })?.draft
+        ?.mailboxes
+    await waitFor(() => expect(lastMailboxes()).toEqual([personal.id]))
+    // The mailbox kept is gone from the account: the request's own mailboxes are shown again.
+    const without = { mailboxes: [work.id], draft: { mailboxes: [work.id], since: { new: true } } }
+    server
+      .on(startRoute, ok({ request: requestOf(without) }))
+      .on(decisionRoute, refused(409, 'consent_changed'))
+    await user.click(allowButton())
+    await screen.findByText(
+      'What allowing does changed since this page opened. Read it again, then decide.',
+    )
+    await waitFor(() => expect(lastMailboxes()).toEqual([work.id]))
+  })
+
   it('does nothing when the person does not confirm it is them', async () => {
     const leave = watchLeaving()
     confirmByMail()
