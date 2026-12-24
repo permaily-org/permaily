@@ -513,7 +513,7 @@ func (st *step) graphTurns(live []*work) (bool, error) {
 		if err := st.openAway(a); err != nil && !errors.Is(err, errWait) {
 			return false, err
 		}
-		if a.w.opened && !a.w.terminal {
+		if a.w != nil && a.w.opened && !a.w.terminal {
 			openedAway = append(openedAway, a.w)
 		}
 	}
@@ -529,6 +529,7 @@ func (st *step) graphTurns(live []*work) (bool, error) {
 	side := func(n int, ws []*work) {
 		defer wg.Done()
 		defer t.leave(n)
+		defer st.e.recovered(&errs[n])
 		for _, w := range ws {
 			w.src = &turnSource{Source: st.src, t: t, side: n}
 			err := st.finish(w)

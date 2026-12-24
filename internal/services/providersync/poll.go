@@ -109,6 +109,38 @@ func (e *Engine) poll(ctx context.Context, q queued) string {
 	return ps.domain
 }
 
+// errPanicked is a step that panicked: recovered, it ends that step as
+// unavailable, so its mailbox backs off and no other mailbox is touched.
+var errPanicked = errors.New("providersync: a step panicked")
+
+// recovered, deferred at the top of a step and of every goroutine a step
+// starts, turns a panic into errPanicked in *err: counted and logged as a
+// fixed kind, never its value (which may hold what is never logged). Every
+// lock of the engine is held only around code that cannot panic, and every
+// reservation and claim is released by its own defer, so the process and
+// the other mailboxes go on.
+func (e *Engine) recovered(err *error) {
+	if p := recover(); p != nil {
+		e.panicked()
+		*err = errPanicked
+	}
+}
+
+// recoverStep, deferred by step itself (recover answers only in the
+// deferred call), ends a panicking step as errPanicked.
+func (e *Engine) recoverStep(ps *pollState, more *bool) {
+	if p := recover(); p != nil {
+		e.panicked()
+		ps.fail(errPanicked)
+		*more = false
+	}
+}
+
+func (e *Engine) panicked() {
+	e.count("step_panic")
+	e.log.Error("providersync", "kind", "step_panic")
+}
+
 // jitter is a mailbox's share of PollJitter, from its identifier.
 func jitter(mailbox string) time.Duration {
 	sum := sha256.Sum256([]byte("providersync jitter\x00" + mailbox))
@@ -216,7 +248,8 @@ func (ps *pollState) fail(err error) {
 // and the account's list (Importer.OpenProvider), then the grant, then the
 // kind's work, every remote call and write under a context of
 // IngestDeadline from before those reads. It says whether the poll goes on.
-func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) bool {
+func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (more bool) {
+	defer e.recoverStep(ps, &more)
 	ctx, cancel := withDeadline(parent, e.clock, e.now().Add(ingestDeadline))
 	defer cancel()
 	box, err := e.cfg.Importer.OpenProvider(ctx, ps.q.mailbox)
@@ -294,7 +327,7 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) bo
 	}
 	defer func() { _ = src.Close() }()
 	st.src = src
-	more, err := st.run()
+	more, err = st.run()
 	if err != nil {
 		e.stepFailed(ctx, st, g, sched, err)
 		return ps.takeAgain()

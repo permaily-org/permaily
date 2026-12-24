@@ -334,6 +334,18 @@ func (e *Engine) consider(ctx context.Context, ent store.Entry) {
 	e.mu.Unlock()
 }
 
+// pollDone ends a dispatched poll: its admission given back, even after a
+// panic outside a step (which recovers its own), which ends this poll only;
+// its lease runs out and the mailbox is taken again.
+func (e *Engine) pollDone(q queued, domain *string) {
+	if p := recover(); p != nil {
+		e.panicked()
+	}
+	e.mu.Lock()
+	e.ready.done(q, *domain)
+	e.mu.Unlock()
+}
+
 // dispatch starts every poll admission lets start.
 func (e *Engine) dispatch(ctx context.Context) {
 	for {
@@ -346,10 +358,9 @@ func (e *Engine) dispatch(ctx context.Context) {
 		e.work.Add(1)
 		go func() {
 			defer e.work.Done()
-			domain := e.poll(ctx, q)
-			e.mu.Lock()
-			e.ready.done(q, domain)
-			e.mu.Unlock()
+			domain := ""
+			defer e.pollDone(q, &domain)
+			domain = e.poll(ctx, q)
 		}()
 	}
 }
