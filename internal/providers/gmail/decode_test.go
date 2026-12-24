@@ -54,7 +54,7 @@ func TestTheDecodersTakeTheDocumentedShapes(t *testing.T) {
 	if err != nil || len(h.units) != 1 || h.units[0].Changes[0].Occurrence.ID != "m1" || h.historyID != 3 {
 		t.Fatalf("%+v %v", h, err)
 	}
-	if l := h.units[0].Changes[0].Labels; &l[0] == nil || l[0] != l[1] {
+	if l := h.units[0].Changes[0].Labels; len(l) != 2 || l[0] != l[1] {
 		t.Fatal("labels")
 	}
 	if _, err := decodeHistory(strings.NewReader(`{"history":null,"historyId":"3"}`), 1, 10); err != nil {
@@ -127,11 +127,11 @@ func TestTheDecodersTakeTheDocumentedShapes(t *testing.T) {
 		t.Fatalf("a profile's id twice: %v", err)
 	}
 	for name, in := range map[string]string{
-		"history id twice":    `{"id":"m1","historyId":"1","historyId":"2"}`,
-		"date twice":          `{"id":"m1","internalDate":"1","internalDate":"2"}`,
-		"id twice":            `{"id":"m1","id":"m1"}`,
-		"id null":             `{"id":null}`,
-		"a raw in metadata":   `{"id":"m1","raw":"YQ","raw":"YQ"}`,
+		"history id twice":     `{"id":"m1","historyId":"1","historyId":"2"}`,
+		"date twice":           `{"id":"m1","internalDate":"1","internalDate":"2"}`,
+		"id twice":             `{"id":"m1","id":"m1"}`,
+		"id null":              `{"id":null}`,
+		"a raw in metadata":    `{"id":"m1","raw":"YQ","raw":"YQ"}`,
 		"a raw escape not \\u": `{"id":"m1","raw":"Y\bQ"}`,
 	} {
 		_, err := decodeMessage(strings.NewReader(in), "m1", nil)

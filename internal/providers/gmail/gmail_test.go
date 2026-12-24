@@ -33,7 +33,7 @@ func credential(token string) providers.Credential {
 func TestContract(t *testing.T) {
 	providerstest.Contract(t, providerstest.Harness{Kind: contracts.MailboxGmail, New: func(tb testing.TB) (providers.Adapter, providers.Credential, providerstest.Mailbox) {
 		s := gmailtest.New(tb)
-		a, err := gmail.New(s.Transport())
+		a, err := gmail.New(s.Transport().Bearer)
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -54,14 +54,14 @@ func newWorld(t *testing.T, opts ...func(*gmailtest.Options)) *world {
 	for _, o := range opts {
 		s.Configure(o)
 	}
-	return &world{s: s, src: open(t, s.Transport()), budget: lastBudget}
+	return &world{s: s, src: open(t, s.Transport().Bearer), budget: lastBudget}
 }
 
 var lastBudget *providerstest.Budget
 
-func open(t *testing.T, tr gmail.Transport) providers.Source {
+func open(t *testing.T, bearer gmail.Bearer) providers.Source {
 	t.Helper()
-	a, err := gmail.New(tr)
+	a, err := gmail.New(bearer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +430,7 @@ func TestT135TheSameRecordIsTheSameUnit(t *testing.T) {
 	base := w.baseline(t)
 	o := w.s.Add(t, providerstest.Message(1), at)
 	first, _ := w.live(t, base, providers.GmailHistoryMax)
-	other := open(t, w.s.Transport())
+	other := open(t, w.s.Transport().Bearer)
 	page, err := other.Live(ctx, providers.LiveRequest{Scope: scope, From: base, Limit: providers.GmailHistoryMax})
 	if err != nil || len(page.Units) != 1 || page.Units[0].ID != first[0].ID || !bytes.Equal(page.Units[0].Canonical(), first[0].Canonical()) {
 		t.Fatalf("read by the other enclave: %+v %v", page, err)
@@ -534,14 +534,14 @@ func TestT156ACutCallLeavesNothing(t *testing.T) {
 	}
 }
 
-// counting is a transport that counts the bytes of every answer read.
+// counting is an egress that counts the bytes of every answer read.
 type counting struct {
-	gmail.Transport
-	read atomic.Int64
+	bearer gmail.Bearer
+	read   atomic.Int64
 }
 
 func (c *counting) Bearer(token string) http.RoundTripper {
-	rt := c.Transport.Bearer(token)
+	rt := c.bearer(token)
 	return roundTripper(func(r *http.Request) (*http.Response, error) {
 		resp, err := rt.RoundTrip(r)
 		if err == nil {
@@ -570,8 +570,8 @@ func (b *countingBody) Read(p []byte) (int, error) {
 // at the bound, and what was read is dropped.
 func TestT170ABodyTooLargeStopsAtItsBound(t *testing.T) {
 	s := gmailtest.New(t)
-	c := &counting{Transport: s.Transport()}
-	src := open(t, c)
+	c := &counting{bearer: s.Transport().Bearer}
+	src := open(t, c.Bearer)
 	o := s.Add(t, bytes.Repeat([]byte("b"), 30<<20), at)
 	buf := make([]byte, 1<<20)
 	if _, err := src.Raw(ctx, o, buf); !errors.Is(err, providers.ErrTooLarge) {
@@ -626,7 +626,7 @@ func TestT179EveryRequestCountedAndChargedBeforeItIsSent(t *testing.T) {
 	// A refusal at the second check sends neither it nor anything after.
 	var n atomic.Int32
 	b := &refusing{after: 1, n: &n}
-	a, _ := gmail.New(w.s.Transport())
+	a, _ := gmail.New(w.s.Transport().Bearer)
 	src, _ := a.Open(ctx, credential(gmailtest.AccessToken), b)
 	reqs := w.s.Requests()
 	if _, err := src.Evidence(ctx, scope, held); !errors.Is(err, errNoBudget) || w.s.Requests()-reqs != 1 {
@@ -716,7 +716,10 @@ func TestAMessagesFailuresAreNotEvidence(t *testing.T) {
 	w := newWorld(t)
 	o := w.s.Add(t, providerstest.Message(1), at)
 	w.s.Configure(func(opt *gmailtest.Options) {
-		opt.Hook = func(*http.Request) *gmailtest.Answer { a := gmailtest.ErrorAnswer(500, "global", "backendError"); return &a }
+		opt.Hook = func(*http.Request) *gmailtest.Answer {
+			a := gmailtest.ErrorAnswer(500, "global", "backendError")
+			return &a
+		}
 	})
 	if ev, err := w.src.Evidence(ctx, scope, []providers.Occurrence{o}); !errors.Is(err, providers.ErrUnavailable) || ev != nil {
 		t.Fatalf("a 500 is no fact: %+v %v", ev, err)
@@ -725,7 +728,10 @@ func TestAMessagesFailuresAreNotEvidence(t *testing.T) {
 		t.Fatalf("a 500 to raw: %v", err)
 	}
 	w.s.Configure(func(opt *gmailtest.Options) {
-		opt.Hook = func(*http.Request) *gmailtest.Answer { a := gmailtest.ErrorAnswer(403, "usageLimits", "rateLimitExceeded"); return &a }
+		opt.Hook = func(*http.Request) *gmailtest.Answer {
+			a := gmailtest.ErrorAnswer(403, "usageLimits", "rateLimitExceeded")
+			return &a
+		}
 	})
 	if _, err := w.src.Evidence(ctx, scope, []providers.Occurrence{o}); !errors.Is(err, providers.ErrThrottled) {
 		t.Fatalf("throttled: %v", err)
@@ -944,9 +950,15 @@ func TestRequestsOutsideTheSeamSendNothing(t *testing.T) {
 	folder := providers.Scope{Kind: contracts.MailboxGmail, Folder: "INBOX"}
 	calls := map[string]func() error{
 		"baseline of a folder": func() error { _, err := w.src.Baseline(ctx, folder); return err },
-		"live of a folder":     func() error { _, err := w.src.Live(ctx, providers.LiveRequest{Scope: folder, From: providers.Position{HistoryID: 1}, Limit: 1}); return err },
-		"live from nothing":    func() error { _, err := w.src.Live(ctx, providers.LiveRequest{Scope: scope, Limit: 1}); return err },
-		"live of no limit":     func() error { _, err := w.src.Live(ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: 1}}); return err },
+		"live of a folder": func() error {
+			_, err := w.src.Live(ctx, providers.LiveRequest{Scope: folder, From: providers.Position{HistoryID: 1}, Limit: 1})
+			return err
+		},
+		"live from nothing": func() error { _, err := w.src.Live(ctx, providers.LiveRequest{Scope: scope, Limit: 1}); return err },
+		"live of no limit": func() error {
+			_, err := w.src.Live(ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: 1}})
+			return err
+		},
 		"live past 500": func() error {
 			_, err := w.src.Live(ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: 1}, Limit: 501})
 			return err
@@ -955,12 +967,18 @@ func TestRequestsOutsideTheSeamSendNothing(t *testing.T) {
 			_, err := w.src.Live(ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: 1, Link: "https://graph.microsoft.com/v1.0/me/x"}, Limit: 1})
 			return err
 		},
-		"enumerate of a folder": func() error { _, err := w.src.Enumerate(ctx, providers.EnumerateRequest{Scope: folder, Limit: 1}); return err },
+		"enumerate of a folder": func() error {
+			_, err := w.src.Enumerate(ctx, providers.EnumerateRequest{Scope: folder, Limit: 1})
+			return err
+		},
 		"enumerate from a history id": func() error {
 			_, err := w.src.Enumerate(ctx, providers.EnumerateRequest{Scope: scope, From: providers.Position{HistoryID: 1}, Limit: 1})
 			return err
 		},
-		"enumerate below": func() error { _, err := w.src.Enumerate(ctx, providers.EnumerateRequest{Scope: scope, Below: 4, Limit: 1}); return err },
+		"enumerate below": func() error {
+			_, err := w.src.Enumerate(ctx, providers.EnumerateRequest{Scope: scope, Below: 4, Limit: 1})
+			return err
+		},
 		"enumerate of no limit": func() error { _, err := w.src.Enumerate(ctx, providers.EnumerateRequest{Scope: scope}); return err },
 		"evidence of imap":      func() error { _, err := w.src.Evidence(ctx, scope, []providers.Occurrence{o, imap}); return err },
 		"evidence of a slash":   func() error { _, err := w.src.Evidence(ctx, scope, []providers.Occurrence{slash}); return err },
@@ -981,7 +999,7 @@ func TestRequestsOutsideTheSeamSendNothing(t *testing.T) {
 
 func TestOpen(t *testing.T) {
 	s := gmailtest.New(t)
-	a, err := gmail.New(s.Transport())
+	a, err := gmail.New(s.Transport().Bearer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1014,7 +1032,7 @@ func TestOpen(t *testing.T) {
 // A session ends with its context or Close, a call under way cut.
 func TestASessionEndsWithItsContextOrClose(t *testing.T) {
 	s := gmailtest.New(t)
-	a, _ := gmail.New(s.Transport())
+	a, _ := gmail.New(s.Transport().Bearer)
 	sctx, cancel := context.WithCancel(ctx)
 	src, err := a.Open(sctx, credential(gmailtest.AccessToken), &providerstest.Budget{})
 	if err != nil {
@@ -1041,11 +1059,17 @@ func TestASessionEndsWithItsContextOrClose(t *testing.T) {
 		t.Fatalf("a call cut by close: %v", err)
 	}
 	for name, call := range map[string]func() error{
-		"folders":   func() error { _, err := src2.Folders(ctx); return err },
-		"baseline":  func() error { _, err := src2.Baseline(ctx, scope); return err },
-		"live":      func() error { _, err := src2.Live(ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: 1}, Limit: 1}); return err },
-		"enumerate": func() error { _, err := src2.Enumerate(ctx, providers.EnumerateRequest{Scope: scope, Limit: 1}); return err },
-		"evidence":  func() error { _, err := src2.Evidence(ctx, scope, nil); return err },
+		"folders":  func() error { _, err := src2.Folders(ctx); return err },
+		"baseline": func() error { _, err := src2.Baseline(ctx, scope); return err },
+		"live": func() error {
+			_, err := src2.Live(ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: 1}, Limit: 1})
+			return err
+		},
+		"enumerate": func() error {
+			_, err := src2.Enumerate(ctx, providers.EnumerateRequest{Scope: scope, Limit: 1})
+			return err
+		},
+		"evidence": func() error { _, err := src2.Evidence(ctx, scope, nil); return err },
 	} {
 		if err := call(); !errors.Is(err, providers.ErrClosed) {
 			t.Fatalf("%s after close: %v", name, err)
@@ -1067,7 +1091,7 @@ func TestTransportFailures(t *testing.T) {
 		"deadline": {context.DeadlineExceeded, providers.ErrTimeout},
 	} {
 		t.Run(name, func(t *testing.T) {
-			src := open(t, failing{c.err})
+			src := open(t, failing{c.err}.Bearer)
 			_, err := src.Baseline(ctx, scope)
 			if !errors.Is(err, c.want) || strings.Contains(err.Error(), "@") {
 				t.Fatalf("%v, want %v", err, c.want)
@@ -1092,7 +1116,7 @@ func (f failing) Bearer(string) http.RoundTripper                 { return f }
 
 // A body whose read fails is the transport's failure, not a shape.
 func TestABodyThatFailsMidwayIsUnavailable(t *testing.T) {
-	src := open(t, brokenBody{})
+	src := open(t, brokenBody{}.Bearer)
 	if _, err := src.Baseline(ctx, scope); !errors.Is(err, providers.ErrUnavailable) {
 		t.Fatalf("%v", err)
 	}
@@ -1113,7 +1137,7 @@ func (errReader) Read([]byte) (int, error) { return 0, errors.New("stream reset"
 // caller's end.
 func TestACallPastItsTimeoutIsATimeout(t *testing.T) {
 	s := gmailtest.New(t)
-	a, _ := gmail.New(s.Transport())
+	a, _ := gmail.New(s.Transport().Bearer)
 	gmail.SetTimeout(a, 50*time.Millisecond)
 	src, _ := a.Open(ctx, credential(gmailtest.AccessToken), &providerstest.Budget{})
 	defer src.Close()

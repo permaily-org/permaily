@@ -2,6 +2,7 @@ package gmail
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -141,15 +142,15 @@ func (s *scanner) stringBody(limit int) (string, error) {
 		if len(buf) > 6*limit+2 {
 			return "", errBound
 		}
-		switch {
-		case c == '\\':
+		switch c {
+		case '\\':
 			escaped = true
 			e, err := s.r.ReadByte()
 			if err != nil {
 				return "", readErr(err)
 			}
 			buf = append(buf, e)
-		case c == '"':
+		case '"':
 			if !escaped {
 				v := string(buf[1 : len(buf)-1])
 				if len(v) > limit {
@@ -180,7 +181,7 @@ func (s *scanner) str(limit int) (v string, ok bool, err error) {
 		v, err = s.stringBody(limit)
 		return v, err == nil, err
 	case 'n':
-		return "", false, s.literal("ull")
+		return "", false, s.literal("null"[1:])
 	}
 	return "", false, errShape
 }
@@ -192,7 +193,7 @@ func (s *scanner) null() (bool, error) {
 		return false, err
 	}
 	if c == 'n' {
-		return true, s.literal("ull")
+		return true, s.literal("null"[1:])
 	}
 	return false, s.r.UnreadByte()
 }
@@ -218,7 +219,7 @@ func (s *scanner) object(member func(name string) error) error {
 		return err
 	}
 	if c == 'n' {
-		return s.literal("ull")
+		return s.literal("null"[1:])
 	}
 	if c != '{' {
 		return errShape
@@ -267,7 +268,7 @@ func (s *scanner) array(item func() error) error {
 		return err
 	}
 	if c == 'n' {
-		return s.literal("ull")
+		return s.literal("null"[1:])
 	}
 	if c != '[' {
 		return errShape
@@ -335,11 +336,11 @@ func (s *scanner) skipAt(depth int) error {
 			}
 		}
 	case c == 't':
-		return s.literal("rue")
+		return s.literal("true"[1:])
 	case c == 'f':
-		return s.literal("alse")
+		return s.literal("false"[1:])
 	case c == 'n':
-		return s.literal("ull")
+		return s.literal("null"[1:])
 	case c == '-' || c >= '0' && c <= '9':
 		_, err := s.numberFrom(c)
 		return err
@@ -1105,16 +1106,24 @@ func (b *base64url) Read(p []byte) (int, error) {
 	}
 	n := 0
 	for n < len(p) {
+		// The run of base64url characters already buffered is copied at
+		// once; anything else (a quote, an escape, padding, a byte out of
+		// the alphabet) is read below, one byte at a time.
+		if k := b.run(p[n:]); k > 0 {
+			n += k
+			continue
+		}
 		c, err := b.r.ReadByte()
 		if err != nil {
 			return n, readErr(err)
 		}
 		b.read++
-		if c == '\\' {
+		switch c {
+		case '\\':
 			if c, err = b.escape(); err != nil {
 				return n, err
 			}
-		} else if c == '"' {
+		case '"':
 			b.done = true
 			if n == 0 {
 				return 0, io.EOF
@@ -1132,6 +1141,25 @@ func (b *base64url) Read(p []byte) (int, error) {
 		n++
 	}
 	return n, nil
+}
+
+// run copies into p what is buffered up to the first byte that needs a
+// look of its own (a quote, an escape, padding, a CR or LF, which the
+// decoder would skip), and answers how many. Any other byte outside
+// base64url is passed on, and the decoder refuses it.
+func (b *base64url) run(p []byte) int {
+	if b.padded {
+		return 0
+	}
+	chunk, _ := b.r.Peek(min(b.r.Buffered(), len(p)))
+	k := bytes.IndexAny(chunk, "\"\\=\r\n")
+	if k < 0 {
+		k = len(chunk)
+	}
+	copy(p, chunk[:k])
+	_, _ = b.r.Discard(k)
+	b.read += int64(k)
+	return k
 }
 
 // escape reads a JSON escape inside raw: only \uXXXX of a base64url

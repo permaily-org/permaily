@@ -1,10 +1,10 @@
 // Package gmail is the Gmail API's adapter (ADR 0042, pull request 4): it
 // translates Gmail's answers into the facts of internal/providers and
 // decides nothing. It reaches Google only through the round tripper it is
-// given, the provider egress (internal/providers/egress, which pull request
-// 9 composes it with): every request is one of the egress's Gmail routes, a
-// bodiless GET whose only header of its own is Accept, its token attached by
-// the egress's Bearer after the request passed the policy. It keeps nothing
+// given, the provider egress's Bearer (internal/providers/egress, which
+// pull request 9 composes it with): every request is one of the egress's
+// Gmail routes, a bodiless GET whose only header of its own is Accept, its
+// token attached by the egress after the request passed the policy. It keeps nothing
 // between calls but its session, writes nothing at the provider, and logs
 // nothing.
 //
@@ -37,7 +37,8 @@
 // No Gmail account existed when this was built (the spike's items 1 to 3
 // had not run), so every answer gmailtest plays is either as documented or
 // an assumption, and each assumption fails safe here until the real check
-// confirms it. Each row names the spike's item that checks it.
+// confirms it. Each row names the spike's item that checks it, and what
+// this package does until then.
 //
 //	#   What is assumed                                     Item  Until confirmed (fail-safe here)
 //	C1  format=raw also answers labelIds, historyId and     3     no labelIds: ClassUnknown (absentLabelsAreNone);
@@ -75,6 +76,9 @@
 //	C12 reading format=raw leaves the message unread         3     gmail.readonly is the grant's only Gmail scope (the
 //	                                                              trip's check); nothing here writes
 //	C13 gmail.googleapis.com negotiates h2                   8     the egress's (measured 2026-12-24)
+//	C14 a 200 answers Content-Type application/json, an      2, 3  a 200 of another type is ErrInvalid; an error body of
+//	    error the same with errors[].reason                       another type, or none, gives no reason: a 403 without
+//	                                                              one is ErrForbidden, never throttling or the daily limit
 package gmail
 
 import (
@@ -130,32 +134,29 @@ const (
 	errorBody  = 16 << 10
 )
 
-// Transport is the egress the adapter sends through: an
-// http.RoundTripper whose Bearer returns one that attaches the token after
-// the request passed its policy (egress.Transport's method set). The
-// egress refuses a request that carries an Authorization header of its
-// caller, so the adapter never sets one.
-type Transport interface {
-	http.RoundTripper
-	Bearer(token string) http.RoundTripper
-}
+// Bearer is the egress the adapter sends through: what it returns for a
+// token sends each request as the egress does, attaching the token only
+// after the request passed its policy (egress.Transport's Bearer, pull
+// request 2). The egress refuses a request that carries an Authorization
+// or Accept-Encoding header of its caller, so the adapter sets neither.
+type Bearer func(token string) http.RoundTripper
 
 // Adapter is Gmail's providers.Adapter. It holds nothing of any mailbox and
 // is safe for concurrent use.
 type Adapter struct {
-	t       Transport
+	bearer  Bearer
 	now     func() time.Time
 	timeout time.Duration
 }
 
 var _ providers.Adapter = (*Adapter)(nil)
 
-// New is Gmail's adapter over t.
-func New(t Transport) (*Adapter, error) {
-	if t == nil {
-		return nil, errors.New("gmail: no transport")
+// New is Gmail's adapter over the egress's bearer.
+func New(bearer Bearer) (*Adapter, error) {
+	if bearer == nil {
+		return nil, errors.New("gmail: no egress")
 	}
-	return &Adapter{t: t, now: time.Now, timeout: CallTimeout}, nil
+	return &Adapter{bearer: bearer, now: time.Now, timeout: CallTimeout}, nil
 }
 
 // Kind is Gmail.
@@ -179,7 +180,7 @@ func (a *Adapter) Open(ctx context.Context, c providers.Credential, b providers.
 		return nil, providers.ErrUnauthorized
 	}
 	sctx, cancel := context.WithCancel(ctx)
-	return &source{a: a, rt: a.t.Bearer(c.AccessToken.Reveal()), budget: b, ctx: sctx, cancel: cancel}, nil
+	return &source{a: a, rt: a.bearer(c.AccessToken.Reveal()), budget: b, ctx: sctx, cancel: cancel}, nil
 }
 
 // source is one step's reading of one Gmail mailbox.

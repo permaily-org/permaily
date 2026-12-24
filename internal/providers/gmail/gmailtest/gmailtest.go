@@ -161,6 +161,14 @@ func New(tb testing.TB) *Server {
 	return s
 }
 
+// Roots are the test CA's: the pool a client verifies Host's certificate
+// against.
+func (s *Server) Roots() *x509.CertPool { return s.roots.Clone() }
+
+// Addr is the loopback address the played server listens on, which a
+// played CONNECT proxy tunnels Host:443 to.
+func (s *Server) Addr() string { return s.srv.Listener.Addr().String() }
+
 // Configure changes the server's options.
 func (s *Server) Configure(f func(*Options)) {
 	s.mu.Lock()
@@ -333,7 +341,7 @@ func idSegment(v string) bool {
 	}
 	for i := 0; i < len(v); i++ {
 		c := v[i]
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-_~=.%", c) >= 0) {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && strings.IndexByte("-_~=.%", c) < 0 {
 			return false
 		}
 	}
