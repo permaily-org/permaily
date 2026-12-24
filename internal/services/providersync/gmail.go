@@ -1,0 +1,311 @@
+package providersync
+
+import (
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+)
+
+// gmailPage is the history page size a step asks; a page past MaxPageBytes
+// is asked again smaller, down to one record, past which the mailbox
+// resets (ADR 0042, "Units and progress", T123).
+type gmailPage struct{ limit int }
+
+// runGmail is a Gmail step: the live stream first, then a reset's
+// enumeration or the backfill, then a reconciliation, one unit with effects
+// at most; it says whether there is more to do.
+func (st *step) runGmail() (bool, error) {
+	more, effected, err := st.gmailLive()
+	if err != nil || effected {
+		return more || effected, err
+	}
+	st.mu.Lock()
+	resync, backfill := st.sync.Resync, st.sync.Backfill
+	st.mu.Unlock()
+	if resync != nil && st.sync.Phase == PhaseResyncing {
+		more, err := st.gmailList(true)
+		if err != nil || more {
+			return more, err
+		}
+	} else if backfill != nil && !backfill.Done {
+		more, err := st.gmailList(false)
+		if err != nil || more {
+			return more, err
+		}
+	}
+	more, err = st.reconcile()
+	if err != nil {
+		return false, err
+	}
+	st.mu.Lock()
+	enumerated := st.sync.Resync == nil
+	st.mu.Unlock()
+	st.maybeEndPhase(enumerated)
+	return more, nil
+}
+
+// gmailLimit is the history page size this enclave asks a mailbox.
+func (e *Engine) gmailLimit(mailbox string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if n, ok := e.limits[mailbox]; ok {
+		return n
+	}
+	return providers.GmailHistoryMax
+}
+
+func (e *Engine) setLimit(mailbox string, n int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.limits[mailbox] = n
+}
+
+// gmailLive follows Gmail's history from the cursor (ADR 0042, "Gmail,
+// live"): records in order, the cursor moved to each record's id once every
+// effect of it is terminal, written at the end of the step and at least
+// every CursorEveryRecords records, and to the response's historyId after
+// the last page. It answers whether a unit with effects ended this step.
+func (st *step) gmailLive() (more, effected bool, err error) {
+	scope := providers.Scope{Kind: contracts.MailboxGmail}
+	st.mu.Lock()
+	cursor := st.sync.GmailHistory
+	st.mu.Unlock()
+	limit := st.e.gmailLimit(st.id())
+	token := ""
+	passed := 0
+	for {
+		if err := st.alive(); err != nil {
+			return false, false, err
+		}
+		page, err := st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: cursor, PageToken: token}, Limit: limit})
+		switch {
+		case errors.Is(err, providers.ErrReset):
+			return true, true, st.resetGmail()
+		case errors.Is(err, providers.ErrPageTooLarge):
+			if limit <= 1 {
+				// No smaller request reads it: a reset of the scope.
+				st.e.setLimit(st.id(), providers.GmailHistoryMax)
+				return true, true, st.resetGmail()
+			}
+			limit = max(1, limit/2)
+			st.e.setLimit(st.id(), limit)
+			continue
+		case errors.Is(err, providers.ErrInvalid) && token != "":
+			// A page token that no longer works restarts that listing
+			// from its beginning (a ruling of this build).
+			token = ""
+			continue
+		case err != nil:
+			return false, false, err
+		}
+		for _, u := range page.Units {
+			rec, perr := strconv.ParseUint(u.ID, 10, 64)
+			if perr != nil || rec == 0 {
+				return false, false, providers.ErrInvalid
+			}
+			if rec <= cursor {
+				continue
+			}
+			res, err := st.gmailUnit(u)
+			if err != nil {
+				return false, false, err
+			}
+			if !res.done {
+				// The cursor stays before the unit; its start is written.
+				st.setCursor(cursor)
+				return false, res.effects, nil
+			}
+			cursor = rec
+			st.setCursor(cursor)
+			st.mu.Lock()
+			st.sync.Unit = nil
+			st.mu.Unlock()
+			if res.effects {
+				return true, true, nil
+			}
+			if passed++; passed%CursorEveryRecords == 0 {
+				if err := st.writeSync(); err != nil {
+					return false, false, err
+				}
+			}
+		}
+		if page.Done {
+			if page.Head.HistoryID > cursor {
+				cursor = page.Head.HistoryID
+				st.setCursor(cursor)
+			}
+			return false, false, nil
+		}
+		token = page.Next.PageToken
+	}
+}
+
+// setCursor moves Gmail's live position.
+func (st *step) setCursor(cursor uint64) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.sync.GmailHistory != cursor {
+		st.sync.GmailHistory = cursor
+		st.dirty = true
+	}
+}
+
+// gmailUnit works on one history record. A change of a message not held
+// whose entry's labels are excluded fetches nothing; any other is claimed
+// and read (an unknown class means read the provider). A held message
+// deleted, or whose entry's labels are excluded or unknown, is a candidate,
+// its labels read after its checking write; one whose labels stay included
+// needs nothing.
+func (st *step) gmailUnit(u providers.Unit) (unitResult, error) {
+	return st.runUnit(unitRun{
+		scope: "live",
+		u:     u,
+		start: st.sync.Unit,
+		write: st.writeSyncUnit,
+		items: func(ch providers.Change, c *mailboxes.ProviderClaim, _ bool) *work {
+			held := c != nil && c.State != mailboxes.ClaimExcluded && c.State != mailboxes.ClaimGone
+			removedOrOut := ch.Kind == providers.ChangeRemoved || ch.Class == providers.ClassExcluded
+			switch {
+			case !held && removedOrOut:
+				return nil
+			case !held:
+				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: ch.Kind == providers.ChangeAdded}}
+			case c.State == mailboxes.ClaimStored:
+				if removedOrOut || ch.Class != providers.ClassIncluded {
+					return &work{o: ch.Occurrence, op: opCheck}
+				}
+				return nil
+			case removedOrOut:
+				return &work{o: ch.Occurrence, op: opCheck}
+			}
+			return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: ch.Kind == providers.ChangeAdded}}
+		},
+	})
+}
+
+// writeSyncUnit writes a Gmail unit's start into the sync state.
+func (st *step) writeSyncUnit(u *UnitStart) error {
+	st.mu.Lock()
+	st.sync.Unit = u
+	st.dirty = true
+	st.mu.Unlock()
+	return st.writeSync()
+}
+
+// resetGmail is Gmail's reset (a 404 on the history position, a page no
+// smaller request reads): a new baseline first, from which the live stream
+// goes on at once, then the enumeration and the reconciliation (ADR 0042,
+// "Resets").
+func (st *step) resetGmail() error {
+	base, err := st.src.Baseline(st.ctx, providers.Scope{Kind: contracts.MailboxGmail})
+	if err != nil {
+		return err
+	}
+	now := st.e.now()
+	st.mu.Lock()
+	st.sync.GmailHistory = base.HistoryID
+	st.beginResync(now)
+	st.sync.Resync = &Resync{Baseline: base, StartedAt: now}
+	st.mu.Unlock()
+	st.ps.outcome = providers.OutcomeReset
+	return st.writeSync()
+}
+
+// gmailList reads one page of a reset's enumeration (q=after: of now less
+// the retention and a day) or of the backfill (q=after: of connected_at
+// less the history and a day), its page token kept so a cut resumes, and
+// admits what it lists by the admission rule. It says whether there is
+// more to list.
+func (st *step) gmailList(resync bool) (bool, error) {
+	st.mu.Lock()
+	var from providers.Position
+	var after time.Time
+	scopeName := "backfill"
+	if resync {
+		scopeName = "resync"
+		from = st.sync.Resync.Page
+		retention := st.box.RetentionDays
+		if retention <= 0 {
+			retention = contracts.MailboxRetentionDefault
+		}
+		after = st.e.now().AddDate(0, 0, -retention).Add(-24 * time.Hour)
+	} else {
+		from, after = st.sync.Backfill.Page, st.sync.Backfill.After
+	}
+	st.mu.Unlock()
+	if !resync && !st.historyOpen() {
+		st.mu.Lock()
+		st.sync.Backfill.Done = true
+		st.dirty = true
+		st.mu.Unlock()
+		return false, nil
+	}
+	if !st.mayStart() {
+		return false, nil
+	}
+	st.budget.importMode(true)
+	page, err := st.src.Enumerate(st.ctx, providers.EnumerateRequest{Scope: providers.Scope{Kind: contracts.MailboxGmail}, From: from, After: after, Limit: ClaimPage})
+	st.budget.importMode(false)
+	if errors.Is(err, providers.ErrInvalid) && from.PageToken != "" {
+		// A token that no longer works restarts the enumeration.
+		st.setListPage(resync, providers.Position{})
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	effected := false
+	for _, u := range page.Units {
+		u.ID = scopeName + ":" + u.ID
+		st.note(func(s *SyncState) { s.Import.Examined += len(u.Changes) })
+		res, err := st.runUnit(unitRun{
+			scope: scopeName, u: u, start: st.sync.Unit, write: st.writeSyncUnit,
+			items: func(ch providers.Change, c *mailboxes.ProviderClaim, _ bool) *work {
+				if c != nil && c.State != mailboxes.ClaimExcluded && c.State != mailboxes.ClaimGone {
+					return nil
+				}
+				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}}
+			},
+		})
+		if err != nil {
+			return false, err
+		}
+		if !res.done {
+			return false, nil
+		}
+		effected = effected || res.effects
+	}
+	st.mu.Lock()
+	st.sync.Unit = nil
+	st.dirty = true
+	st.mu.Unlock()
+	if page.Done {
+		st.mu.Lock()
+		if resync {
+			// The enumeration completed; the reconciliation may end it.
+			st.sync.Resync = nil
+		} else {
+			st.sync.Backfill.Done = true
+			st.sync.Backfill.Page = providers.Position{}
+		}
+		st.mu.Unlock()
+		return effected, nil
+	}
+	st.setListPage(resync, page.Next)
+	return true, nil
+}
+
+func (st *step) setListPage(resync bool, p providers.Position) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if resync {
+		st.sync.Resync.Page = p
+	} else {
+		st.sync.Backfill.Page = p
+	}
+	st.dirty = true
+}

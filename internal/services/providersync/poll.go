@@ -1,0 +1,526 @@
+package providersync
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/notices"
+	"github.com/permaily-org/permaily/internal/store"
+)
+
+// The mailboxes service's times the engine keeps to (ADR 0026, ADR 0042).
+const (
+	ingestDeadline = mailboxes.IngestDeadline
+	clockSkew      = mailboxes.ClockSkew
+	claimStale     = mailboxes.ClaimStale
+)
+
+// pollState is what one poll carries from step to step.
+type pollState struct {
+	q       queued
+	started time.Time
+	until   time.Time // the lease's
+	outcome providers.Outcome
+	failure *providers.Failure
+	// refreshed: a 401 already made this poll refresh once.
+	refreshed bool
+	domain    string
+	// broke: this poll wrote the grant broken (or found it so).
+	broke bool
+	// again: the step failed in a way the next step retries (a 401 met
+	// once, refreshed by the next step).
+	again bool
+	steps int
+	// stopDue: the mailbox ended; its schedule and due minute go.
+	ended bool
+	// list is the poll's folder discovery (IMAP's LIST once a poll, Graph's
+	// last); foldKeys the mailbox's fold# keys, read once a poll; visited
+	// the folders this poll visited.
+	list     *providers.FolderList
+	foldKeys map[string]bool
+	visited  int
+}
+
+// poll is one poll of a mailbox under its lease (ADR 0042, "The lease",
+// "Steps"): the schedule read, the lease taken at the version read, steps
+// while PollBudget and the lease allow, then the lease released by the
+// write that sets next_due. It answers the IMAP failure domain it used.
+func (e *Engine) poll(ctx context.Context, q queued) string {
+	se, err := e.readSchedule(ctx, q.mailbox)
+	if errors.Is(err, store.ErrNotFound) {
+		_ = e.cfg.Entries.DeleteEntryAt(ctx, &q.due)
+		return ""
+	}
+	if err != nil {
+		e.count("schedule_unreadable")
+		return ""
+	}
+	now := e.now()
+	if se.s.NextDue.After(now) {
+		return ""
+	}
+	if l := se.s.Lease; l != nil && l.Holder != e.name && now.Before(l.Until.Add(clockSkew)) {
+		return ""
+	}
+	if until, held := e.budgets.gmailHeld(now); held && se.s.Kind == contracts.MailboxGmail {
+		e.release(ctx, q, se, &pollState{q: q, started: now, outcome: providers.OutcomeDailyLimit}, until)
+		return ""
+	}
+	taken := *se.s
+	taken.Lease = &Lease{Holder: e.name, Until: now.Add(LeaseFor)}
+	ent, err := e.putSchedule(ctx, q.mailbox, &taken, se.e.Version)
+	if err != nil {
+		// Another enclave took it first, or the store failed: nothing done.
+		return ""
+	}
+	se = &schedEntry{s: &taken, e: ent}
+	ps := &pollState{q: q, started: now, until: taken.Lease.Until, outcome: providers.OutcomeOK}
+	release, err := e.pool.Reserve(ctx, ClassPages)
+	if err != nil {
+		ps.outcome = providers.OutcomeBusy
+		e.release(ctx, q, se, ps, time.Time{})
+		return ""
+	}
+	defer release()
+	for {
+		left := e.now()
+		if left.Sub(ps.started) >= PollBudget || ps.until.Sub(left) < ingestDeadline+clockSkew || ctx.Err() != nil {
+			break
+		}
+		ps.steps++
+		more := e.step(ctx, ps, se.s)
+		if !more {
+			break
+		}
+	}
+	e.release(ctx, q, se, ps, time.Time{})
+	return ps.domain
+}
+
+// jitter is a mailbox's share of PollJitter, from its identifier.
+func jitter(mailbox string) time.Duration {
+	sum := sha256.Sum256([]byte("providersync jitter\x00" + mailbox))
+	return time.Duration(binary.BigEndian.Uint64(sum[:8]) % uint64(PollJitter))
+}
+
+// release ends a poll: the next due minute written, then the schedule at
+// the version read with the lease cleared and next_due set (the backoff
+// when later), then the due minute the poll was found by deleted (T126).
+// held, when set, is when an enclave-wide hold ends (Gmail's daily limit).
+func (e *Engine) release(ctx context.Context, q queued, se *schedEntry, ps *pollState, held time.Time) {
+	now := e.now()
+	s := *se.s
+	s.Lease = nil
+	if ps.ended {
+		_ = e.Unschedule(ctx, q.mailbox)
+		_ = e.cfg.Entries.DeleteEntryAt(ctx, &q.due)
+		e.count("ended")
+		return
+	}
+	next := ps.started.Add(PollEvery + jitter(q.mailbox))
+	s.LastOutcome = ps.outcome
+	switch ps.outcome {
+	case providers.OutcomeOK, providers.OutcomeReset:
+		s.Failures, s.BackoffUntil, s.LastOK = 0, time.Time{}, now
+	case providers.OutcomeDailyLimit:
+		if held.IsZero() {
+			held = e.budgets.holdGmail(now)
+		}
+		s.BackoffUntil = held
+	case providers.OutcomeThrottled, providers.OutcomeUnavailable, providers.OutcomeTimeout,
+		providers.OutcomeIdentity, providers.OutcomeForbidden, providers.OutcomeAuthenticationFailed, providers.OutcomeLongRetry:
+		s.Failures++
+		var retry time.Duration
+		if ps.failure != nil {
+			retry = ps.failure.RetryAfter
+		}
+		wait, long := e.backoff(s.Failures, retry)
+		if long {
+			s.LastOutcome = providers.OutcomeLongRetry
+		}
+		s.BackoffUntil = now.Add(wait)
+	case providers.OutcomeBusy:
+		next = now.Add(time.Minute)
+	}
+	if s.BackoffUntil.After(next) {
+		next = s.BackoffUntil
+	}
+	s.NextDue = next
+	if err := e.putDue(ctx, q.mailbox, next); err != nil {
+		// The schedule still says when: the repair remakes the due minute.
+		e.count("due_unwritten")
+	}
+	if _, err := e.putSchedule(ctx, q.mailbox, &s, se.e.Version); err != nil {
+		// A lease lost or skewed: the other holder's write stands.
+		e.count("release_lost")
+		return
+	}
+	if DuePartition(next) != q.due.Partition {
+		_ = e.cfg.Entries.DeleteEntryAt(ctx, &q.due)
+	}
+	e.count("poll_" + string(ps.outcome))
+}
+
+// backoff is the wait after failures in a row (ADR 0042, "Quotas and
+// backoff"): the provider's Retry-After as given, up to RetryAfterMax
+// (longer is RetryAfterMax and long); without one 1, 5, 15 and 60 minutes,
+// then hourly, each within BackoffJitter of itself.
+func (e *Engine) backoff(failures int, retryAfter time.Duration) (time.Duration, bool) {
+	if retryAfter > 0 {
+		if retryAfter > RetryAfterMax {
+			return RetryAfterMax, true
+		}
+		return retryAfter, false
+	}
+	base := Backoff[len(Backoff)-1]
+	if failures >= 1 && failures <= len(Backoff) {
+		base = Backoff[failures-1]
+	}
+	var b [8]byte
+	_ = e.cfg.Random(b[:])
+	f := float64(binary.BigEndian.Uint64(b[:])%10001)/10000*2 - 1 // [-1, 1]
+	return time.Duration(float64(base) * (1 + BackoffJitter*f)), false
+}
+
+// takeAgain says once whether the poll goes on after a failed step.
+func (ps *pollState) takeAgain() bool {
+	again := ps.again
+	ps.again = false
+	return again
+}
+
+// fail records what ended a step: its outcome and the failure that said it.
+func (ps *pollState) fail(err error) {
+	ps.outcome = providers.OutcomeOf(err)
+	var f *providers.Failure
+	if errors.As(err, &f) {
+		ps.failure = f
+	} else {
+		ps.failure = nil
+	}
+}
+
+// step is one step of a poll (ADR 0042, "Steps"): the record read strictly
+// and the account's list (Importer.OpenProvider), then the grant, then the
+// kind's work, every remote call and write under a context of
+// IngestDeadline from before those reads. It says whether the poll goes on.
+func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) bool {
+	ctx, cancel := withDeadline(parent, e.clock, e.now().Add(ingestDeadline))
+	defer cancel()
+	box, err := e.cfg.Importer.OpenProvider(ctx, ps.q.mailbox)
+	switch {
+	case errors.Is(err, mailboxes.ErrProviderPaused):
+		ps.outcome = providers.OutcomePaused
+		return false
+	case errors.Is(err, mailboxes.ErrProviderEnded):
+		ps.outcome, ps.ended = providers.OutcomeEnded, true
+		return false
+	case errors.Is(err, mailboxes.ErrProviderOff):
+		ps.outcome = providers.OutcomeOff
+		return false
+	case err != nil:
+		ps.fail(err)
+		return false
+	}
+	e.mu.Lock()
+	e.accounts[box.Box.MailboxID] = box.Account
+	e.mu.Unlock()
+	if !e.kindReady(box.Kind) {
+		ps.outcome = providers.OutcomeOff
+		return false
+	}
+	g, err := e.cfg.Grants.Grant(ctx, box)
+	if errors.Is(err, mailboxes.ErrNoGrant) {
+		// needs_reauth ("Connect again"): nothing read, no notice.
+		ps.outcome = providers.OutcomeBroken
+		return false
+	}
+	if err != nil {
+		ps.fail(err)
+		return false
+	}
+	if g.State == mailboxes.GrantBroken {
+		e.findBroken(ctx, box, g)
+		ps.outcome, ps.broke = providers.OutcomeBroken, true
+		return false
+	}
+	st := &step{e: e, ctx: ctx, box: box, kind: box.Kind, ps: ps}
+	cred := providers.Credential{Kind: box.Kind}
+	var domainRelease func()
+	switch box.Kind {
+	case contracts.MailboxIMAP:
+		host, ok := e.imapHost(g.IMAP.Host)
+		if !ok {
+			ps.outcome = providers.OutcomeOff
+			return false
+		}
+		release, err := e.imapSession(ctx, box.Box.MailboxID, host.FailureDomain)
+		if err != nil {
+			ps.fail(err)
+			return false
+		}
+		domainRelease = release
+		ps.domain = host.FailureDomain
+		cred.IMAP = *g.IMAP
+	default:
+		tok, ok := e.accessToken(ctx, st, g, sched)
+		if !ok {
+			return false
+		}
+		cred.AccessToken = tok
+	}
+	if domainRelease != nil {
+		defer domainRelease()
+	}
+	adapter := e.cfg.Adapters[box.Kind]
+	st.budget = &stepBudget{e: e, kind: box.Kind, id: box.Box.MailboxID}
+	st.caps = adapter.Capabilities()
+	src, err := adapter.Open(ctx, cred, st.budget)
+	if err != nil {
+		e.stepFailed(ctx, st, g, sched, err)
+		return ps.takeAgain()
+	}
+	defer func() { _ = src.Close() }()
+	st.src = src
+	more, err := st.run()
+	if err != nil {
+		e.stepFailed(ctx, st, g, sched, err)
+		return ps.takeAgain()
+	}
+	if ps.outcome == providers.OutcomeOK || ps.outcome == "" {
+		ps.outcome = providers.OutcomeOK
+	}
+	return more
+}
+
+// imapSession takes one of the enclave's IMAP sessions, and counts the
+// poll against its failure domain when admission did not know it yet:
+// providers.ErrBusy when the domain's IMAPPerDomain are taken.
+func (e *Engine) imapSession(ctx context.Context, mailbox, domain string) (func(), error) {
+	e.mu.Lock()
+	switch c := e.ready.counted[mailbox]; {
+	case c == domain:
+	case c == "" && e.ready.domains[domain] < IMAPPerDomain:
+		e.ready.domains[domain]++
+		e.ready.counted[mailbox] = domain
+	default:
+		e.mu.Unlock()
+		return nil, providers.ErrBusy
+	}
+	e.mu.Unlock()
+	return e.pool.Reserve(ctx, ClassIMAPSession)
+}
+
+// IMAPTrial takes one of a failure domain's sessions for an IMAP trial
+// login at connecting (G16): providers.ErrBusy when the domain's two are
+// in use. release gives it back.
+func (e *Engine) IMAPTrial(ctx context.Context, host string) (func(), error) {
+	h, ok := e.imapHost(host)
+	if !ok {
+		return nil, providers.ErrInvalid
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ready.domains[h.FailureDomain] >= IMAPPerDomain {
+		return nil, providers.ErrBusy
+	}
+	e.ready.domains[h.FailureDomain]++
+	var done bool
+	return func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if !done {
+			done = true
+			if e.ready.domains[h.FailureDomain]--; e.ready.domains[h.FailureDomain] <= 0 {
+				delete(e.ready.domains, h.FailureDomain)
+			}
+		}
+	}, nil
+}
+
+// accessToken is the access token a Gmail or Outlook step reads with: the
+// one held in memory while it is more than five minutes from its end, else
+// a refresh, whose rotated refresh token is written to the grant at the
+// version read before the access token is used (ADR 0042, "Tokens").
+func (e *Engine) accessToken(ctx context.Context, st *step, g *mailboxes.Grant, sched *Schedule) (providers.Secret, bool) {
+	id := st.box.Box.MailboxID
+	now := e.now()
+	e.mu.Lock()
+	held, ok := e.tokens[id]
+	e.mu.Unlock()
+	if ok && held.expires.Sub(now) > tokenMargin {
+		return held.token, true
+	}
+	if e.cfg.Tokens == nil {
+		st.ps.outcome = providers.OutcomeOff
+		return providers.Secret{}, false
+	}
+	r := providers.Refresh{Kind: g.Kind, RefreshToken: g.RefreshToken, Scopes: g.Scopes}
+	if g.Kind == contracts.MailboxOutlook {
+		r.Tenant, r.Object = st.box.Subject.Tenant, st.box.Subject.Object
+	}
+	budget := &stepBudget{e: e, kind: g.Kind, id: id}
+	got, err := e.cfg.Tokens.Refresh(ctx, r, budget)
+	if err != nil {
+		e.stepFailed(ctx, st, g, sched, err)
+		return providers.Secret{}, false
+	}
+	if got.AccessToken.IsZero() {
+		st.ps.outcome = providers.OutcomeUnavailable
+		return providers.Secret{}, false
+	}
+	if !got.RefreshToken.IsZero() || !sameScopes(got.Scopes, g.Scopes) {
+		next := *g
+		if !got.RefreshToken.IsZero() {
+			next.RefreshToken = got.RefreshToken
+		}
+		if len(got.Scopes) > 0 {
+			next.Scopes = got.Scopes
+		}
+		if err := e.cfg.Grants.PutGrant(ctx, st.box, &next); err != nil {
+			// Another enclave wrote first, or the person connected again:
+			// this access token is dropped and the step ends.
+			e.count("grant_write_lost")
+			return providers.Secret{}, false
+		}
+	}
+	e.mu.Lock()
+	e.tokens[id] = heldToken{token: got.AccessToken, expires: got.ExpiresAt}
+	e.mu.Unlock()
+	return got.AccessToken, true
+}
+
+// tokenMargin: an access token within it of its end is refreshed first.
+const tokenMargin = 5 * time.Minute
+
+func sameScopes(a, b []string) bool {
+	if len(a) == 0 {
+		return true
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) dropToken(mailbox string) {
+	e.mu.Lock()
+	delete(e.tokens, mailbox)
+	e.mu.Unlock()
+}
+
+// stepFailed decides what a failure means for the grant and the schedule
+// (ADR 0042, "States", "Quotas and backoff"): invalid_grant, a refresh
+// outside the allowlist, an identity that names another account and
+// LOGINDISABLED break the grant at once; a second 401 after a refresh does;
+// the third identity or forbidden in a row, and the second
+// AUTHENTICATIONFAILED, do; anything else is the step's outcome, backed off
+// from.
+func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, sched *Schedule, err error) {
+	ps := st.ps
+	ps.fail(err)
+	in := func(o providers.Outcome) bool { return sched.LastOutcome == o }
+	switch {
+	case errors.Is(err, providers.ErrInvalidGrant), errors.Is(err, providers.ErrScopeRefused),
+		errors.Is(err, providers.ErrIdentityMismatch), errors.Is(err, providers.ErrLoginDisabled):
+		var f *providers.Failure
+		errors.As(err, &f)
+		e.breakGrant(ctx, st.box, g, f.Why)
+	case errors.Is(err, providers.ErrUnauthorized):
+		e.dropToken(st.box.Box.MailboxID)
+		if ps.refreshed {
+			e.breakGrant(ctx, st.box, g, providers.WhyUnauthorized)
+			return
+		}
+		// Refresh once: the next step refreshes and tries again.
+		ps.refreshed = true
+		ps.outcome, ps.failure = providers.OutcomeOK, nil
+		ps.again = true
+	case errors.Is(err, providers.ErrIdentity) && in(providers.OutcomeIdentity) && sched.Failures+1 >= 3:
+		e.breakGrant(ctx, st.box, g, providers.WhyIdentity)
+	case errors.Is(err, providers.ErrForbidden) && in(providers.OutcomeForbidden) && sched.Failures+1 >= 3:
+		e.breakGrant(ctx, st.box, g, providers.WhyForbidden)
+	case errors.Is(err, providers.ErrAuthenticationFailed) && in(providers.OutcomeAuthenticationFailed):
+		e.breakGrant(ctx, st.box, g, providers.WhyLoginFailed)
+	case errors.Is(err, providers.ErrDailyLimit):
+		e.budgets.holdGmail(e.now())
+	}
+}
+
+// breakGrant writes the grant broken at the version read, with a fresh
+// break_id, then queues its notice with this worker's time, then writes it
+// noticed (ADR 0042, "Notices by mail", G15, H11). A write that meets
+// another version writes nothing: whoever wrote first decided.
+func (e *Engine) breakGrant(ctx context.Context, box mailboxes.ProviderBox, g *mailboxes.Grant, why string) {
+	e.dropToken(box.Box.MailboxID)
+	if g.State == mailboxes.GrantBroken {
+		return
+	}
+	id, err := e.random(16)
+	if err != nil {
+		return
+	}
+	next := *g
+	next.State, next.BrokenAt, next.BreakID, next.BrokenWhy, next.Noticed = mailboxes.GrantBroken, e.now(), id, why, false
+	if err := e.cfg.Grants.PutGrant(ctx, box, &next); err != nil {
+		e.count("break_lost")
+		return
+	}
+	e.count("broken")
+	e.findBroken(ctx, box, &next)
+}
+
+// findBroken queues the notice of a broken grant not yet noticed, with the
+// finder's own time, while the break is less than NoticeWindow old, and
+// then writes it noticed; past the window it writes it noticed without
+// queuing (choice 45).
+func (e *Engine) findBroken(ctx context.Context, box mailboxes.ProviderBox, g *mailboxes.Grant) {
+	if g.State != mailboxes.GrantBroken || g.Noticed {
+		return
+	}
+	now := e.now()
+	if now.Sub(g.BrokenAt) < NoticeWindow {
+		if e.cfg.Notices == nil {
+			return
+		}
+		n := ReauthNotice(box.Account, box.Box.MailboxID, box.Kind, g.BreakID, g.BrokenWhy, now)
+		if err := e.cfg.Notices.Enqueue(ctx, n); err != nil {
+			// Not queued: a later finder queues it under the same key.
+			e.count("notice_unqueued")
+			return
+		}
+		e.count("notice_queued")
+	}
+	next := *g
+	next.Noticed = true
+	if err := e.cfg.Grants.PutGrant(ctx, box, &next); err != nil {
+		e.count("noticed_lost")
+	}
+}
+
+// ReauthNotice is the notice "Permaily can't read one of your mailboxes" of
+// one break (ADR 0042, "Notices by mail"): its key is the break's
+// (mailbox-needs-reauth/<mailbox>/<break_id>), its time the finder's, its
+// words the kind's fixed word, IMAP's turned off said apart.
+func ReauthNotice(account, mailbox string, kind contracts.MailboxKind, breakID, why string, at time.Time) notices.Notice {
+	reason := notices.ReauthBroken
+	if why == providers.WhyLoginDisabled {
+		reason = notices.ReauthIMAPDisabled
+	}
+	return notices.Notice{
+		Account: account, Kind: notices.KindMailboxNeedsReauth, At: at,
+		Key:   notices.ReauthKey(account, mailbox, breakID),
+		Facts: notices.Facts{Provider: kind, Mailbox: mailbox, Break: breakID, Reason: reason},
+	}
+}

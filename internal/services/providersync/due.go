@@ -1,0 +1,355 @@
+package providersync
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/store"
+)
+
+// scanPos is where a listing of the due minutes is (ADR 0039's scanCursor):
+// a minute and the key after the last entry examined in it. The short scan
+// and the deep pass each keep their own, in this enclave's memory.
+type scanPos struct {
+	started bool
+	minute  time.Time
+	after   string
+}
+
+// queued is a due mailbox held ready.
+type queued struct {
+	mailbox string
+	account string
+	kind    contracts.MailboxKind
+	due     store.Entry
+}
+
+// admission is one enclave's ready queues (ADR 0042, "Admission"): one per
+// provider kind, and within it one per account, taken in turn, at most
+// ReadyMax in all; at most Polls polls at once, PollsPerAccount of one
+// account, IMAPSessions IMAP sessions and IMAPPerDomain to one failure
+// domain. What does not fit stays in the due index.
+type admission struct {
+	kinds    map[contracts.MailboxKind]*kindQueue
+	order    []contracts.MailboxKind
+	next     int
+	total    int
+	held     map[string]bool
+	running  map[string]bool
+	accounts map[string]int
+	inFlight int
+	imap     int
+	domains  map[string]int
+	// domainOf is the failure domain an IMAP mailbox was last polled in;
+	// counted the domain each running IMAP poll is counted against.
+	domainOf map[string]string
+	counted  map[string]string
+}
+
+type kindQueue struct {
+	accounts map[string][]queued
+	order    []string
+	next     int
+	n        int
+}
+
+func newAdmission() *admission {
+	return &admission{
+		kinds: map[contracts.MailboxKind]*kindQueue{}, held: map[string]bool{}, running: map[string]bool{},
+		accounts: map[string]int{}, domains: map[string]int{}, domainOf: map[string]string{}, counted: map[string]string{},
+		order: []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook, contracts.MailboxIMAP},
+	}
+}
+
+// admit holds q ready, and says whether it does: not when it is held or
+// running already, or every place is taken.
+func (a *admission) admit(q queued) bool {
+	if a.held[q.mailbox] || a.running[q.mailbox] || a.total >= ReadyMax {
+		return false
+	}
+	k := a.kinds[q.kind]
+	if k == nil {
+		k = &kindQueue{accounts: map[string][]queued{}}
+		a.kinds[q.kind] = k
+	}
+	if len(k.accounts[q.account]) == 0 {
+		k.order = append(k.order, q.account)
+	}
+	k.accounts[q.account] = append(k.accounts[q.account], q)
+	k.n++
+	a.total++
+	a.held[q.mailbox] = true
+	return true
+}
+
+// pick takes the next ready mailbox in turn, kinds first and accounts
+// within a kind, that may start now, and counts it running.
+func (a *admission) pick() (queued, bool) {
+	if a.inFlight >= Polls {
+		return queued{}, false
+	}
+	for i := range a.order {
+		kind := a.order[(a.next+i)%len(a.order)]
+		k := a.kinds[kind]
+		if k == nil || k.n == 0 {
+			continue
+		}
+		if q, ok := a.takeFrom(kind, k); ok {
+			a.next = (a.next + i + 1) % len(a.order)
+			return q, true
+		}
+	}
+	return queued{}, false
+}
+
+func (a *admission) takeFrom(kind contracts.MailboxKind, k *kindQueue) (queued, bool) {
+	for j := range k.order {
+		at := (k.next + j) % len(k.order)
+		account := k.order[at]
+		items := k.accounts[account]
+		if a.accounts[account] >= PollsPerAccount {
+			continue
+		}
+		for n, q := range items {
+			if kind == contracts.MailboxIMAP {
+				if a.imap >= IMAPSessions {
+					return queued{}, false
+				}
+				if d := a.domainOf[q.mailbox]; d != "" && a.domains[d] >= IMAPPerDomain {
+					continue
+				}
+			}
+			items = slices.Delete(items, n, n+1)
+			if len(items) == 0 {
+				delete(k.accounts, account)
+				k.order = slices.Delete(k.order, at, at+1)
+				k.next = at
+			} else {
+				k.accounts[account] = items
+				k.next = at + 1
+			}
+			k.n--
+			a.total--
+			delete(a.held, q.mailbox)
+			a.running[q.mailbox] = true
+			a.accounts[account]++
+			a.inFlight++
+			if kind == contracts.MailboxIMAP {
+				a.imap++
+				if d := a.domainOf[q.mailbox]; d != "" {
+					a.domains[d]++
+					a.counted[q.mailbox] = d
+				}
+			}
+			return q, true
+		}
+	}
+	return queued{}, false
+}
+
+// done ends a poll picked.
+func (a *admission) done(q queued, domain string) {
+	delete(a.running, q.mailbox)
+	if a.accounts[q.account]--; a.accounts[q.account] <= 0 {
+		delete(a.accounts, q.account)
+	}
+	a.inFlight--
+	if q.kind == contracts.MailboxIMAP {
+		a.imap--
+		if d := a.counted[q.mailbox]; d != "" {
+			if a.domains[d]--; a.domains[d] <= 0 {
+				delete(a.domains, d)
+			}
+		}
+		delete(a.counted, q.mailbox)
+		if domain != "" {
+			a.domainOf[q.mailbox] = domain
+		}
+	}
+}
+
+// Ready is how many mailboxes are held ready and how many polls run.
+func (e *Engine) Ready() (ready, running int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.ready.total, e.ready.inFlight
+}
+
+// Pass reads the due index (the short scan, and the deep pass when deep)
+// and starts every poll admission lets start, each in its own goroutine.
+func (e *Engine) Pass(ctx context.Context, deep bool) {
+	e.scanShort(ctx)
+	if deep {
+		e.scanDeep(ctx)
+	}
+	e.dispatch(ctx)
+}
+
+// scanShort reads the due minute of now from its start and, while the scan
+// is behind, each minute back to ScanBack, then goes on with its forward
+// scan from where the last pass stopped, at most ScanEntriesMax entries in
+// all, paginating within a minute (ADR 0042, "Due index").
+func (e *Engine) scanShort(ctx context.Context) {
+	now := e.now().Truncate(time.Minute)
+	e.mu.Lock()
+	pos := e.short
+	e.mu.Unlock()
+	if !pos.started || pos.minute.Before(now.Add(-ScanBack)) {
+		pos = scanPos{started: true, minute: now.Add(-ScanBack)}
+	}
+	read := 0
+	// The minute of now, from its start, at every pass.
+	head, err := e.cfg.Entries.ListEntries(ctx, DuePartition(now), "", "", ScanEntriesMax/2)
+	if err != nil {
+		e.count("scan_failed")
+		return
+	}
+	read += len(head)
+	for _, ent := range head {
+		e.consider(ctx, ent)
+	}
+	for read < ScanEntriesMax && !pos.minute.After(now) {
+		limit := ScanEntriesMax - read
+		page, err := e.cfg.Entries.ListEntries(ctx, DuePartition(pos.minute), "", pos.after, limit)
+		if err != nil {
+			e.count("scan_failed")
+			break
+		}
+		read += len(page)
+		for _, ent := range page {
+			pos.after = ent.Key
+			e.consider(ctx, ent)
+		}
+		if len(page) < limit {
+			if pos.minute.Equal(now) {
+				// Caught up: the next pass reads from ScanBack again,
+				// so an entry written late into a minute passed is
+				// read within ScanBack.
+				pos = scanPos{started: true, minute: now.Add(-ScanBack)}
+				break
+			}
+			pos.minute, pos.after = pos.minute.Add(time.Minute), ""
+		}
+	}
+	e.mu.Lock()
+	e.short = pos
+	e.mu.Unlock()
+}
+
+// scanDeep walks the due minutes of the last DueLife oldest first from its
+// own position, at most ScanEntriesMax entries and DeepMinutesMax minute
+// queries, moving past every entry it examines, whether it took it, found
+// its lease held or found the queue full, and wrapping to the oldest
+// retained minute after the newest (ADR 0042, "One rule for what falls
+// behind", H10, I8). An enclave started again begins at the oldest.
+func (e *Engine) scanDeep(ctx context.Context) {
+	now := e.now().Truncate(time.Minute)
+	oldest := now.Add(-DueLife)
+	e.mu.Lock()
+	pos := e.deep
+	e.mu.Unlock()
+	if !pos.started || pos.minute.Before(oldest) {
+		pos = scanPos{started: true, minute: oldest}
+	}
+	read, queries := 0, 0
+	wrapped := false
+	for read < ScanEntriesMax && queries < DeepMinutesMax {
+		if pos.minute.After(now) {
+			if wrapped {
+				break
+			}
+			wrapped = true
+			pos = scanPos{started: true, minute: oldest}
+		}
+		limit := ScanEntriesMax - read
+		page, err := e.cfg.Entries.ListEntries(ctx, DuePartition(pos.minute), "", pos.after, limit)
+		queries++
+		if err != nil {
+			e.count("scan_failed")
+			break
+		}
+		read += len(page)
+		for _, ent := range page {
+			pos.after = ent.Key
+			e.consider(ctx, ent)
+		}
+		if len(page) < limit {
+			pos.minute, pos.after = pos.minute.Add(time.Minute), ""
+		}
+	}
+	e.mu.Lock()
+	e.deep = pos
+	e.mu.Unlock()
+}
+
+// consider holds a due entry's mailbox ready when it is due and fits: an
+// entry that does not open, or whose mailbox has no schedule, is deleted;
+// one whose mailbox is not due yet, or whose lease another holder keeps,
+// stays where it is.
+func (e *Engine) consider(ctx context.Context, ent store.Entry) {
+	e.mu.Lock()
+	busy := e.ready.held[ent.Key] || e.ready.running[ent.Key]
+	full := e.ready.total >= ReadyMax
+	e.mu.Unlock()
+	if busy || full {
+		return
+	}
+	if !validMailbox(ent.Key) || !e.dueOpens(ctx, &ent) {
+		_ = e.cfg.Entries.DeleteEntryAt(ctx, &ent)
+		return
+	}
+	se, err := e.readSchedule(ctx, ent.Key)
+	if errors.Is(err, store.ErrNotFound) {
+		// Unscheduled (the mailbox ended): its due minutes go.
+		_ = e.cfg.Entries.DeleteEntryAt(ctx, &ent)
+		return
+	}
+	if err != nil {
+		e.count("schedule_unreadable")
+		return
+	}
+	now := e.now()
+	if se.s.NextDue.After(now) {
+		// Not due yet: a due minute of an earlier poll whose next one was
+		// written; it goes once that one is there.
+		if DuePartition(se.s.NextDue) != ent.Partition {
+			if _, err := e.cfg.Entries.GetEntry(ctx, DuePartition(se.s.NextDue), ent.Key); err == nil {
+				_ = e.cfg.Entries.DeleteEntryAt(ctx, &ent)
+			}
+		}
+		return
+	}
+	if l := se.s.Lease; l != nil && l.Holder != e.name && now.Before(l.Until.Add(clockSkew)) {
+		return
+	}
+	e.mu.Lock()
+	account := e.accounts[ent.Key]
+	if account == "" {
+		account = "?" + ent.Key
+	}
+	e.ready.admit(queued{mailbox: ent.Key, account: account, kind: se.s.Kind, due: ent})
+	e.mu.Unlock()
+}
+
+// dispatch starts every poll admission lets start.
+func (e *Engine) dispatch(ctx context.Context) {
+	for {
+		e.mu.Lock()
+		q, ok := e.ready.pick()
+		e.mu.Unlock()
+		if !ok {
+			return
+		}
+		e.work.Add(1)
+		go func() {
+			defer e.work.Done()
+			domain := e.poll(ctx, q)
+			e.mu.Lock()
+			e.ready.done(q, domain)
+			e.mu.Unlock()
+		}()
+	}
+}

@@ -1,0 +1,666 @@
+package providersync
+
+import (
+	"errors"
+	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/store"
+)
+
+// The effects on one message, each ordered by its claim (ADR 0042, "Effect
+// boundaries"): the claim written (made, taken over, or moved to checking)
+// before the provider is read about that message, and the effect committed
+// by a write at that version, so an observation made before another
+// effect's write never commits. No stored position, cursor or list
+// authorises a deletion: a deletion rests on Source.Evidence about that one
+// message, read in the step that deletes, after its checking write.
+
+// op is what a unit asks of one message.
+type op int
+
+const (
+	// opImport: an addition (or a change of a message not held) to read
+	// and store, exclude or find gone.
+	opImport op = iota + 1
+	// opCheck: a held message's removal candidate, or a reconciliation's
+	// check: its evidence read after its checking write.
+	opCheck
+	// opAway: the hourly pass's check of a copy kept away (Graph, J2).
+	opAway
+)
+
+// pass is whose proof slot a check writes (J3, K5).
+type pass int
+
+const (
+	passUnit pass = iota + 1
+	passReconcile
+	passAway
+)
+
+// admitInfo is how an addition is admitted and what its origin is (ADR
+// 0042, "The admission rule", "Origin").
+type admitInfo struct {
+	// listed: listed from the past (a backfill, a reset's enumeration, a
+	// Graph round, a folder newly included): admitted only by its date.
+	listed bool
+	// live: from the live stream as new mail (Gmail's messageAdded after
+	// the baseline, an IMAP UID at or above the folder's baseline, a Graph
+	// delta change after the folder's first round).
+	live bool
+	// date is the listing's date when it gives one (Graph, IMAP).
+	date time.Time
+	// gmailBackfill: Gmail's backfill, which leaves to the live stream a
+	// message whose historyId is above the baseline, or not given.
+	gmailBackfill bool
+	// graphLive: a Graph live addition, whose parent is read before its
+	// body (J7).
+	graphLive bool
+}
+
+// work is one message a step works on.
+type work struct {
+	o     providers.Occurrence
+	op    op
+	pass  pass
+	adm   admitInfo
+	nonce string
+	size  int64
+	// c is the claim once opened; awayEnt and away the entry an away check
+	// read after its checking write.
+	c       *mailboxes.ProviderClaim
+	awayEnt *store.Entry
+	away    *Away
+	// opened: its claim write is done and its reads are owed.
+	opened   bool
+	terminal bool
+	// src, when set, is the Source this work's reads go through (a side of
+	// a Graph step's turns).
+	src providers.Source
+}
+
+// source is the Source w's reads go through.
+func (st *step) source(w *work) providers.Source {
+	if w != nil && w.src != nil {
+		return w.src
+	}
+	return st.src
+}
+
+// errWait is an effect that is not terminal now (a younger claim of
+// another worker, a parent not placed, a mark that lost its version): its
+// unit waits.
+var errWait = errors.New("providersync: the effect is not terminal yet")
+
+// open writes w's claim before anything of the provider is read about it:
+// an import's claim made or taken over (importing), a check's moved to
+// checking. It answers terminal when nothing is owed (a claim held stored,
+// nothing held for a removal), opened when w's reads are owed, errWait when
+// another worker's younger claim holds it.
+func (st *step) open(w *work) error {
+	if err := st.alive(); err != nil {
+		return err
+	}
+	imp := st.e.cfg.Importer
+	switch w.op {
+	case opImport:
+		return st.acquire(w)
+	case opCheck, opAway:
+		c, err := imp.Read(st.ctx, st.box, w.o)
+		if errors.Is(err, store.ErrNotFound) {
+			w.terminal = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		w.c = c
+		switch c.State {
+		case mailboxes.ClaimStored:
+			return st.checking(w)
+		case mailboxes.ClaimExcluded, mailboxes.ClaimGone:
+			w.terminal = true
+			return nil
+		}
+		// Importing, checking or deleting: a younger one waits; a stale one
+		// is taken over by Claim and decided on this step's own reading.
+		return st.acquire(w)
+	}
+	return providers.ErrInvalid
+}
+
+// acquire takes w's claim through Claim and says what is owed by what it
+// acquired (mailboxes.Acquisition).
+func (st *step) acquire(w *work) error {
+	imp := st.e.cfg.Importer
+	for range 2 {
+		c, err := imp.Claim(st.ctx, st.box, w.o)
+		switch {
+		case errors.Is(err, inbox.ErrClaimed):
+			return errWait
+		case errors.Is(err, mailboxes.ErrClaimTooOld):
+			// Its copy expired a day before: nothing is left to decide.
+			w.terminal = true
+			return nil
+		case err != nil:
+			return err
+		}
+		w.c = c
+		st.mu.Lock()
+		st.effects++
+		st.mu.Unlock()
+		switch c.Acquired {
+		case mailboxes.HeldStored:
+			w.terminal = true
+			return nil
+		case mailboxes.HeldDeleting:
+			// A deletion committed by a stopped worker: finished, then the
+			// event that waited on it decided anew.
+			if err := imp.Finish(st.ctx, st.box, c); err != nil {
+				return err
+			}
+			if w.op != opImport {
+				w.terminal = true
+				return nil
+			}
+			continue
+		case mailboxes.AcquiredCheck:
+			w.op = opCheck
+			if w.pass == 0 {
+				w.pass = passUnit
+			}
+			w.opened = true
+			return nil
+		}
+		if c.MayImport() {
+			w.op = opImport
+			w.opened = true
+			return nil
+		}
+		return providers.ErrInvalid
+	}
+	return errWait
+}
+
+// checking moves a stored claim to checking at the version read, carrying
+// the other pass's slot (both, for the away pass).
+func (st *step) checking(w *work) error {
+	c := w.c
+	cw := mailboxes.ClaimWrite{To: mailboxes.ClaimChecking, CheckedAt: c.CheckedAt}
+	switch w.pass {
+	case passUnit:
+		cw.ReconciledIn = c.ReconciledIn
+	case passReconcile:
+		cw.CheckedIn = c.CheckedIn
+	case passAway:
+		cw.CheckedIn, cw.ReconciledIn = c.CheckedIn, c.ReconciledIn
+	}
+	if err := st.e.cfg.Importer.Transit(st.ctx, st.box, c, cw); err != nil {
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+			return errWait
+		}
+		if errors.Is(err, mailboxes.ErrClaimTooOld) {
+			w.terminal = true
+			return nil
+		}
+		return err
+	}
+	st.mu.Lock()
+	st.effects++
+	st.mu.Unlock()
+	w.opened = true
+	return nil
+}
+
+// finish does w's reads and its terminal write, its claim opened.
+func (st *step) finish(w *work) error {
+	if w.terminal || !w.opened {
+		return nil
+	}
+	if w.op == opImport {
+		return st.fetch(w)
+	}
+	return st.decide(w)
+}
+
+// reject ends an import that is not stored through the claim's own
+// Rejection: excluded (its place, too_large) or gone for a claim acquired
+// new or fresh; a stale takeover is written deleting and finished, so it
+// never ends terminal over a readable item.
+func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
+	imp := st.e.cfg.Importer
+	cw, err := w.c.Rejection(to, why)
+	if err != nil {
+		return err
+	}
+	cw.CheckedAt = st.e.now()
+	if cw.To != mailboxes.ClaimDeleting {
+		cw.CheckedIn = w.nonce
+	}
+	if err := imp.Transit(st.ctx, st.box, w.c, cw); err != nil {
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+			return errWait
+		}
+		return err
+	}
+	if cw.To == mailboxes.ClaimDeleting {
+		if err := imp.Finish(st.ctx, st.box, w.c); err != nil {
+			return err
+		}
+	}
+	w.terminal = true
+	return nil
+}
+
+// notFoundAtImport ends an import the provider answered does not exist:
+// gone. A Graph 404 that is no evidence (notFoundIsEvidence false) never
+// deletes what a stopped writer may have published: that claim waits (T207).
+func (st *step) notFoundAtImport(w *work) error {
+	if st.kind == contracts.MailboxOutlook && !st.caps.NotFoundIsEvidence && w.c.Acquired == mailboxes.AcquiredStale {
+		return errWait
+	}
+	return st.reject(w, mailboxes.ClaimGone, "")
+}
+
+// graphParent reads a Graph message's parentFolderId now and places it
+// with this step's listing.
+func (st *step) graphParent(w *work) (providers.Evidence, providers.Class, error) {
+	ev, err := st.evidence(w, providers.Scope{Kind: st.kind, Folder: st.scopeFolder(w.o)}, w.o)
+	if err != nil {
+		return ev, providers.ClassUnknown, err
+	}
+	if ev.Fact != providers.FactPresent {
+		return ev, providers.ClassUnknown, nil
+	}
+	return ev, st.classOf(ev.Parent), nil
+}
+
+// classOf places a Graph folder with this step's listing.
+func (st *step) classOf(folder string) providers.Class {
+	if st.list == nil {
+		return providers.ClassUnknown
+	}
+	return st.list.ClassOf(folder)
+}
+
+// fetch reads an import's message after its claim's importing write and
+// stores, excludes or finds it gone (ADR 0042, "Storing", "Per provider").
+func (st *step) fetch(w *work) error {
+	if w.adm.graphLive {
+		// A live addition's parent before its body (J7, choice 50).
+		ev, class, err := st.graphParent(w)
+		if err != nil {
+			return err
+		}
+		switch {
+		case ev.Fact == providers.FactNotFound:
+			return st.notFoundAtImport(w)
+		case class == providers.ClassExcluded:
+			return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+		case class != providers.ClassIncluded:
+			return errWait
+		}
+	}
+	release, err := st.e.pool.Reserve(st.ctx, ClassRaw)
+	if err != nil {
+		return err
+	}
+	defer release()
+	bp := rawBuffers.Get().(*[]byte)
+	defer rawBuffers.Put(bp)
+	st.budget.importMode(w.adm.listed)
+	got, err := st.source(w).Raw(st.ctx, w.o, *bp)
+	st.budget.importMode(false)
+	switch {
+	case errors.Is(err, providers.ErrNotFound):
+		return st.notFoundAtImport(w)
+	case errors.Is(err, providers.ErrTooLarge):
+		st.note(func(s *SyncState) { s.TooLarge++ })
+		return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
+	case err != nil:
+		return err
+	}
+	class := got.Class
+	date := got.Date
+	if st.kind == contracts.MailboxOutlook {
+		// The parent after the body and before Store.
+		ev, c, err := st.graphParent(w)
+		if err != nil {
+			return err
+		}
+		if ev.Fact == providers.FactNotFound {
+			return st.notFoundAtImport(w)
+		}
+		class, date = c, w.adm.date
+	}
+	switch class {
+	case providers.ClassExcluded:
+		return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+	case providers.ClassIncluded:
+	default:
+		// Unknown: not stored, the unit waits (an unknown raw is not
+		// stored; a parent the listing does not place is not terminal).
+		return errWait
+	}
+	if w.adm.gmailBackfill && (got.HistoryID == 0 || got.HistoryID > st.box.GmailBaseline) {
+		// Added or changed after connecting, or not said: the live stream
+		// decides it.
+		return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+	}
+	origin := mailboxes.OriginHistory
+	if w.adm.live || (!date.IsZero() && !date.Before(st.box.ConnectedAt)) {
+		origin = mailboxes.OriginLive
+	}
+	if w.adm.listed && !w.adm.live {
+		if !st.admitted(date) {
+			st.note(func(s *SyncState) { s.Import.Skipped++ })
+			return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+		}
+		if date.Before(st.box.ConnectedAt.Add(-ConnectMargin)) && !st.historyOpen() {
+			st.note(func(s *SyncState) { s.Import.Skipped++ })
+			return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+		}
+	}
+	err = st.e.cfg.Importer.Import(st.ctx, st.box, w.c, mailboxes.ImportMessage{Raw: got.Body, Origin: origin, CheckedIn: w.nonce})
+	switch {
+	case err == nil:
+		if w.c.State != mailboxes.ClaimStored {
+			return errWait
+		}
+		if origin == mailboxes.OriginHistory {
+			n := int64(len(got.Body))
+			st.note(func(s *SyncState) { s.Import.Stored++; s.Import.Bytes += n })
+		}
+		w.terminal = true
+		st.e.count("stored")
+		return nil
+	case errors.Is(err, mailboxes.ErrTooComplex):
+		st.note(func(s *SyncState) { s.TooComplex++ })
+		w.terminal = true
+		return nil
+	case errors.Is(err, providers.ErrTooLarge):
+		st.note(func(s *SyncState) { s.TooLarge++ })
+		w.terminal = true
+		return nil
+	case errors.Is(err, mailboxes.ErrImportBusy):
+		return providers.ErrBusy
+	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrExists), isMarkLost(err):
+		return errWait
+	}
+	return err
+}
+
+// isMarkLost is a provider mark that met another version (no fallback,
+// I6): not terminal, the unit is taken again.
+func isMarkLost(err error) bool {
+	return err != nil && err.Error() == "mailboxes: the claim changed before its mark"
+}
+
+// admitted is the admission rule for a message listed from the past: its
+// provider date at or after connected_at less the history and
+// ConnectMargin, at or after now less the retention, and not more than
+// ClockSkew in the future; no date, no admission.
+func (st *step) admitted(date time.Time) bool {
+	if date.IsZero() {
+		return false
+	}
+	now := st.e.now()
+	from := st.box.ConnectedAt.AddDate(0, 0, -st.box.HistoryDays).Add(-ConnectMargin)
+	retention := st.box.RetentionDays
+	if retention <= 0 {
+		retention = contracts.MailboxRetentionDefault
+	}
+	return !date.Before(from) && !date.Before(now.AddDate(0, 0, -retention)) && !date.After(now.Add(clockSkew))
+}
+
+// historyOpen says whether history may still be admitted: no bound of
+// choice 10 reached; reaching one now is recorded.
+func (st *step) historyOpen() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s := st.sync
+	if s == nil {
+		return false
+	}
+	if s.Import.StoppedWhy != "" {
+		return false
+	}
+	why := ""
+	switch {
+	case s.Import.Stored >= HistoryMessagesMax:
+		why = StoppedMessages
+	case s.Import.Bytes >= HistoryBytesMax:
+		why = StoppedBytes
+	case !s.Import.StartedAt.IsZero() && st.e.now().Sub(s.Import.StartedAt) >= HistoryTimeMax:
+		why = StoppedTime
+	}
+	if why != "" {
+		s.Import.StoppedWhy = why
+		st.dirty = true
+		return false
+	}
+	return true
+}
+
+// note changes the sync state's counts.
+func (st *step) note(f func(*SyncState)) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.sync != nil {
+		f(st.sync)
+		st.dirty = true
+	}
+}
+
+// scopeFolder is the Evidence scope's folder of o: IMAP's own folder;
+// Graph's evidence is by immutable id, under the step's scope of the
+// mailbox's inbox name.
+func (st *step) scopeFolder(o providers.Occurrence) string {
+	if o.Kind == contracts.MailboxIMAP {
+		return o.Folder
+	}
+	if o.Kind == contracts.MailboxOutlook {
+		return graphEvidenceScope
+	}
+	return ""
+}
+
+// graphEvidenceScope is the folder a Graph Evidence call names: Graph's
+// evidence is read by immutable id, wherever the message is.
+const graphEvidenceScope = "inbox"
+
+// evidence reads the fact about one occurrence now.
+func (st *step) evidence(w *work, s providers.Scope, o providers.Occurrence) (providers.Evidence, error) {
+	if err := st.alive(); err != nil {
+		return providers.Evidence{}, err
+	}
+	evs, err := st.source(w).Evidence(st.ctx, s, []providers.Occurrence{o})
+	if err != nil {
+		return providers.Evidence{}, err
+	}
+	if len(evs) != 1 || evs[0].Occurrence != o {
+		return providers.Evidence{}, providers.ErrInvalid
+	}
+	return evs[0], nil
+}
+
+// gone says whether ev proves the message gone from the included places
+// (ADR 0042, "Deletions"): a Gmail 404 or its current labels excluded; a
+// Graph ErrorItemNotFound (notFoundIsEvidence), or its parent one of the
+// excluded well-known folders itself (wellKnownIsEvidence, its id from this
+// step's lookups); an IMAP UID absent from a completed search under the
+// claim's UIDVALIDITY, a greater UIDVALIDITY, or NONEXISTENT. Anything else
+// is no evidence: an unknown class, a parent elsewhere, a FactNone.
+func (st *step) gone(ev providers.Evidence) bool {
+	switch ev.Fact {
+	case providers.FactNotFound:
+		switch st.kind {
+		case contracts.MailboxIMAP:
+			return ev.Proof == providers.ProofAbsent || ev.Proof == providers.ProofGreaterValidity || ev.Proof == providers.ProofNonexistent
+		case contracts.MailboxGmail:
+			return ev.Proof == providers.ProofNotFound
+		}
+		return ev.Proof == providers.ProofNotFound && st.caps.NotFoundIsEvidence
+	case providers.FactPresent:
+		switch st.kind {
+		case contracts.MailboxGmail:
+			return ev.Class == providers.ClassExcluded
+		case contracts.MailboxOutlook:
+			return st.caps.WellKnownIsEvidence && st.list != nil && st.list.WellKnownOf(ev.Parent) != ""
+		}
+	}
+	if ev.Proof == providers.ReasonValidityDecreased {
+		st.e.count(providers.ReasonValidityDecreased)
+	}
+	return false
+}
+
+// decide reads a check's evidence after its checking write and commits:
+// deleting then finished when the evidence proves the message gone, else
+// back stored with the pass's proof (ADR 0042, "Deletions", "The order").
+func (st *step) decide(w *work) error {
+	ev, err := st.evidence(w, providers.Scope{Kind: st.kind, Folder: st.scopeFolder(w.o)}, w.o)
+	if err != nil {
+		return err
+	}
+	if w.op == opAway {
+		// The entry read after the checking write.
+		ent, a, err := st.readAway(awayKey(w.c.Key))
+		if err != nil {
+			return err
+		}
+		w.awayEnt, w.away = ent, a
+	}
+	return st.commit(w, ev)
+}
+
+// commit is a check's decision on ev.
+func (st *step) commit(w *work, ev providers.Evidence) error {
+	imp := st.e.cfg.Importer
+	c := w.c
+	if st.gone(ev) {
+		if err := imp.Transit(st.ctx, st.box, c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting, CheckedAt: st.e.now()}); err != nil {
+			if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+				return errWait
+			}
+			return err
+		}
+		if err := imp.Finish(st.ctx, st.box, c); err != nil {
+			return err
+		}
+		st.e.count("deleted")
+		w.terminal = true
+		if st.kind == contracts.MailboxOutlook {
+			return st.dropAway(w)
+		}
+		return nil
+	}
+	back := mailboxes.ClaimWrite{To: mailboxes.ClaimStored, CheckedAt: st.e.now()}
+	switch w.pass {
+	case passUnit:
+		back.CheckedIn, back.ReconciledIn = w.nonce, c.ReconciledIn
+	case passReconcile:
+		back.CheckedIn, back.ReconciledIn = c.CheckedIn, w.nonce
+	case passAway:
+		back.CheckedIn, back.ReconciledIn = c.CheckedIn, c.ReconciledIn
+	}
+	var wrote *store.Entry
+	handoff := false
+	if st.kind == contracts.MailboxOutlook && ev.Fact == providers.FactPresent {
+		// The copy stays: its away# entry, naming it with a fresh
+		// generation, is written before the claim goes back stored (K1);
+		// deleted after the step's handoff only when the message is in a
+		// folder included and live whose fold# holds a completed round
+		// (L1, O1).
+		prev := w.awayEnt
+		if w.op != opAway {
+			p, _, err := st.readAway(awayKey(c.Key))
+			if err != nil {
+				return err
+			}
+			prev = p
+		}
+		ent, err := st.writeAway(c, prev)
+		if err != nil {
+			if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+				return errWait
+			}
+			return err
+		}
+		wrote = ent
+		handoff, err = st.liveFolder(ev.Parent)
+		if err != nil {
+			return err
+		}
+	}
+	if err := imp.Transit(st.ctx, st.box, c, back); err != nil {
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+			return errWait
+		}
+		return err
+	}
+	w.terminal = true
+	if wrote != nil && handoff {
+		st.mu.Lock()
+		st.handoffs = append(st.handoffs, wrote)
+		st.mu.Unlock()
+	}
+	return nil
+}
+
+// dropAway deletes a deleted copy's away# entry at the version and value
+// read after the checking write, only when it names this copy (K1).
+func (st *step) dropAway(w *work) error {
+	ent, a := w.awayEnt, w.away
+	if w.op != opAway {
+		var err error
+		if ent, a, err = st.readAway(awayKey(w.c.Key)); err != nil {
+			return err
+		}
+	}
+	if ent == nil || a == nil || a.Message != w.c.Message {
+		return nil
+	}
+	return st.deleteAway(ent)
+}
+
+// liveFolder says whether a Graph folder is one this step's listing
+// includes, this step's sync read showed live, and whose fold#, read by
+// this step after its sync read, holds a completed round for that folder
+// (L1, O1). A fold# pending, missing or inconsistent keeps the entry.
+func (st *step) liveFolder(folder string) (bool, error) {
+	if folder == "" || st.classOf(folder) != providers.ClassIncluded {
+		return false, nil
+	}
+	h := st.folderHMAC(folder)
+	st.mu.Lock()
+	live := false
+	if st.sync != nil {
+		for _, f := range st.sync.Folders {
+			if f.Folder == h {
+				live = f.Included && f.Cursor && f.Live
+			}
+		}
+	}
+	st.mu.Unlock()
+	if !live {
+		return false, nil
+	}
+	fe, err := st.readFold(h)
+	if err != nil {
+		return false, err
+	}
+	return fe.c != nil && fe.c.Complete(folder), nil
+}
+
+// one does w whole: its claim, then its reads.
+func (st *step) one(w *work) error {
+	if err := st.open(w); err != nil {
+		return err
+	}
+	return st.finish(w)
+}
