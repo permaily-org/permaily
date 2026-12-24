@@ -52,6 +52,10 @@ type admitInfo struct {
 	// the baseline, an IMAP UID at or above the folder's baseline, a Graph
 	// delta change after the folder's first round).
 	live bool
+	// reset: listed by an IMAP reset's enumeration, which copies again what
+	// the reset's reconciliation deletes: admitted by its date alone, never
+	// stopped by the history bounds (ADR 0042, "The admission rule", T36).
+	reset bool
 	// date is the listing's date when it gives one (Graph, IMAP).
 	date time.Time
 	// gmailBackfill: Gmail's backfill, which leaves to the live stream a
@@ -383,7 +387,7 @@ func (st *step) fetch(w *work) error {
 			st.note(func(s *SyncState) { s.Import.Skipped++ })
 			return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}
-		if date.Before(st.box.ConnectedAt.Add(-ConnectMargin)) && !st.historyOpen() {
+		if date.Before(st.box.ConnectedAt.Add(-ConnectMargin)) && !w.adm.reset && !st.historyOpen() {
 			st.note(func(s *SyncState) { s.Import.Skipped++ })
 			return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}
@@ -487,7 +491,8 @@ func (st *step) admitted(date time.Time) bool {
 }
 
 // historyOpen says whether history may still be admitted: no bound of
-// choice 10 reached; reaching one now is recorded.
+// choice 10 reached; reaching one now is recorded. A reset's enumeration
+// does not ask (admitInfo.reset).
 func (st *step) historyOpen() bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -495,13 +500,17 @@ func (st *step) historyOpen() bool {
 	if s.Import.StoppedWhy != "" {
 		return false
 	}
+	// The time bound is the import's own: once it has ended, the time
+	// since it began bounds nothing (a folder discovered later is admitted
+	// by its date, ADR 0042, "The admission rule").
+	importing := s.Phase == PhaseImporting || s.PhaseBefore == PhaseImporting
 	why := ""
 	switch {
 	case s.Import.Stored >= HistoryMessagesMax:
 		why = StoppedMessages
 	case s.Import.Bytes >= HistoryBytesMax:
 		why = StoppedBytes
-	case !s.Import.StartedAt.IsZero() && st.e.now().Sub(s.Import.StartedAt) >= HistoryTimeMax:
+	case importing && !s.Import.StartedAt.IsZero() && st.e.now().Sub(s.Import.StartedAt) >= HistoryTimeMax:
 		why = StoppedTime
 	}
 	if why != "" {

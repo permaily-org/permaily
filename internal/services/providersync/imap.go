@@ -307,8 +307,8 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 				}
 				return nil
 			}
-			adm := admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext, date: ch.Date}
-			if adm.listed && !adm.live && !st.preAdmit(ch.Date, resumed) {
+			adm := admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext, date: ch.Date, reset: fe.c.Reset}
+			if adm.listed && !adm.live && !st.preAdmit(ch.Date, resumed, adm.reset) {
 				return nil
 			}
 			return &work{o: ch.Occurrence, op: opImport, adm: adm, size: ch.Size}
@@ -317,14 +317,14 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 }
 
 // preAdmit applies the admission rule to a listing's date before any claim
-// or fetch: a message not admitted, or history once a bound stopped it, is
-// skipped and counted once.
-func (st *step) preAdmit(date time.Time, resumed bool) bool {
+// or fetch: a message not admitted, or history once a bound stopped it
+// (never a reset's enumeration), is skipped and counted once.
+func (st *step) preAdmit(date time.Time, resumed, reset bool) bool {
 	if !resumed {
 		st.note(func(s *SyncState) { s.Import.Examined++ })
 	}
 	ok := st.admitted(date)
-	if ok && date.Before(st.box.ConnectedAt.Add(-ConnectMargin)) && !st.historyOpen() {
+	if ok && date.Before(st.box.ConnectedAt.Add(-ConnectMargin)) && !reset && !st.historyOpen() {
 		ok = false
 	}
 	if !ok && !resumed {
@@ -343,7 +343,7 @@ func (st *step) imapReset(fe *foldEntry) error {
 	if err != nil {
 		return err
 	}
-	fe.c = &FolderCursor{V: 1, Name: fe.c.Name, UIDValidity: base.UIDValidity, BaselineUIDNext: base.UIDNext, UIDNext: base.UIDNext, HighestModSeq: base.ModSeq, BackfillDone: base.UIDNext <= 1}
+	fe.c = &FolderCursor{V: 1, Name: fe.c.Name, UIDValidity: base.UIDValidity, BaselineUIDNext: base.UIDNext, UIDNext: base.UIDNext, HighestModSeq: base.ModSeq, BackfillDone: base.UIDNext <= 1, Reset: true}
 	if err := st.writeFold(fe); err != nil {
 		return err
 	}

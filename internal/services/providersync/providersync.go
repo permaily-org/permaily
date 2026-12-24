@@ -379,9 +379,13 @@ type FolderCursor struct {
 	// epoch whole under the same admission rule, which an unfinished
 	// backfill of the old epoch is part of. Graph's backfill is the
 	// folder's first round (Backfill below), done once Complete.
-	Backlog      uint32     `json:"backlog,omitempty"`
-	BackfillDone bool       `json:"backfill_done,omitempty"`
-	Unit         *UnitStart `json:"unit,omitempty"`
+	Backlog      uint32 `json:"backlog,omitempty"`
+	BackfillDone bool   `json:"backfill_done,omitempty"`
+	// Reset says the epoch's enumeration is a reset's: it copies again
+	// what the reset's reconciliation deletes, admitted by date alone,
+	// never stopped by the history bounds (T36).
+	Reset bool       `json:"reset,omitempty"`
+	Unit  *UnitStart `json:"unit,omitempty"`
 }
 
 // Complete says a Graph cursor holds a completed round of folder: a delta

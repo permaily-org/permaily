@@ -96,3 +96,34 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// writeSync seals s as a mailbox's sync entry at the version there.
+func writeSync(w *world, e *enclave, id string, s *providersync.SyncState) {
+	w.t.Helper()
+	b := w.box(e, id)
+	ent, err := w.st.Memory.GetEntry(bg, inbox.Partition(id), mailboxes.KeySync)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	plain, err := providersync.MarshalSync(s)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	sealed, err := envelope.SealText(b.Box.Key, plain, envelope.AAD(providersync.PurposeSync, id, mailboxes.KeySync))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	next := *ent
+	next.Value = sealed
+	if err := w.st.Memory.PutEntry(bg, &next); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// stopImport records the history import stopped by a bound.
+func stopImport(w *world, e *enclave, id, why string) {
+	w.t.Helper()
+	s := readSync(w, e, id)
+	s.Import.StoppedWhy = why
+	writeSync(w, e, id, s)
+}
