@@ -202,3 +202,91 @@ func history(t *testing.T, w *world) {
 		}
 	}
 }
+
+// ADR 0042, I6 and H2: Writer.Mark of a provider claim (ClaimAt) writes at
+// the claim's version with the expiry its caller fixed, its state stored;
+// one that meets another version fails and writes nothing (no fallback,
+// whatever the entry holds); a forwarded claim keeps the fallback.
+func TestAProvidersMarkHasNoFallback(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	wr := inbox.Writer{Entries: w.st, Parts: w.mem, Now: func() time.Time { return now }, SeenFor: 7 * 24 * time.Hour, ClaimStale: 2 * time.Minute}
+	key, _ := inbox.ProviderSeenKey(w.b.Key, "gmail", "18c1")
+	key = inbox.KeySeen + key
+	expires := now.AddDate(0, 0, 31)
+	seen := inbox.SeenEntry{
+		Message: id(now, 1), ReceivedAt: now, ExpiresAt: now.AddDate(0, 0, 30), RetentionDays: 30, ClaimedAt: now,
+		State: inbox.SeenImporting, Provider: &inbox.SeenProvider{Kind: "gmail", ID: "18c1"},
+	}
+	put := func() *store.Entry {
+		sealed, err := inbox.SealSeen(w.b, key, &seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := &store.Entry{Partition: inbox.Partition(w.b.MailboxID), Key: key, Value: sealed, ExpiresAt: expires}
+		if old, err := w.st.GetEntry(ctx, e.Partition, key); err == nil {
+			e.Version = old.Version
+		}
+		if err := w.st.PutEntry(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := put()
+	c := inbox.ClaimAt(key, seen, e.Version, expires)
+	if err := wr.Mark(ctx, w.b, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key)
+	if err != nil || !got.ExpiresAt.Equal(expires) || got.Version != e.Version+1 {
+		t.Fatalf("the mark: %+v %v", got, err)
+	}
+	if s, err := inbox.OpenSeen(w.b, got); err != nil || !s.Stored || s.State != inbox.SeenStored {
+		t.Fatalf("the mark's value: %+v %v", s, err)
+	}
+	// Another actor's write since: the same message, still importing.
+	stale := inbox.ClaimAt(key, seen, got.Version, expires)
+	seen.ClaimedAt = now.Add(time.Minute)
+	moved := put()
+	if err := wr.Mark(ctx, w.b, stale); err == nil {
+		t.Fatal("a provider mark over another version")
+	}
+	if after, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key); after.Version != moved.Version || string(after.Value) != string(moved.Value) {
+		t.Fatal("the failed mark wrote")
+	}
+}
+
+// ADR 0042, G1: a person's delete writes the message's claim stored only
+// while the claim is importing and names this message; a claim naming
+// another message (a later copy took it over) or in another state is left
+// as it is, and the message is deleted.
+func TestADeleteWritesOnlyItsOwnImportingClaim(t *testing.T) {
+	ctx := context.Background()
+	for name, seen := range map[string]inbox.SeenEntry{
+		"another message": {Message: id(now, 999), State: inbox.SeenImporting, Provider: &inbox.SeenProvider{Kind: "gmail", ID: "18c1"}},
+		"deleting":        {State: inbox.SeenDeleting, Provider: &inbox.SeenProvider{Kind: "gmail", ID: "18c1"}},
+		"forwarded other": {Message: id(now, 998)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			key, _ := inbox.ProviderSeenKey(w.b.Key, "gmail", "18c1")
+			key = inbox.KeySeen + key
+			if seen.Provider == nil {
+				key = inbox.KeySeen + strings.Repeat("cd", 32)
+			}
+			mid := w.seedClaimed(now.Add(-time.Hour), key, "gmail")
+			if seen.Message == "" {
+				seen.Message = mid
+			}
+			w.putClaim(key, seen)
+			before, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key)
+			if n, err := w.r.Delete(ctx, w.b, []string{mid}); err != nil || n != 1 {
+				t.Fatalf("delete: %d %v", n, err)
+			}
+			after, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key)
+			if after.Version != before.Version || string(after.Value) != string(before.Value) {
+				t.Fatal("the delete wrote another's claim")
+			}
+		})
+	}
+}
