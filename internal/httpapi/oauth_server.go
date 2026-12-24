@@ -25,8 +25,8 @@ const metadataCache = "public, max-age=3600"
 // handler (webui.Handler()), which the authorization page serves.
 type ConnectionsMounts struct {
 	App *AppMux
-	API *http.ServeMux
-	MCP *http.ServeMux
+	API *AppMux
+	MCP *AppMux
 	SPA http.Handler
 }
 

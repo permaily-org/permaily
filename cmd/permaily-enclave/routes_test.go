@@ -33,7 +33,7 @@ func TestKeyRoutesStandOnTheirOwn(t *testing.T) {
 			return nil, errors.New("no newer trust root")
 		},
 	}
-	api := http.NewServeMux()
+	api := httpapi.NewHostMux()
 	keyRoutes(api, cfg, p, slog.New(slog.DiscardHandler))
 	api.Handle("/status", httpapi.Status(httpapi.StatusSources{}))
 	hosts := router.HostsForDomain("permaily.test")
@@ -65,7 +65,7 @@ func TestKeyRoutesStandOnTheirOwn(t *testing.T) {
 		t.Fatalf("/v1/mailbox: %d", rec.Code)
 	}
 	// Without a root secret neither is mounted.
-	bare := http.NewServeMux()
+	bare := httpapi.NewHostMux()
 	keyRoutes(bare, cfg, &platform{}, slog.New(slog.DiscardHandler))
 	if _, pattern := bare.Handler(httptest.NewRequest(http.MethodPost, "/v1/admin/handoff", nil)); pattern != "" {
 		t.Fatal("mounted without a root secret")

@@ -1,0 +1,93 @@
+package httpapi_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/httpapi"
+	pv "github.com/permaily-org/permaily/internal/providers"
+)
+
+// The connect-time reservation (ADR 0042, "Memory": four at once, outside
+// the poller's slots): a callback exchanges its code, and an IMAP connect
+// or reconnect logs in, only once it holds one, and gives it back when the
+// request's work ends; a reservation refused answers provider_failed
+// before anything of the provider is read.
+func TestConnectHoldsAReservation(t *testing.T) {
+	var held, taken atomic.Int64
+	refuse := atomic.Bool{}
+	reserve := func(o *pv.Config, c *httpapi.ConnectConfig) {
+		c.Reserve = func(context.Context) (func(), error) {
+			if refuse.Load() {
+				return nil, errors.New("no reservation")
+			}
+			held.Add(1)
+			taken.Add(1)
+			return func() { held.Add(-1) }, nil
+		}
+	}
+	w := newConnectWorld(t, reserve)
+	b := w.browser(w.signIn("acc_1", "ses_1"))
+
+	// Refused: the callback consumes its trip and exchanges nothing.
+	refuse.Store(true)
+	answer, err := w.played.Authorize(contracts.MailboxGmail, b.start(contracts.ConnectStart{Provider: contracts.MailboxGmail, HistoryDays: 30}), gmailAda)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if to, _ := b.back(answer); to != "/mailboxes#connect_error=provider_failed" {
+		t.Fatal(to)
+	}
+	if n := w.played.Count("oauth2.googleapis.com", "/token"); n != 0 || w.prov.madeCount() != 0 || taken.Load() != 0 {
+		t.Fatalf("exchanged %d, made %d, taken %d", n, w.prov.madeCount(), taken.Load())
+	}
+	imap := `{"host":"fastmail","username":"Ada@fastmail.com","app_password":"app-password-1","history_days":30}`
+	if got := connectCode(t, b.do(http.MethodPost, "/api/v1/mailboxes/connect/imap", imap, true)); got != "provider_failed" || w.imap.Tries() != 0 {
+		t.Fatalf("%s, tried %d", got, w.imap.Tries())
+	}
+
+	// Held: each request takes one and gives it back.
+	refuse.Store(false)
+	if to := b.connect(contracts.MailboxGmail, gmailAda, contracts.ConnectStart{HistoryDays: 30}); w.prov.madeCount() != 1 {
+		t.Fatal(to)
+	}
+	if resp := b.do(http.MethodPost, "/api/v1/mailboxes/connect/imap", imap, true); resp.StatusCode != http.StatusCreated {
+		t.Fatal(resp.StatusCode, connectCode(t, resp))
+	}
+	if taken.Load() != 2 || held.Load() != 0 {
+		t.Fatalf("taken %d, held %d", taken.Load(), held.Load())
+	}
+}
+
+// T71 at the routes: an image composed dormant (providers.open false, its
+// connect configuration whole) answers providers_closed to the callback
+// too, even with a trip entry and its cookie in place (one an open image
+// began before a rollback): it consumes nothing, exchanges nothing, makes
+// nothing.
+func TestT71TheDormantCallbackConsumesNothing(t *testing.T) {
+	w := newConnectWorld(t)
+	b := w.browser(w.signIn("acc_1", "ses_1"))
+	answer, err := w.played.Authorize(contracts.MailboxGmail, b.start(contracts.ConnectStart{Provider: contracts.MailboxGmail, HistoryDays: 30}), gmailAda)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dormant := *w.cfg
+	dormant.Providers.Open = false
+	w.h = w.handler(&dormant)
+	if to, _ := b.back(answer); to != "/mailboxes#connect_error=providers_closed" {
+		t.Fatal(to)
+	}
+	if w.trips() != 1 || w.played.Count("oauth2.googleapis.com", "/token") != 0 || w.prov.madeCount() != 0 {
+		t.Fatalf("trips %d, made %d", w.trips(), w.prov.madeCount())
+	}
+	// The same trip, back on the open image, still ends.
+	w.h = w.handler(w.cfg)
+	if to, _ := b.back(answer); !strings.HasPrefix(to, "/mailboxes/mbx_") {
+		t.Fatal(to)
+	}
+}

@@ -1,0 +1,182 @@
+{
+  "open": false,
+  "outlook_open": false,
+  "determination": [],
+  "uses": {
+    "gmail": {
+      "model": false,
+      "vendors": false,
+      "dkim": false
+    },
+    "imap": {
+      "model": false,
+      "vendors": false,
+      "dkim": false
+    },
+    "outlook": {
+      "model": false,
+      "vendors": false,
+      "dkim": false
+    }
+  },
+  "ready": false,
+  "kinds": {
+    "gmail": {
+      "secret_set": false
+    },
+    "imap": {},
+    "outlook": {
+      "secret_set": false
+    }
+  },
+  "scopes": {
+    "gmail": {
+      "requested": [
+        "openid",
+        "email",
+        "https://www.googleapis.com/auth/gmail.readonly"
+      ],
+      "must": [
+        "https://www.googleapis.com/auth/gmail.readonly"
+      ],
+      "may": [
+        "email",
+        "openid"
+      ]
+    },
+    "outlook": {
+      "requested": [
+        "openid",
+        "email",
+        "profile",
+        "offline_access",
+        "https://graph.microsoft.com/Mail.Read"
+      ],
+      "must": [
+        "mail.read"
+      ],
+      "may": [
+        "user.read"
+      ]
+    }
+  },
+  "read_only": true,
+  "push": false,
+  "revokes": false,
+  "poll_seconds": 300,
+  "history_days": [
+    0,
+    30,
+    90
+  ],
+  "client_ids": {
+    "google": "",
+    "microsoft": ""
+  },
+  "egress": {
+    "destinations": [
+      {
+        "host": "gmail.googleapis.com",
+        "port": 443,
+        "http": "h2",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/gmail/v1/users/me/profile"
+          },
+          {
+            "method": "GET",
+            "path": "/gmail/v1/users/me/history"
+          },
+          {
+            "method": "GET",
+            "path": "/gmail/v1/users/me/messages"
+          },
+          {
+            "method": "GET",
+            "path": "/gmail/v1/users/me/messages/{id}"
+          }
+        ]
+      },
+      {
+        "host": "oauth2.googleapis.com",
+        "port": 443,
+        "http": "h2",
+        "routes": [
+          {
+            "method": "POST",
+            "path": "/token"
+          }
+        ]
+      },
+      {
+        "host": "www.googleapis.com",
+        "port": 443,
+        "http": "h2",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/oauth2/v3/certs"
+          }
+        ]
+      }
+    ],
+    "imap": [
+      {
+        "id": "aol",
+        "host": "imap.aol.com",
+        "port": 993,
+        "tls": "implicit"
+      },
+      {
+        "id": "fastmail",
+        "host": "imap.fastmail.com",
+        "port": 993,
+        "tls": "implicit"
+      },
+      {
+        "id": "gmx-com",
+        "host": "imap.gmx.com",
+        "port": 993,
+        "tls": "implicit"
+      },
+      {
+        "id": "gmx-net",
+        "host": "imap.gmx.net",
+        "port": 993,
+        "tls": "implicit"
+      },
+      {
+        "id": "icloud",
+        "host": "imap.mail.me.com",
+        "port": 993,
+        "tls": "implicit"
+      },
+      {
+        "id": "yahoo",
+        "host": "imap.mail.yahoo.com",
+        "port": 993,
+        "tls": "implicit"
+      },
+      {
+        "id": "zoho",
+        "host": "imap.zoho.com",
+        "port": 993,
+        "tls": "implicit"
+      },
+      {
+        "id": "zoho-eu",
+        "host": "imap.zoho.eu",
+        "port": 993,
+        "tls": "implicit"
+      },
+      {
+        "id": "zoho-pro",
+        "host": "imappro.zoho.com",
+        "port": 993,
+        "tls": "implicit"
+      }
+    ]
+  },
+  "token_storage": "sealed_per_mailbox"
+}

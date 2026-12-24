@@ -1,0 +1,137 @@
+//go:build dev
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/providers/oauth"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/pkg/attestation"
+)
+
+// T71 (ADR 0042, E24), with T199's composed half, T118's and T68's local
+// half, and T46 over the routes a dormant image serves: a test build with
+// providers and Outlook open (a fake engine plugged in) leaves Gmail,
+// Outlook and IMAP mailboxes in the storage; the production image's
+// providers, dormant and without an engine, then run over it, as after a
+// rollback: every connect route answers providers_closed and makes
+// nothing, GET /api/v1/mailboxes/providers answers (no 404) and offers no
+// kind, Import refuses every kind, nothing reaches the provider egress
+// (a counting proxy sees no CONNECT, Outlook's mailbox included), /status
+// publishes providers.open false with no Microsoft destination, the person
+// still lists, reads, downloads and deletes their copies, and no log line
+// holds a token, a password, a subject, an address or a word of the mail.
+func TestT71TheDormantImageConnectsNothing(t *testing.T) {
+	// The test build: providers and Outlook open, every use closed, an
+	// engine of the test's.
+	open := openProviders()
+	open.OutlookOpen, open.MicrosoftClientID = true, "microsoft-mail-client"
+	withSync(t)
+	a := startProviders(t, nil, open, nil)
+	ana, account := a.signUp("ana@example.org")
+	boxes := map[contracts.MailboxKind][2]string{}
+	for _, kind := range contracts.MailboxProviderKinds {
+		id, msg := a.connectProvider(account, kind, "Heron schedule "+string(kind)+" 4d2e", "The heron flies at dawn "+string(kind)+".")
+		boxes[kind] = [2]string{id, msg}
+	}
+
+	// The production image's providers, dormant, without an engine, over
+	// the same storage.
+	newProviderSync = nil
+	d := startProviders(t, a.shared, imageProviders(t), nil)
+	var offered contracts.MailboxProviders
+	d.decode(d.call(ana, "GET", "/api/v1/mailboxes/providers", ""), 200, &offered)
+	if len(offered.Kinds) != 0 || len(offered.IMAP) != 0 || offered.GmailWeekly {
+		t.Fatalf("a dormant image offers %+v", offered)
+	}
+	closed := func(a mailAnswer) bool { return a.code >= 400 && strings.Contains(a.body, `"providers_closed"`) }
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook} {
+		if r := d.call(ana, "POST", "/api/v1/mailboxes/connect/start", `{"provider":"`+string(kind)+`","history_days":30,"label":"New"}`); !closed(r) || len(r.header.Values("Set-Cookie")) != 0 {
+			t.Errorf("start %s: %d %s", kind, r.code, r.body)
+		}
+		if r := d.call(ana, "POST", "/api/v1/mailboxes/connect/start", `{"provider":"`+string(kind)+`","mailbox":"`+boxes[kind][0]+`"}`); !closed(r) {
+			t.Errorf("start %s again: %d %s", kind, r.code, r.body)
+		}
+	}
+	if r := d.call(ana, "POST", "/api/v1/mailboxes/connect/imap", `{"host":"fastmail","username":"osprey@fastmail.com","app_password":"osprey-app-password-new","history_days":30,"label":"New"}`); !closed(r) {
+		t.Errorf("connect imap: %d %s", r.code, r.body)
+	}
+	if r := d.call(ana, "POST", "/api/v1/mailboxes/"+boxes[contracts.MailboxIMAP][0]+"/reconnect/imap", `{"app_password":"osprey-app-password-new"}`); !closed(r) {
+		t.Errorf("reconnect imap: %d %s", r.code, r.body)
+	}
+	back := d.call(ana, "GET", "/api/v1/mailboxes/connect/callback?"+url.Values{"state": {oauth.NewState()}, "code": {"4/0Ab-code"}}.Encode(), "")
+	if back.code != 303 || back.header.Get("Location") != "/mailboxes#connect_error=providers_closed" {
+		t.Errorf("the callback: %d %s", back.code, back.header.Get("Location"))
+	}
+	for _, e := range d.shared.mem.AllEntries() {
+		if strings.HasPrefix(e.Partition, "pending#mailconnect#") {
+			t.Fatal("a trip was kept")
+		}
+	}
+	// Import refuses every kind: nothing is read or stored.
+	for kind, b := range boxes {
+		if _, err := d.p.mailboxes.Importer().OpenProvider(context.Background(), b[0]); !errors.Is(err, mailboxes.ErrProviderOff) {
+			t.Errorf("%s opened for a step: %v", kind, err)
+		}
+	}
+	// The person's own copies stay hers: listed, read, downloaded, deleted.
+	var list contracts.MailboxList
+	d.decode(d.call(ana, "GET", "/api/v1/mailboxes", ""), 200, &list)
+	if len(list.Mailboxes) != 3 {
+		t.Fatalf("Ana's mailboxes: %+v", list)
+	}
+	for _, m := range list.Mailboxes {
+		if m.State != contracts.MailboxProviderOff {
+			t.Errorf("%s is %s in a dormant image", m.Kind, m.State)
+		}
+	}
+	for kind, b := range boxes {
+		var page contracts.MessagePage
+		d.decode(d.call(ana, "GET", "/api/v1/mailboxes/"+b[0]+"/messages", ""), 200, &page)
+		if len(page.Messages) != 1 || !strings.HasPrefix(page.Messages[0].Subject, "Heron schedule") {
+			t.Fatalf("%s's messages: %+v", kind, page)
+		}
+		if r := d.call(ana, "GET", "/api/v1/mailboxes/"+b[0]+"/messages/"+b[1], ""); r.code != 200 || !strings.Contains(r.body, "heron flies") {
+			t.Errorf("%s's message: %d", kind, r.code)
+		}
+		if r := d.call(ana, "GET", "/api/v1/mailboxes/"+b[0]+"/messages/"+b[1]+"/raw", ""); r.code != 200 || !strings.Contains(r.body, "heron flies") {
+			t.Errorf("%s's raw message: %d", kind, r.code)
+		}
+	}
+	gmail := boxes[contracts.MailboxGmail]
+	if r := d.call(ana, "DELETE", "/api/v1/mailboxes/"+gmail[0]+"/messages/"+gmail[1], ""); r.code >= 300 {
+		t.Fatalf("delete: %d %s", r.code, r.body)
+	}
+	if r := d.call(ana, "GET", "/api/v1/mailboxes/"+gmail[0]+"/messages/"+gmail[1], ""); r.code != 404 {
+		t.Fatalf("a deleted copy: %d", r.code)
+	}
+	// /status: dormant, no Microsoft destination.
+	var st attestation.Status
+	d.decode(d.call(ana, "GET", "/status", ""), 200, &st)
+	if st.Providers == nil || st.Providers.Open || st.Providers.OutlookOpen || st.Providers.Ready {
+		t.Fatalf("/status's providers: %+v", st.Providers)
+	}
+	raw, _ := json.Marshal(st.Providers)
+	if strings.Contains(string(raw), `"host":"graph.microsoft.com"`) || strings.Contains(string(raw), `"host":"login.microsoftonline.com"`) {
+		t.Fatalf("a Microsoft destination while Outlook is off: %s", raw)
+	}
+	if a.dials.count() != 0 || d.dials.count() != 0 {
+		t.Fatalf("the provider egress was dialled %d and %d times", a.dials.count(), d.dials.count())
+	}
+	for _, w := range []*provWorld{a, d} {
+		out := w.logs.String()
+		for _, secret := range []string{"osprey", "1//0", "M.C5_BAY", "110248495921238986420", "9188040d", "66f3-3332", "fastmail.com", "Heron", "heron", "4d2e",
+			"ana@example.org", account, gmail[0], gmail[1], "provider.example", "kestrel"} {
+			if strings.Contains(out, secret) {
+				t.Fatalf("the log holds %q:\n%s", secret, out)
+			}
+		}
+	}
+}

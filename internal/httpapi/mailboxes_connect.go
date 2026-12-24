@@ -113,8 +113,29 @@ type ConnectConfig struct {
 	Budget func(kind contracts.MailboxKind) providers.Budget
 	// Sessions are the session checks.
 	Sessions ConnectSessions
+	// Reserve takes one of the enclave's connect-time reservations (ADR
+	// 0042, "Memory": a token exchange, the ID token's keys, an IMAP trial
+	// login and users.getProfile, 1.5 MiB each, four at once, outside the
+	// poller's slots) before a callback exchanges its code and before an
+	// IMAP login; its release is called when the request's work ends. An
+	// error answers provider_failed before anything of the provider is
+	// read. Nil reserves nothing (the routes' own tests).
+	Reserve func(ctx context.Context) (release func(), err error)
 	// Now is the clock (time.Now).
 	Now func() time.Time
+}
+
+// reserve takes a connect-time reservation, or answers why not: the
+// failure is provider_failed, the generic one.
+func (k *connector) reserve(ctx context.Context) (func(), error) {
+	if k.cfg == nil || k.cfg.Reserve == nil {
+		return func() {}, nil
+	}
+	release, err := k.cfg.Reserve(ctx)
+	if err != nil {
+		return nil, contracts.ErrConnectFailed
+	}
+	return release, nil
 }
 
 // connector is the connect routes over one mailboxes API.
@@ -357,7 +378,10 @@ func (k *connector) arrive(r *http.Request) (string, error) {
 	if !ok {
 		return "", contracts.ErrConnectFailed
 	}
-	if k.cfg == nil || k.cfg.Trips == nil {
+	// A dormant image (providers.open false) ends no trip: it consumes
+	// nothing and answers providers_closed, as every other connect route
+	// (T71).
+	if k.cfg == nil || k.cfg.Trips == nil || !k.cfg.Providers.Open {
 		return "", contracts.ErrProvidersClosed
 	}
 	cookie := ""
@@ -390,6 +414,11 @@ func (k *connector) arrive(r *http.Request) (string, error) {
 	if q.Has("error") {
 		return "", oauth.RedirectError(trip.Provider, q.Get("error"), q.Get("error_description"))
 	}
+	release, err := k.reserve(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	b := k.cfg.Budget(trip.Provider)
 	g, err := k.cfg.OAuth.Exchange(ctx, trip.Provider, q.Get("code"), trip.Started(), b)
 	if err != nil {
@@ -547,6 +576,12 @@ func (k *connector) connectIMAP(w http.ResponseWriter, r *http.Request, who *acc
 		failed(w, r, k.log, err)
 		return
 	}
+	release, err := k.reserve(ctx)
+	if err != nil {
+		failed(w, r, k.log, err)
+		return
+	}
+	defer release()
 	if err := k.cfg.IMAP.Login(ctx, account, k.cfg.Budget(contracts.MailboxIMAP)); err != nil {
 		failed(w, r, k.log, loginFailure(err))
 		return
@@ -608,6 +643,12 @@ func (k *connector) reconnectIMAP(w http.ResponseWriter, r *http.Request, who *a
 	}
 	account := providers.IMAPAccount{Host: host, Username: username, AppPassword: password}
 	subject := providers.Subject{Kind: contracts.MailboxIMAP, Host: host, ID: strings.ToLower(username)}
+	release, err := k.reserve(ctx)
+	if err != nil {
+		failed(w, r, k.log, err)
+		return
+	}
+	defer release()
 	if err := k.cfg.IMAP.Login(ctx, account, k.cfg.Budget(contracts.MailboxIMAP)); err != nil {
 		failed(w, r, k.log, loginFailure(err))
 		return

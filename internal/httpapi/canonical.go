@@ -142,24 +142,57 @@ func cleanPath(p string) string {
 
 // AppMux is a ServeMux of the app's host that records every pattern
 // registered on it, so a test can walk every route of the host and check
-// that its own path passes the gate.
+// that its own path passes the gate. A mux of another host (NewHostMux)
+// records its patterns for Patterns alone.
 type AppMux struct {
 	*http.ServeMux
+	own    *patternSet
+	global bool
 }
 
-// NewAppMux returns an empty AppMux.
-func NewAppMux() *AppMux { return &AppMux{http.NewServeMux()} }
+// patternSet is the patterns one mux registered.
+type patternSet struct {
+	sync.Mutex
+	patterns []string
+}
+
+// NewAppMux returns an empty AppMux of the app's host.
+func NewAppMux() *AppMux {
+	return &AppMux{ServeMux: http.NewServeMux(), own: &patternSet{}, global: true}
+}
+
+// NewHostMux returns an empty mux of another host (api, mcp): what it
+// registers is in its Patterns, never among the app host's
+// (RegisteredPatterns). The composition's test of every route over a
+// provider mailbox walks it (ADR 0042, T116).
+func NewHostMux() *AppMux { return &AppMux{ServeMux: http.NewServeMux(), own: &patternSet{}} }
 
 // Handle registers pattern, and records it.
 func (m *AppMux) Handle(pattern string, h http.Handler) {
-	record(pattern)
+	m.record(pattern)
 	m.ServeMux.Handle(pattern, h)
 }
 
 // HandleFunc registers pattern, and records it.
 func (m *AppMux) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
-	record(pattern)
+	m.record(pattern)
 	m.ServeMux.HandleFunc(pattern, h)
+}
+
+func (m *AppMux) record(pattern string) {
+	if m.global {
+		record(pattern)
+	}
+	m.own.Lock()
+	m.own.patterns = append(m.own.patterns, pattern)
+	m.own.Unlock()
+}
+
+// Patterns are the patterns registered on m itself, in the order they were.
+func (m *AppMux) Patterns() []string {
+	m.own.Lock()
+	defer m.own.Unlock()
+	return append([]string(nil), m.own.patterns...)
 }
 
 var registered struct {
