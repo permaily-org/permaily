@@ -2,6 +2,7 @@ package providersync_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -315,5 +316,51 @@ func TestF3AGoneFolderSurvivesACut(t *testing.T) {
 	w.settle(a, id, 8)
 	if w.stored(a, id, o) {
 		t.Fatalf("the gone folder's copy was kept: %+v", readSync(w, a, id))
+	}
+}
+
+// without drops o from every page a listing answers.
+func without(o providers.Occurrence, p providers.Page) providers.Page {
+	for i := range p.Units {
+		p.Units[i].Changes = slices.DeleteFunc(slices.Clone(p.Units[i].Changes), func(c providers.Change) bool { return c.Occurrence == o })
+	}
+	return p
+}
+
+// F5: a live Graph message whose import a cut left importing, then finished
+// by a reconciliation (no listing gives it a date), is still stored as
+// live: its origin is rebuilt from the message's own date.
+func TestF5AReconciliationKeepsALiveOrigin(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	raw := append([]byte("Date: "+w.clock.Now().Format(time.RFC1123Z)+"\r\n"), providerstest.Message(1)...)
+	o := w.fake.Add(t, raw, w.clock.Now())
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepRaw})
+	done := pollIn(a, id)
+	cut.Wait(t)
+	cut.Fail(providersynctest.ErrCut)
+	<-done
+	if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimImporting {
+		t.Fatalf("claim %+v", c)
+	}
+	// Only the reconciliation names the message from now on.
+	w.hooks.set(func(h *hooks) {
+		h.live = func(src providers.Source, ctx context.Context, r providers.LiveRequest) (providers.Page, error) {
+			p, err := src.Live(ctx, r)
+			return without(o, p), err
+		}
+		h.enumerate = func(src providers.Source, ctx context.Context, r providers.EnumerateRequest) (providers.Page, error) {
+			p, err := src.Enumerate(ctx, r)
+			return without(o, p), err
+		}
+	})
+	lostSync(w, id)
+	w.clock.Advance(mailboxes.ClaimStale + time.Second)
+	w.settle(a, id, 6)
+	if !w.stored(a, id, o) {
+		t.Fatalf("claim %+v", w.claim(a, id, o))
+	}
+	history, err := inbox.NewReaderAt(w.st, w.clock.Now).History(bg, w.box(a, id).Box, w.claim(a, id, o).Message)
+	if err != nil || history {
+		t.Fatalf("a live message stored as history: %v %v", history, err)
 	}
 }

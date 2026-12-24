@@ -571,4 +571,3 @@ func TestALifeAgainstThePlayedServers(t *testing.T) {
 		})
 	}
 }
-

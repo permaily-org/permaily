@@ -645,3 +645,19 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// headerDate reads a message's Date header, zero without one or when it
+// does not parse (F5).
+func TestHeaderDate(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for raw, want := range map[string]time.Time{
+		"Date: " + at.Format(time.RFC1123Z) + "\r\nSubject: x\r\n\r\nbody": at,
+		"Subject: x\r\n\r\nbody":                    {},
+		"Date: yesterday\r\nSubject: x\r\n\r\nbody": {},
+		"not a message":                             {},
+	} {
+		if got := headerDate([]byte(raw)); !got.Equal(want) {
+			t.Errorf("%q: %v", raw, got)
+		}
+	}
+}

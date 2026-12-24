@@ -1,7 +1,9 @@
 package providersync
 
 import (
+	"bytes"
 	"errors"
+	"net/mail"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -254,6 +256,23 @@ func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
 	return nil
 }
 
+// headerBytes bounds how much of a message headerDate reads.
+const headerBytes = 64 << 10
+
+// headerDate is a message's Date header, zero when it has none in its
+// first headerBytes or it does not parse.
+func headerDate(raw []byte) time.Time {
+	m, err := mail.ReadMessage(bytes.NewReader(raw[:min(len(raw), headerBytes)]))
+	if err != nil {
+		return time.Time{}
+	}
+	d, err := m.Header.Date()
+	if err != nil {
+		return time.Time{}
+	}
+	return d
+}
+
 // refuse ends an import refused for a reason that is no evidence the
 // message is gone (too large, too complex, unreadable, its date, a place
 // that is not evidence; review of #310, F1): a stale takeover keeps the
@@ -396,6 +415,12 @@ func (st *step) fetch(w *work) error {
 			return st.notFoundAtImport(w)
 		}
 		class, date, evidence = c, w.adm.date, st.gone(ev)
+		if date.IsZero() && !w.adm.listed {
+			// No listing dated it (a reconciliation or a pass finishing a
+			// stale import): its origin is rebuilt from its own Date
+			// header, which decides nothing else here (F5).
+			date = headerDate(got.Body)
+		}
 	}
 	switch class {
 	case providers.ClassExcluded:
