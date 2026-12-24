@@ -174,7 +174,9 @@ func TestT91TheGmailCursor(t *testing.T) {
 		w.clock.Advance(3 * time.Second)
 		if c.Method == "live" && adds < 60 {
 			adds++
-			go w.fake.Add(t, providerstest.Message(100+adds), w.clock.Now())
+			// Added as the call is made, in its goroutine: the same run
+			// every time.
+			w.fake.Add(t, providerstest.Message(100+adds), w.clock.Now())
 		}
 		return nil
 	}

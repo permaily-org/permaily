@@ -220,6 +220,16 @@ func (s *Store) check(partition, key string, value []byte) {
 	}
 }
 
+// held is the context a call made before its context ended reaches the
+// memory under: one whose end does not cut it short. A call a cut holds
+// stays held until the test releases it, whatever the clock does meanwhile,
+// and a write released after its step's deadline lands, as a request sent
+// before it would (a call made after the deadline never reaches it: late).
+// Without it, store.Memory answers a held call at its context's end, and
+// the held worker runs on beside the test's next moves: a played world
+// that is not the same run every time.
+func held(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
+
 // late logs a call whose context has ended and answers its error; such a
 // call reaches nothing.
 func (s *Store) late(ctx context.Context, step store.Step, partition, key string) error {
@@ -237,7 +247,7 @@ func (s *Store) GetEntry(ctx context.Context, partition, key string) (*store.Ent
 	if err := s.late(ctx, store.StepRead, partition, key); err != nil {
 		return nil, err
 	}
-	return s.Memory.GetEntry(ctx, partition, key)
+	return s.Memory.GetEntry(held(ctx), partition, key)
 }
 
 // ListEntries lists entries.
@@ -245,7 +255,7 @@ func (s *Store) ListEntries(ctx context.Context, partition, prefix, after string
 	if err := s.late(ctx, store.StepRead, partition, prefix); err != nil {
 		return nil, err
 	}
-	return s.Memory.ListEntries(ctx, partition, prefix, after, limit)
+	return s.Memory.ListEntries(held(ctx), partition, prefix, after, limit)
 }
 
 // PutEntry checks e for forbidden values, then writes it.
@@ -254,7 +264,7 @@ func (s *Store) PutEntry(ctx context.Context, e *store.Entry) error {
 		return err
 	}
 	s.check(e.Partition, e.Key, e.Value)
-	return s.answer(e.Partition, e.Key, s.Memory.PutEntry(ctx, e))
+	return s.answer(e.Partition, e.Key, s.Memory.PutEntry(held(ctx), e))
 }
 
 // DeleteEntry deletes an entry.
@@ -262,7 +272,7 @@ func (s *Store) DeleteEntry(ctx context.Context, partition, key string) error {
 	if err := s.late(ctx, store.StepDeleteEntry, partition, key); err != nil {
 		return err
 	}
-	return s.answer(partition, key, s.Memory.DeleteEntry(ctx, partition, key))
+	return s.answer(partition, key, s.Memory.DeleteEntry(held(ctx), partition, key))
 }
 
 // DeleteEntryAt deletes an entry as it was read.
@@ -270,7 +280,7 @@ func (s *Store) DeleteEntryAt(ctx context.Context, e *store.Entry) error {
 	if err := s.late(ctx, store.StepDeleteEntry, e.Partition, e.Key); err != nil {
 		return err
 	}
-	return s.answer(e.Partition, e.Key, s.Memory.DeleteEntryAt(ctx, e))
+	return s.answer(e.Partition, e.Key, s.Memory.DeleteEntryAt(held(ctx), e))
 }
 
 // PutMessage checks the message's item and raw object for forbidden values,
@@ -280,7 +290,7 @@ func (s *Store) PutMessage(ctx context.Context, m *store.Message, raw []byte) er
 		return err
 	}
 	s.check("mailbox#"+m.MailboxID, "msg#"+m.ID, append(append([]byte(nil), m.Meta...), raw...))
-	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutMessage(ctx, m, raw))
+	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutMessage(held(ctx), m, raw))
 }
 
 // PutRaw checks the raw object and the item's meta for forbidden values,
@@ -291,7 +301,7 @@ func (s *Store) PutRaw(ctx context.Context, m *store.Message, raw []byte) error 
 		return err
 	}
 	s.check("mailbox#"+m.MailboxID, "msg#"+m.ID, append(append([]byte(nil), m.Meta...), raw...))
-	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutRaw(ctx, m, raw))
+	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutRaw(held(ctx), m, raw))
 }
 
 // PutItem checks the item's meta for forbidden values, then writes it: the
@@ -301,7 +311,7 @@ func (s *Store) PutItem(ctx context.Context, m *store.Message) error {
 		return err
 	}
 	s.check("mailbox#"+m.MailboxID, "msg#"+m.ID, m.Meta)
-	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutItem(ctx, m))
+	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutItem(held(ctx), m))
 }
 
 // ErrCut is an error a test fails a cut call with, when any will do.
