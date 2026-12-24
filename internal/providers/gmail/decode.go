@@ -406,9 +406,15 @@ func decodeRecord(s *scanner, c *cost) (providers.Unit, uint64, error) {
 // either), which only makes the message a candidate; any other entry is
 // ClassUnknown, which the engine resolves by reading the message. A
 // removal names the labels removed, never the message's: alone, it is
-// unknown.
+// unknown. A record that both says the message has an excluding label (its
+// labelIds, or a label added) and removes an excluding label from it, in
+// any order and whatever Google's labelIds are a snapshot of, leaves every
+// entry of that message unknown: the engine reads it, at the cost of one
+// read, rather than skip mail that some order leaves included (the owner's
+// decision after the second review; C15).
 type recordClass struct {
 	given, conflict, excluded bool
+	saysExcluded              bool
 	class                     providers.Class
 }
 
@@ -427,6 +433,7 @@ func recordClasses(labelled, unlabelled, added, deleted []entry) map[string]*rec
 				rc.conflict = true
 			}
 			rc.given, rc.class = true, class
+			rc.saysExcluded = rc.saysExcluded || class == providers.ClassExcluded
 		}
 	}
 	mark := func(m map[string]map[string]bool, id, label string) {
@@ -453,9 +460,17 @@ func recordClasses(labelled, unlabelled, added, deleted []entry) map[string]*rec
 		}
 	}
 	for id, ls := range excluding {
+		out[id].saysExcluded = true
 		for l := range ls {
 			if !removed[id][l] {
 				out[id].excluded = true
+			}
+		}
+	}
+	for id, ls := range removed {
+		for l := range ls {
+			if out[id].saysExcluded && providers.GmailClass([]string{l}) == providers.ClassExcluded {
+				out[id].conflict = true
 			}
 		}
 	}

@@ -42,8 +42,8 @@ type layer struct {
 	greeted  bool
 	examines map[string]string // tag → folder of an EXAMINE ... (CONDSTORE)
 	fetches  map[string]fetchMod
-	searches map[string]bool // tags of UID SEARCHes waiting
-	sizes    map[string]bool // tags of UID FETCHes without a body waiting
+	searches map[string]string // the sets asked by UID SEARCHes waiting, by tag
+	sizes    map[string]bool   // tags of UID FETCHes without a body waiting
 	selected string
 	closed   bool
 }
@@ -60,7 +60,7 @@ func newLayer(s *Server, tc net.Conn) *layer {
 	s.most = max(s.most, s.sessions)
 	s.mu.Unlock()
 	return &layer{s: s, tc: tc, br: bufio.NewReaderSize(tc, 64<<10), examines: map[string]string{}, fetches: map[string]fetchMod{},
-		searches: map[string]bool{}, sizes: map[string]bool{}}
+		searches: map[string]string{}, sizes: map[string]bool{}}
 }
 
 func (l *layer) Close() error {
@@ -171,7 +171,7 @@ func (l *layer) command(line []byte) []byte {
 	l.mu.Lock()
 	switch name {
 	case "UID SEARCH":
-		l.searches[tag] = true
+		l.searches[tag] = strings.TrimPrefix(strings.ToUpper(args), "UID ")
 	case "UID FETCH":
 		if !strings.Contains(strings.ToUpper(args), "BODY") {
 			l.sizes[tag] = true
@@ -293,7 +293,7 @@ func (l *layer) answer(line []byte) []byte {
 		l.s.mu.Unlock()
 		return []byte("* OK [HIGHESTMODSEQ " + strconv.FormatUint(highest, 10) + "] Highest\r\n" + text)
 	}
-	if l.searches[tag] || l.sizes[tag] {
+	if _, ok := l.searches[tag]; ok || l.sizes[tag] {
 		delete(l.searches, tag)
 		delete(l.sizes, tag)
 	}
@@ -319,13 +319,10 @@ func (l *layer) answer(line []byte) []byte {
 // while Unanswer holds, an ESEARCH with Options.ESearch.
 func (l *layer) searchLine(rest string) []byte {
 	l.s.mu.Lock()
-	unanswered := l.s.unanswered
+	unanswered, contradict := l.s.unanswered, l.s.contradict
 	l.s.mu.Unlock()
 	if unanswered {
 		return nil
-	}
-	if !l.s.opts.ESearch {
-		return []byte("* " + rest)
 	}
 	var set imap.UIDSet
 	for _, f := range strings.Fields(rest)[1:] {
@@ -333,15 +330,59 @@ func (l *layer) searchLine(rest string) []byte {
 			set.AddNum(imap.UID(n))
 		}
 	}
-	var tag string
-	for t := range l.searches {
-		tag = t
+	var tag, asked string
+	for t, a := range l.searches {
+		tag, asked = t, a
+	}
+	// others: the UIDs asked that the true result leaves out.
+	var others imap.UIDSet
+	if contradict {
+		if a, err := imapwireUIDs(asked); err == nil {
+			for _, r := range a {
+				for u := r.Start; u <= r.Stop && u != 0; u++ {
+					if !set.Contains(u) {
+						others.AddNum(u)
+					}
+				}
+			}
+		}
+	}
+	if !l.s.opts.ESearch {
+		out := "* " + rest
+		if contradict && len(others) > 0 {
+			out += "* SEARCH" + strings.ReplaceAll(" "+others.String(), ",", " ") + "\r\n"
+		}
+		return []byte(out)
 	}
 	out := `* ESEARCH (TAG "` + tag + `") UID`
 	if len(set) > 0 {
 		out += " ALL " + set.String()
 	}
+	if contradict && len(others) > 0 {
+		out += " ALL " + others.String()
+	}
 	return []byte(out + "\r\n")
+}
+
+// imapwireUIDs reads a UID set as a command writes it: numbers and ranges
+// apart by commas.
+func imapwireUIDs(v string) (imap.UIDSet, error) {
+	var set imap.UIDSet
+	for _, part := range strings.Split(strings.TrimSpace(v), ",") {
+		a, b, isRange := strings.Cut(part, ":")
+		lo, err := strconv.ParseUint(a, 10, 32)
+		if err != nil {
+			return nil, err
+		}
+		hi := lo
+		if isRange {
+			if hi, err = strconv.ParseUint(b, 10, 32); err != nil {
+				return nil, err
+			}
+		}
+		set.AddRange(imap.UID(min(lo, hi)), imap.UID(max(lo, hi)))
+	}
+	return set, nil
 }
 
 // flagUpdate puts a flag update of the same message before a size fetch's
