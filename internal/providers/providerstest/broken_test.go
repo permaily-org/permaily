@@ -63,6 +63,9 @@ var brokenAdapters = map[string]func(providers.Adapter) providers.Adapter{
 	"requests are sent when the budget refuses": func(a providers.Adapter) providers.Adapter {
 		return brokenAdapter{a, nil, true}
 	},
+	"Enumerate answers an empty page when the budget refuses": func(a providers.Adapter) providers.Adapter {
+		return refusalSwallower{a}
+	},
 	"Folders works after Close": func(a providers.Adapter) providers.Adapter {
 		return brokenAdapter{a, func(s providers.Source) providers.Source { return &foldersAfterClose{Source: s} }, false}
 	},
@@ -109,4 +112,42 @@ func (s *foldersAfterClose) Close() error { return nil }
 
 func (s *foldersAfterClose) Folders(ctx context.Context) (providers.FolderList, error) {
 	return s.Source.Folders(ctx)
+}
+
+// refusalSwallower turns a refused charge into an empty, finished
+// enumeration: a listing that says there is nothing, when it asked nothing.
+type refusalSwallower struct{ providers.Adapter }
+
+type refusalBudget struct {
+	providers.Budget
+	refused *bool
+}
+
+func (b refusalBudget) Charge(ctx context.Context, cost int) error {
+	err := b.Budget.Charge(ctx, cost)
+	*b.refused = err != nil && ctx.Err() == nil
+	return err
+}
+
+type enumerateSwallows struct {
+	providers.Source
+	refused *bool
+}
+
+func (r refusalSwallower) Open(ctx context.Context, c providers.Credential, b providers.Budget) (providers.Source, error) {
+	refused := new(bool)
+	s, err := r.Adapter.Open(ctx, c, refusalBudget{b, refused})
+	if err != nil {
+		return nil, err
+	}
+	return enumerateSwallows{s, refused}, nil
+}
+
+func (s enumerateSwallows) Enumerate(ctx context.Context, r providers.EnumerateRequest) (providers.Page, error) {
+	*s.refused = false
+	p, err := s.Source.Enumerate(ctx, r)
+	if err != nil && *s.refused {
+		return providers.Page{Done: true}, nil
+	}
+	return p, err
 }
