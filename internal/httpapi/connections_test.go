@@ -115,7 +115,7 @@ func newConnApp(t *testing.T, opts ...func(*httpapi.ConnectionsConfig)) *connApp
 	for _, o := range opts {
 		o(&cfg)
 	}
-	app, api, mcp := httpapi.NewAppMux(), http.NewServeMux(), http.NewServeMux()
+	app, api, mcp := httpapi.NewAppMux(), httpapi.NewHostMux("api"), httpapi.NewHostMux("mcp")
 	api.Handle("/", router.Hello("api"))
 	mcp.Handle("/", router.Hello("mcp"))
 	spa := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

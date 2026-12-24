@@ -27,6 +27,7 @@ import (
 	"github.com/permaily-org/permaily/internal/decide/decidetest"
 	"github.com/permaily-org/permaily/internal/domain"
 	"github.com/permaily-org/permaily/internal/enclave"
+	"github.com/permaily-org/permaily/internal/httpapi"
 	"github.com/permaily-org/permaily/internal/idp"
 	"github.com/permaily-org/permaily/internal/idp/idptest"
 	"github.com/permaily-org/permaily/internal/inbox"
@@ -34,6 +35,7 @@ import (
 	"github.com/permaily-org/permaily/internal/msgauth"
 	"github.com/permaily-org/permaily/internal/nsm"
 	"github.com/permaily-org/permaily/internal/nsm/fakensm"
+	"github.com/permaily-org/permaily/internal/providers/egress"
 	"github.com/permaily-org/permaily/internal/query"
 	"github.com/permaily-org/permaily/internal/router"
 	"github.com/permaily-org/permaily/internal/services/accounts"
@@ -98,6 +100,9 @@ type platform struct {
 	// records are the Anchored of each kind of record, by kind, for the
 	// test that no name is read through two (dev mode only).
 	records map[string]*store.Anchored
+	// providers is reading mail from providers (ADR 0042), composed as in
+	// the enclave over dev mode's provider egress (devMailProviders).
+	providers *composedProviders
 }
 
 // devAhead is how far the clock of dev mode runs ahead of the real one, in
@@ -242,6 +247,31 @@ func devWebhookSender(d devConfig) webhook.Sender {
 	return send.New(func(ctx context.Context, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", target.addr)
 	}, target.roots, devClock)
+}
+
+// devMailProviders, when a test sets it, is dev mode's provider egress: the
+// dial of a played CONNECT proxy and the roots of its played providers,
+// where the ID tokens' keys are read, and DKIM's lookup. Without it dev
+// mode's provider egress dials nothing: no real provider is ever reached
+// from dev mode.
+var devMailProviders atomic.Pointer[devMailProvider]
+
+type devMailProvider struct {
+	dial                      egress.Dial
+	roots                     *x509.CertPool
+	googleKeys, microsoftKeys string
+	lookup                    msgauth.LookupTXT
+}
+
+// errNoProvider is every dial of dev mode's provider egress with no played
+// provider.
+var errNoProvider = errors.New("dev mode reaches no mail provider")
+
+func (m *devMailProvider) dialer() egress.Dial {
+	if m.dial != nil {
+		return m.dial
+	}
+	return func(context.Context) (net.Conn, error) { return nil, errNoProvider }
 }
 
 // errNoVendor is every fetch of dev mode with no played vendor.
@@ -459,12 +489,35 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 	}); err != nil {
 		return nil, err
 	}
-	if p.mailboxes, err = mailboxes.New(mailboxes.Config{
+	// Reading mail from providers, as in the enclave: the provider egress
+	// over dev mode's dial, which reaches a test's played providers and
+	// nothing else (devMailProviders), with the image's policy.
+	mp := devMailProviders.Load()
+	if mp == nil {
+		mp = &devMailProvider{}
+	}
+	lookup := net.DefaultResolver.LookupTXT
+	if mp.lookup != nil {
+		lookup = mp.lookup
+	}
+	if p.providers, err = composeProviders(providersParts{
+		cfg: cfg.providers, staging: cfg.releases.RefPrefix != "", dial: mp.dialer(), roots: mp.roots,
+		apps: p.accounts, entries: mem, keys: local, redirect: appURL + httpapi.MailConnectCallback,
+		lookup: lookup, googleKeys: mp.googleKeys, microsoftKeys: mp.microsoftKeys, log: log, now: devClock,
+	}); err != nil {
+		return nil, err
+	}
+	mc := mailboxes.Config{
 		Records: mailboxRecords,
 		Storage: mem, Keys: local, Accounts: p.accounts, Notifier: p.accounts, Domain: hosts.Inbox, Log: log, Now: devClock,
-		Auth:     msgauth.DKIM(net.DefaultResolver.LookupTXT),
+		Auth:     msgauth.DKIM(lookup),
 		Arrivals: p.webhooks.svc,
-	}); err != nil {
+	}
+	p.providers.mailboxes(&mc)
+	if p.mailboxes, err = mailboxes.New(mc); err != nil {
+		return nil, err
+	}
+	if err := p.providers.plug(p.mailboxes, mem, local, p.notices.svc); err != nil {
 		return nil, err
 	}
 	p.accounts.SetMailboxes(p.mailboxes)

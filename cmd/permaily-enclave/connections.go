@@ -332,7 +332,7 @@ func stopConnections(svc *connections.Service, passed <-chan struct{}, log *slog
 // "Hosts, issuer and endpoints"), with what internal/oauth writes of the
 // metadata and the challenges, and MCP's endpoint on the mcp host; with
 // webhooks, the route that turns one off and the key set.
-func mountConnections(c *composedConnections, app *httpapi.AppMux, api, mcp *http.ServeMux, spa http.Handler, sessions httpapi.Sessions, log *slog.Logger) {
+func mountConnections(c *composedConnections, app, api, mcp *httpapi.AppMux, spa http.Handler, sessions httpapi.Sessions, log *slog.Logger) {
 	cfg := httpapi.ConnectionsConfig{
 		Service:          c.svc,
 		Sessions:         sessions,

@@ -167,13 +167,13 @@ func TestT169TheImageReadsItsProvidersDormant(t *testing.T) {
 				t.Fatalf("staging %t: %s's uses %+v", staging, k, u)
 			}
 		}
-		if err := dormantProviders(got); err != nil {
+		if err := providersStartable(got); err != nil {
 			t.Fatalf("staging %t: the start check: %v", staging, err)
 		}
 	}
 	// Without the arguments (dev mode, a test's configuration): closed.
 	cfg, err := parseImage(nil)
-	if err != nil || !cfg.providers.Dormant() || dormantProviders(cfg.providers) != nil || dormantProviders(config{}.providers) != nil {
+	if err != nil || !cfg.providers.Dormant() || providersStartable(cfg.providers) != nil || providersStartable(config{}.providers) != nil {
 		t.Fatalf("no arguments: %+v %v", cfg, err)
 	}
 }
@@ -208,7 +208,7 @@ func TestT169MalformedProvidersFailTheBuildsTest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if err := dormantProviders(cfg.providers); err == nil {
+		if err := providersStartable(cfg.providers); err == nil {
 			t.Errorf("%s: passed the start check", name)
 		}
 		var logs bytes.Buffer
@@ -216,7 +216,7 @@ func TestT169MalformedProvidersFailTheBuildsTest(t *testing.T) {
 			t.Errorf("%s: started: %v %s", name, err, logs.String())
 		}
 	}
-	if cfg, _ := parseImage([]string{"-providers-open=true", "-providers-uses", closed, "-providers-google-client-id", "g", "-providers-determination", `[{"date":"2027-01-15","sha256":"` + strings.Repeat("0", 64) + `"}]`}); !errors.Is(dormantProviders(cfg.providers), errProvidersOpen) {
+	if cfg, _ := parseImage([]string{"-providers-open=true", "-providers-uses", closed, "-providers-google-client-id", "g", "-providers-determination", `[{"date":"2027-01-15","sha256":"` + strings.Repeat("0", 64) + `"}]`}); !errors.Is(providersStartable(cfg.providers), errNoProviderSync) {
 		t.Error("an open image allowed by ADR 0042 is refused as not dormant")
 	}
 }

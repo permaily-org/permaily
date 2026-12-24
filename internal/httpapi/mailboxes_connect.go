@@ -113,8 +113,29 @@ type ConnectConfig struct {
 	Budget func(kind contracts.MailboxKind) providers.Budget
 	// Sessions are the session checks.
 	Sessions ConnectSessions
+	// Reserve takes one of the enclave's connect-time reservations (ADR
+	// 0042, "Memory": a token exchange, the ID token's keys, an IMAP trial
+	// login and users.getProfile, 1.5 MiB each, four at once, outside the
+	// poller's slots) before a callback exchanges its code and before an
+	// IMAP login; its release is called when the request's work ends. An
+	// error answers provider_failed before anything of the provider is
+	// read. Nil reserves nothing (the routes' own tests).
+	Reserve func(ctx context.Context) (release func(), err error)
 	// Now is the clock (time.Now).
 	Now func() time.Time
+}
+
+// reserve takes a connect-time reservation, or answers why not: the
+// failure is provider_failed, the generic one.
+func (k *connector) reserve(ctx context.Context) (func(), error) {
+	if k.cfg == nil || k.cfg.Reserve == nil {
+		return func() {}, nil
+	}
+	release, err := k.cfg.Reserve(ctx)
+	if err != nil {
+		return nil, contracts.ErrConnectFailed
+	}
+	return release, nil
 }
 
 // connector is the connect routes over one mailboxes API.
@@ -149,6 +170,10 @@ func mountConnect(mux *AppMux, base string, k *connector, in func(func(http.Resp
 	mux.HandleFunc("POST "+base+"/{id}/reconnect/imap", signedIn(k.reconnectIMAP))
 	mux.HandleFunc(base+"/{id}/reconnect/imap", refuse(http.MethodPost))
 }
+
+// open is the image's barrier (providers.open): every connect route checks
+// it before it reads anything of the request but the session.
+func (k *connector) open() bool { return k.cfg != nil && k.cfg.Providers.Open }
 
 // ready says whether kind can be connected now (ADR 0042, "Launch: one
 // barrier"): the image open, Outlook's switch on for Outlook, and joint
@@ -243,6 +268,11 @@ func (k *connector) toConnectAgain(ctx context.Context, c mailboxes.Caller, id s
 // step 1).
 func (k *connector) start(w http.ResponseWriter, r *http.Request, who *accounts.Authenticated) {
 	ctx := r.Context()
+	// The image's barrier before anything of the request is read (T71).
+	if !k.open() {
+		failed(w, r, k.log, contracts.ErrProvidersClosed)
+		return
+	}
 	var in contracts.ConnectStart
 	if !decodeStrict(w, r, &in, maxConnectBody) {
 		return
@@ -353,12 +383,15 @@ func connectReason(err error) string {
 // again.
 func (k *connector) arrive(r *http.Request) (string, error) {
 	ctx := r.Context()
+	// A dormant image (providers.open false) ends no trip: before anything
+	// of the answer is read it consumes nothing and answers
+	// providers_closed, as every other connect route (T71).
+	if !k.open() || k.cfg.Trips == nil {
+		return "", contracts.ErrProvidersClosed
+	}
 	q, ok := callbackQuery(r.URL.RawQuery)
 	if !ok {
 		return "", contracts.ErrConnectFailed
-	}
-	if k.cfg == nil || k.cfg.Trips == nil {
-		return "", contracts.ErrProvidersClosed
 	}
 	cookie := ""
 	if c, err := r.Cookie(MailConnectCookie); err == nil {
@@ -390,6 +423,11 @@ func (k *connector) arrive(r *http.Request) (string, error) {
 	if q.Has("error") {
 		return "", oauth.RedirectError(trip.Provider, q.Get("error"), q.Get("error_description"))
 	}
+	release, err := k.reserve(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	b := k.cfg.Budget(trip.Provider)
 	g, err := k.cfg.OAuth.Exchange(ctx, trip.Provider, q.Get("code"), trip.Started(), b)
 	if err != nil {
@@ -547,6 +585,12 @@ func (k *connector) connectIMAP(w http.ResponseWriter, r *http.Request, who *acc
 		failed(w, r, k.log, err)
 		return
 	}
+	release, err := k.reserve(ctx)
+	if err != nil {
+		failed(w, r, k.log, err)
+		return
+	}
+	defer release()
 	if err := k.cfg.IMAP.Login(ctx, account, k.cfg.Budget(contracts.MailboxIMAP)); err != nil {
 		failed(w, r, k.log, loginFailure(err))
 		return
@@ -608,6 +652,12 @@ func (k *connector) reconnectIMAP(w http.ResponseWriter, r *http.Request, who *a
 	}
 	account := providers.IMAPAccount{Host: host, Username: username, AppPassword: password}
 	subject := providers.Subject{Kind: contracts.MailboxIMAP, Host: host, ID: strings.ToLower(username)}
+	release, err := k.reserve(ctx)
+	if err != nil {
+		failed(w, r, k.log, err)
+		return
+	}
+	defer release()
 	if err := k.cfg.IMAP.Login(ctx, account, k.cfg.Budget(contracts.MailboxIMAP)); err != nil {
 		failed(w, r, k.log, loginFailure(err))
 		return
@@ -686,7 +736,7 @@ var errMailAppNotTheImages = &contracts.Error{
 // connection scripts/provider.sh verified (ADR 0029). Secrets may be set
 // while providers are dormant.
 func MailApps(svc MailAppService, cfg providers.Config, log *slog.Logger) http.Handler {
-	mux := http.NewServeMux()
+	mux := NewHostMux("api")
 	images := map[string]string{oauth.AppGoogle: cfg.GoogleClientID, oauth.AppMicrosoft: cfg.MicrosoftClientID}
 	for name, image := range images {
 		path := "/v1/admin/providers/" + name
