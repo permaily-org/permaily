@@ -367,11 +367,17 @@ function Details({ message }: { message: api.Message }) {
   if (message.date) rows.push(['Date it says', <bdi key="date">{message.date}</bdi>])
   rows.push(['Kept until', fullTime(message.expires_at)])
   rows.push(['Size', size(message.size)])
-  for (const check of message.auth.filter((c) => c.result !== 'pass')) {
+  for (const [i, check] of message.auth.filter((c) => c.result !== 'pass').entries()) {
     rows.push([
       'Not signed',
-      <span key={check.domain}>
-        <span className="font-mono">{check.domain}</span>: {check.result}
+      // A message too complex to verify has one result and no domain.
+      <span key={`${i}-${check.domain}`}>
+        {check.domain && (
+          <>
+            <span className="font-mono">{check.domain}</span>:{' '}
+          </>
+        )}
+        {check.result}
       </span>,
     ])
   }
