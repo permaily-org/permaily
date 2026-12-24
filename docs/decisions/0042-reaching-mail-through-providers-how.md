@@ -890,6 +890,25 @@ The critical path is P1's: 0 → 1 → 7 → the staged candidate → the seven-
 - **Arbitrary IMAP servers**: declined by the owner (decision 7).
 - **Storing only references and reading the provider on demand**: declined by the owner (decision 3).
 
+## Changed while building pull request 3 (2026-12-24)
+
+Where this record left a reading open, pull request 3 ("OAuth as a client, and the routes") took the one that fails closed; each is for the owner to confirm.
+
+1. **The trip's `iat` bound** is ten minutes before the exchange's request was sent, as a refresh's is; with the `ClockSkew` bound in the future it is `idp.MailKeys.Verify`'s, which signing in's check is left without.
+2. **Microsoft's redirect never answers `cancelled`**: its error is `admin_approval_needed` on the two numbers, `provider_failed` for anything else, a decline included ("admin_approval_needed is best effort"); Google's `access_denied` is `cancelled`, anything else `provider_failed`.
+3. **A callback in a browser signed in to another account** consumes its trip and answers `provider_failed` (T12); a session cookie that authenticates nothing is ignored, and the trip's sealed session decides.
+4. **Test subjects hold wherever they are compiled**, staging or not, and a staging image that lists none connects nobody (choice 33).
+5. **A Microsoft refresh's ID token for another `tid`** is the identity's mismatch (`broken` at once), not a failed check: the signature, the audience, `iat` and the issuer of the token's own `tid` are checked first, then `tid` and `oid` against the record. Token endpoint errors other than `invalid_grant` (`invalid_client`, `interaction_required`) are `unavailable`, a backoff, and a refresh whose application is not set for the image's identifier is `off`.
+6. **Connecting again a mailbox of another kind**, forwarding included, answers `provider_account_mismatch` at the start, before any trip.
+7. **The IMAP reconnect reads the host and username** through pull request 1's `Importer.OpenProvider` and `GrantStore.Grant` (`httpapi.GrantIMAPAccounts`): a paused or ended mailbox is `not_found`, and one without a grant logs in with its record's username, lowercased.
+8. **`gmail_weekly`** is true whenever Gmail is offered: no release compiles the end of Google's testing mode yet.
+9. **The mail secrets** are taken only on the operator's route (`PUT /v1/admin/providers/{google-mail,microsoft-mail}`), never the admin panel, and only for the image's client identifier, so Microsoft's is refused by every release before Outlook's. They are kept in the providers' applications' record under those names, which signing in never reads.
+10. **The exchange sends no `scope`** to the token endpoint, so an omitted `scope` in its answer is the trip's own set.
+
+### What this changes in the estimate
+
+Nothing.
+
 ## Changed while building pull request 2 (2026-12-24)
 
 Two findings of building the egress (`internal/providers/egress`), decided the same day while building it, under the owner's order to go on without stopping; the first is for the owner to confirm.
