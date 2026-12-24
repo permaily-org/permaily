@@ -35,6 +35,8 @@ var start = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
 var bg = context.Background()
 
+type ctxT = context.Context
+
 // playClock is a played clock: timers fire when it is advanced; in auto
 // mode a wait (Sleep) advances it by what it waits.
 type playClock struct {

@@ -72,6 +72,11 @@ func (e *Engine) poll(ctx context.Context, q queued) string {
 		e.release(ctx, q, se, &pollState{q: q, started: now, outcome: providers.OutcomeDailyLimit}, until)
 		return ""
 	}
+	if now.Sub(se.s.NextDue) > PollEvery {
+		// Polled later than its interval after it was due: the hourly
+		// line counts it (ADR 0042, "Bounds", overload).
+		e.count("overdue")
+	}
 	taken := *se.s
 	taken.Lease = &Lease{Holder: e.name, Until: now.Add(LeaseFor)}
 	ent, err := e.putSchedule(ctx, q.mailbox, &taken, se.e.Version)
