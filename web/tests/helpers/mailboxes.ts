@@ -97,3 +97,78 @@ export function messageOf(overrides: Record<string, unknown> = {}) {
 
 /** Mail is hostile input: this must show as these characters, never become an element. */
 export const hostile = '<img src=x onerror=alert(1)>'
+
+// ---------------------------------------------------------------------------------------------------------------
+// Mailboxes read from a provider (ADR 0042), with made-up accounts only.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Where the app asks what adding a mailbox offers. */
+export const providersRoute = 'GET /api/v1/mailboxes/providers'
+
+/** What a dormant image answers, or one that is not ready: nothing but forwarding. */
+export const dormantProviders = {
+  kinds: [],
+  imap: [],
+  history_days: [0, 30, 90],
+  history_default: 30,
+  gmail_weekly: false,
+}
+
+/** Two hosts of the closed list, as the server answers them. */
+export const yahoo = {
+  id: 'yahoo',
+  brand: 'Yahoo',
+  host: 'imap.mail.yahoo.com',
+  app_passwords: 'https://help.yahoo.com/kb/SLN15241.html',
+}
+export const fastmail = {
+  id: 'fastmail',
+  brand: 'Fastmail',
+  host: 'imap.fastmail.com',
+  app_passwords: 'https://www.fastmail.help/hc/en-us/articles/360058752854',
+}
+
+/** What the opening release answers once Gmail and IMAP are ready, with Outlook switched off. */
+export function openProviders(overrides: Record<string, unknown> = {}) {
+  return {
+    kinds: ['gmail', 'imap'],
+    imap: [yahoo, fastmail],
+    history_days: [0, 30, 90],
+    history_default: 30,
+    gmail_weekly: true,
+    ...overrides,
+  }
+}
+
+/** A provider mailbox's reading: connected, copying the last 30 days. */
+export function syncOf(overrides: Record<string, unknown> = {}) {
+  return {
+    display: 'ana.ruiz@gmail.com',
+    connected_at: '2026-12-20T10:00:00Z',
+    history_days: 30,
+    checked_at: '2026-12-24T09:57:00Z',
+    imported: { stored: 1240, bounded: false },
+    too_large: 0,
+    too_complex: 0,
+    partial_folders: false,
+    caught_up: false,
+    ...overrides,
+  }
+}
+
+/** A Gmail mailbox, up to date. A test changes its state and its reading. */
+export function gmailOf(overrides: Record<string, unknown> = {}, sync: Record<string, unknown> = {}) {
+  return {
+    id: 'mbx_gmail',
+    kind: 'gmail',
+    address: '',
+    label: 'Personal',
+    state: 'syncing',
+    created_at: '2026-12-20T10:00:00Z',
+    retention_days: 90,
+    retention_options: [7, 30, 90, 180, 365],
+    confirmations: [],
+    sync: syncOf(sync),
+    ...overrides,
+  }
+}

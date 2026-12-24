@@ -9,6 +9,7 @@ import { Confirmation } from '../accounts/Confirmations.tsx'
 import { LoadState, mailboxName } from '../accounts/shared.tsx'
 import { canDeleteMail, canRead, useStanding } from '../accounts/standing.ts'
 import { messageFor } from '../auth/messages.ts'
+import { deleteWords, providerKind } from '../mailboxes/words.ts'
 import { fullTime, size } from './format.ts'
 import { deletedOne } from './InboxPage.tsx'
 import { canFormat, htmlNotes, MessageBody, useMessageView, ViewSwitch } from './MessageBody.tsx'
@@ -114,6 +115,7 @@ function MessageView({ mailboxId, messageId }: { mailboxId: string; messageId: s
   )
 
   const gone = failure?.code === 'not_found'
+  const kind = mailbox ? providerKind(mailbox) : null
   const title =
     reading && message
       ? message.subject || 'No subject'
@@ -140,6 +142,9 @@ function MessageView({ mailboxId, messageId }: { mailboxId: string; messageId: s
                   <Button variant="secondary" size="sm" aria-disabled={pending} onClick={remove}>
                     Delete
                   </Button>
+                )}
+                {canDeleteMail(standing) && kind && (
+                  <p className="text-small text-ink-2">{deleteWords(kind)}</p>
                 )}
                 <p role="alert" className="text-small text-danger empty:hidden">
                   {deleteError}

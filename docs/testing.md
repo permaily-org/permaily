@@ -124,6 +124,7 @@ Coverage of the web app is in `web/vitest.config.ts`, one threshold for each are
 | `pages/settings/account` | 94, 87, 100, 99 | 94.91, 87.5, 100, 99.06 |
 | `pages/accounts` | 97, 88, 100, 100 | 97.84, 88.78, 100, 100 (2026-11-12) |
 | `pages/inbox` | 98, 92, 100, 100 | 98.14, 93.47, 100, 100 (2026-11-12, with the formatted view and the link page) |
+| `pages/mailboxes` (mailboxes from a provider, ADR 0042) | 98, 95, 98, 100 | 98.41, 95.42, 98.79, 100 (2026-12-24) |
 | `pages/consent` (the consent screen's files) | 95, 89, 98, 98 | 95.14, 89.69, 98.46, 98.44 (2026-11-16, with the replacement's marks) |
 | `pages/connections` (the connections pages' files) | 97, 87, 96, 98 | 97.42, 87.64, 96.25, 98.82 (2026-11-16) |
 

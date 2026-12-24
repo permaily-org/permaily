@@ -14,6 +14,16 @@ import { isCancelled } from '../../lib/cancelled.ts'
 import { useSession } from '../../lib/session.tsx'
 import { cx, focusRing, pagePadding } from '../../lib/styles.ts'
 import { messageFor } from '../auth/messages.ts'
+import { ConnectEnded } from '../mailboxes/ConnectEnded.tsx'
+import { useMailboxProviders } from '../mailboxes/shared.tsx'
+import {
+  disconnectedWords,
+  imapHostOf,
+  kindWords,
+  providerDisconnectProof,
+  providerKind,
+  stateTone,
+} from '../mailboxes/words.ts'
 import { formatDay } from '../settings/signin/shared.ts'
 import { DisconnectDialog } from './DisconnectDialog.tsx'
 import { CopyButton, forkedWords, LoadState, mailboxName, Support, stateWords } from './shared.tsx'
@@ -51,6 +61,8 @@ export function AccountsPage() {
   const [forked, setForked] = useState<ReadonlySet<string>>(new Set())
   const [said, setSaid] = useState('')
   const headingRef = useRef<HTMLHeadingElement>(null)
+  // An IMAP mailbox is named by its host's brand, from the list adding a mailbox offers: asked only when there is one.
+  const providers = useMailboxProviders(Boolean(list?.mailboxes.some((m) => m.kind === 'imap')))
 
   const load = useCallback(async () => {
     setFailure(null)
@@ -78,13 +90,21 @@ export function AccountsPage() {
     if (pending) return
     setPending(true)
     setDialogError(null)
+    const kind = providerKind(mailbox)
     try {
-      await confirmed(() => api.disconnectMailbox(mailbox.id), disconnectProof)
+      await confirmed(
+        () => api.disconnectMailbox(mailbox.id),
+        kind ? providerDisconnectProof : disconnectProof,
+      )
       setList((now) =>
         now ? { ...now, mailboxes: now.mailboxes.filter((m) => m.id !== mailbox.id) } : now,
       )
       setDisconnecting(null)
-      setSaid('Mailbox disconnected. Its mail is being deleted.')
+      setSaid(
+        kind
+          ? `Mailbox disconnected. Its mail is being deleted. ${disconnectedWords(kind, imapHostOf(mailbox, providers?.imap))}`
+          : 'Mailbox disconnected. Its mail is being deleted.',
+      )
       // The row and its button are gone: the page's heading takes focus, and the words under it say why.
       headingRef.current?.focus()
     } catch (error) {
@@ -129,9 +149,10 @@ export function AccountsPage() {
           </ButtonLink>
         )}
       </div>
-      <p role="status" className="mt-4 text-body font-medium empty:hidden">
+      <p role="status" className="mt-4 max-w-3xl text-body font-medium empty:hidden">
         {said}
       </p>
+      <ConnectEnded />
 
       <div className="mt-6 border-t border-rule-strong">
         {list === null ? (
@@ -148,6 +169,18 @@ export function AccountsPage() {
                   key={mailbox.id}
                   mailbox={mailbox}
                   forked={forked.has(mailbox.id)}
+                  onDisconnect={() => {
+                    setDialogError(null)
+                    setDisconnecting(mailbox)
+                  }}
+                />
+              ) : providerKind(mailbox) ? (
+                <ProviderRow
+                  key={mailbox.id}
+                  mailbox={mailbox}
+                  host={imapHostOf(mailbox, providers?.imap)}
+                  changing={canChange(standing)}
+                  onChanged={replaced}
                   onDisconnect={() => {
                     setDialogError(null)
                     setDisconnecting(mailbox)
@@ -172,6 +205,7 @@ export function AccountsPage() {
 
       <DisconnectDialog
         mailbox={disconnecting}
+        host={disconnecting ? imapHostOf(disconnecting, providers?.imap) : null}
         pending={pending}
         error={dialogError}
         onCancel={() => setDisconnecting(null)}
@@ -250,7 +284,81 @@ function MailboxRow({
   )
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+/**
+ * A mailbox read from a provider (ADR 0042): its label, the kind and the account's address the provider gave, its
+ * state's sentence, how long it keeps mail, its inbox, its page and disconnecting. It has no address to forward to.
+ */
+function ProviderRow({
+  mailbox,
+  host,
+  changing,
+  onChanged,
+  onDisconnect,
+}: {
+  mailbox: api.Mailbox
+  host: api.IMAPProvider | null
+  changing: boolean
+  onChanged: (mailbox: api.Mailbox) => void
+  onDisconnect: () => void
+}) {
+  const id = useId()
+  const name = mailboxName(mailbox)
+  const tone = stateTone(mailbox)
+  return (
+    <li aria-labelledby={`${id}-name`} className="border-b border-rule py-5">
+      <div className="grid gap-x-10 gap-y-4 lg:grid-cols-mailbox">
+        <div className="min-w-0">
+          <Label
+            mailbox={mailbox}
+            changing={changing}
+            nameId={`${id}-name`}
+            onChanged={onChanged}
+          />
+          <p className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-small">
+            <span className="text-ink-2">{kindWords(mailbox, host)}</span>
+            {mailbox.sync?.display && (
+              <bdi className="font-mono wrap-anywhere">{mailbox.sync.display}</bdi>
+            )}
+          </p>
+          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
+            <TextLink to={`/inbox/${encodeURIComponent(mailbox.id)}`} size="sm">
+              Open inbox<span className="sr-only"> of {name}</span>
+            </TextLink>
+            <TextLink to={`/accounts/${encodeURIComponent(mailbox.id)}`} size="sm">
+              {mailbox.state === 'needs_reauth' && changing ? 'Connect again' : 'Details'}
+              <span className="sr-only"> of {name}</span>
+            </TextLink>
+            <TextAction tone="danger" size="sm" onClick={onDisconnect}>
+              Disconnect<span className="sr-only"> {name}</span>
+            </TextAction>
+          </div>
+        </div>
+        <dl className="min-w-0 text-small">
+          <Fact label="State">
+            <span
+              className={cx(
+                tone === 'ok' && 'text-ok',
+                tone === 'attention' && 'text-attention',
+                tone === 'danger' && 'text-danger',
+              )}
+            >
+              {stateWords(mailbox)}
+            </span>
+          </Fact>
+          <Fact label="Keeps mail">
+            {changing ? (
+              <Retention mailbox={mailbox} onChanged={onChanged} />
+            ) : (
+              `${mailbox.retention_days} days`
+            )}
+          </Fact>
+        </dl>
+      </div>
+    </li>
+  )
+}
+
+export function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex items-baseline gap-4 border-b border-rule py-2 first:pt-0 last:border-b-0">
       <dt className="w-28 shrink-0 text-ink-2">{label}</dt>
@@ -397,7 +505,7 @@ function Label({
 }
 
 /** "Keep mail for": the periods the server offers. A new one applies to mail received from now on. */
-function Retention({
+export function Retention({
   mailbox,
   onChanged,
 }: {
