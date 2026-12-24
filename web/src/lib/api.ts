@@ -307,15 +307,7 @@ export type QueryVariable =
 
 /** `about` and `mentions` are decided by a model; every other operator is exact. */
 export type QueryOperator =
-  | 'is'
-  | 'contains'
-  | 'exists'
-  | 'since'
-  | 'before'
-  | 'at_least'
-  | 'below'
-  | 'about'
-  | 'mentions'
+  'is' | 'contains' | 'exists' | 'since' | 'before' | 'at_least' | 'below' | 'about' | 'mentions'
 
 /** A variable, an operator and a value (absent for `exists`), negated when `not` is set. */
 export type QueryCondition = {
@@ -2487,14 +2479,7 @@ export async function exportReceipts(before?: ReceiptsPosition): Promise<Exporte
  * one by one; `rules` (version 3, ADR 0040) is a change of the person's own rules.
  */
 export type ReceiptKind =
-  | 'search'
-  | 'read'
-  | 'attachment'
-  | 'refused'
-  | 'consent'
-  | 'ended'
-  | 'refusals'
-  | 'rules'
+  'search' | 'read' | 'attachment' | 'refused' | 'consent' | 'ended' | 'refusals' | 'rules'
 
 /** A rule by its identifier and version. */
 export type RuleRef = { id: string; version: number }
