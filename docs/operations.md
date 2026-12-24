@@ -548,6 +548,10 @@ scripts/provider.sh remove google-mail                     # no mailbox of any k
 
 - From the release that composes them (ADR 0042's pull request 9), `/status`'s `providers.kinds.gmail.secret_set` says whether Google's mail secret is set for the image's client id, and `providers.ready` whether Gmail and IMAP could be connected now; a dormant image is never ready, whatever is set. Check it after `scripts/provider.sh set`: `curl -s https://api.permaily.com/status | jq .providers.kinds`.
 
+### The poller
+
+In an image whose providers are open, every enclave runs the poller (`internal/services/providersync`, composed in `cmd/permaily-enclave/providers.go`); a dormant image composes none. Its log says only counts by fixed kind once an hour (`"msg":"providersync"`), never a mailbox, an address or a folder; a stop that waited fifteen seconds for its steps logs `providers_stop`. The person sees a broken grant in the app and by mail once a break ("Permaily can't read one of your mailboxes"); nothing about it is the operator's to do.
+
 ### Google's test users (testing mode)
 
 Until Google verifies the restricted scope and the CASA assessment is done (ADR 0042, decision 6; only once real users wait), the `permaily-mail` project stays in testing mode:
