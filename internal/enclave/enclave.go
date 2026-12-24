@@ -62,6 +62,17 @@ func EgressClient(proxyPort uint32) *http.Client {
 	return &http.Client{Transport: tr, Timeout: 60 * time.Second}
 }
 
+// ProviderEgressDial returns the dial of the provider egress (ADR 0042,
+// "Egress"): a connection to the host's allowlisted CONNECT proxy on vsock
+// port proxyPort (8000), the proxy EgressClient uses, and never the vendor
+// egress. internal/providers/egress sends its own CONNECT over it, checks
+// the policy before it dials, and does TLS itself.
+func ProviderEgressDial(proxyPort uint32) func(ctx context.Context) (net.Conn, error) {
+	return func(ctx context.Context) (net.Conn, error) {
+		return dialHost(ctx, proxyPort)
+	}
+}
+
 // VendorEgressTimeout bounds one request of the vendor egress client, from
 // the connection to the last byte of the answer (ADR 0030, "Clients").
 const VendorEgressTimeout = 5 * time.Second
