@@ -492,7 +492,10 @@ func (a *mailboxesAPI) searchSlot(ctx context.Context, w http.ResponseWriter, r 
 // invalid_body.
 func (a *mailboxesAPI) matches(w http.ResponseWriter, r *http.Request, who *accounts.Authenticated) {
 	c := mailboxes.Caller{Account: who.AccountID, ConfirmedUntil: who.Session.ConfirmedUntil}
-	b, ctx, release, ok := a.open(w, r, c, mailboxes.AccessSearch)
+	// A page of matches may ask the model (about, mentions): AccessModel,
+	// which a provider mailbox whose model use the image closes refuses
+	// source_closed before anything of it is read (ADR 0042, T84).
+	b, ctx, release, ok := a.open(w, r, c, mailboxes.AccessModel)
 	if !ok {
 		return
 	}

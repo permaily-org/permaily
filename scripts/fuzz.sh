@@ -27,6 +27,7 @@ verify    ./internal/keys    FuzzCMS             500000   23
 accounts  ./internal/inbox   FuzzParse           150000   10
 accounts  ./internal/inbox   FuzzMessageText     150000   9
 accounts  ./internal/inbox   FuzzWalkParts       150000   9
+accounts  ./internal/inbox   FuzzPreflightMIME   150000   5
 accounts  ./internal/webauthn FuzzRegistered     400000   10
 accounts  ./internal/webauthn FuzzAsserted       400000   11
 accounts  ./internal/idp     FuzzIDToken         400000   29

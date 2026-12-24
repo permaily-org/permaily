@@ -9,6 +9,7 @@ import (
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/domain"
 	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/store"
 )
 
@@ -40,7 +41,7 @@ func allows(st Standing, a Access) error {
 	switch a {
 	case AccessListMessages, AccessDownload:
 		return nil
-	case AccessSearch, AccessReadMessage:
+	case AccessSearch, AccessReadMessage, AccessModel:
 		if !st.TermsAgreed {
 			return contracts.ErrTermsChanged
 		}
@@ -54,6 +55,49 @@ func allows(st Standing, a Access) error {
 		return nil
 	}
 	return contracts.ErrNotFound
+}
+
+// sourceClosed is the access table's column of ADR 0042 ("The owner's legal
+// gate"): for a mailbox whose signed kind is a provider's, AccessModel is
+// refused when the image closes uses[kind].model, and AccessConnection when
+// it closes uses[kind].vendors, with contracts.ErrSourceClosed. The person's
+// own list, read, download, plain search and delete are never refused by
+// it, nor is anything of a forwarding mailbox.
+func (s *Service) sourceClosed(d *mailboxDoc, a Access) error {
+	kind := d.kind()
+	if !kind.FromProvider() {
+		return nil
+	}
+	u := s.uses(kind)
+	if (a == AccessModel && !u.Model) || (a == AccessConnection && !u.Vendors) {
+		return contracts.ErrSourceClosed
+	}
+	return nil
+}
+
+// uses are the uses the image opens for a provider kind, failing closed:
+// every use is closed for a kind the image does not open (providers.open
+// false, or Outlook while providers.outlook_open is false), and for one the
+// configuration does not name, whatever its uses say.
+func (s *Service) uses(kind contracts.MailboxKind) providers.Uses {
+	if !s.kindOpen(kind) {
+		return providers.Uses{}
+	}
+	return s.cfg.Providers.Uses[kind]
+}
+
+// kindOpen says whether the image opens a provider kind (ADR 0042, "Launch:
+// one barrier", "Outlook's switch"): providers.open, and for Outlook
+// providers.outlook_open too.
+func (s *Service) kindOpen(kind contracts.MailboxKind) bool {
+	p := s.cfg.Providers
+	switch kind {
+	case contracts.MailboxGmail, contracts.MailboxIMAP:
+		return p.Open
+	case contracts.MailboxOutlook:
+		return p.Open && p.OutlookOpen
+	}
+	return false
 }
 
 // ---- reading a list (ADR 0026, "An identifier in the list") ----
@@ -208,6 +252,9 @@ func (s *Service) view(ctx context.Context, sl slot) (contracts.Mailbox, error) 
 	if err != nil {
 		return contracts.Mailbox{}, err
 	}
+	if l.doc.kind().FromProvider() {
+		return s.providerView(ctx, l, key, p, set)
+	}
 	m := contracts.Mailbox{
 		ID: l.id, Address: p.Address, Label: set.label, State: stateOf(l.doc), CreatedAt: l.doc.CreatedAt,
 		RetentionDays: set.retentionDays, RetentionOptions: slices.Clone(contracts.MailboxRetentionDays),
@@ -222,10 +269,72 @@ func (s *Service) view(ctx context.Context, sl slot) (contracts.Mailbox, error) 
 	return m, nil
 }
 
+// providerView is a provider mailbox as its person sees it (ADR 0042,
+// "States"): no address, source or confirmations; its state, the first that
+// holds of paused, provider_off (the image does not read its kind),
+// needs_reauth (no usable grant, or one that stopped working), then what
+// the poller says of its reading (Config.Sync: backoff or the sync state's
+// phase; syncing without one).
+func (s *Service) providerView(ctx context.Context, l *loaded, key []byte, p *privateDoc, set *settings) (contracts.Mailbox, error) {
+	kind := l.doc.kind()
+	subject, err := providers.ParseSubject(p.Subject)
+	if err != nil || subject.Kind != kind {
+		return contracts.Mailbox{}, errors.New("mailboxes: a provider mailbox's subject does not read")
+	}
+	m := contracts.Mailbox{
+		ID: l.id, Kind: kind, Label: set.label, State: contracts.MailboxSyncing, CreatedAt: l.doc.CreatedAt,
+		RetentionDays: set.retentionDays, RetentionOptions: slices.Clone(contracts.MailboxRetentionDays),
+		PausedAt: l.doc.PausedAt, Confirmations: []contracts.ForwardingConfirmation{},
+	}
+	sync := contracts.MailboxSync{}
+	b := ProviderBox{Box: inbox.Box{MailboxID: l.id, Key: key}, Account: l.doc.Account, Kind: kind, Subject: subject}
+	switch {
+	case !l.doc.PausedAt.IsZero():
+		m.State = contracts.MailboxPaused
+	case !s.kindOpen(kind):
+		m.State = contracts.MailboxProviderOff
+	default:
+		g, err := s.Grant(ctx, b)
+		switch {
+		case errors.Is(err, ErrNoGrant):
+			m.State, sync.ReauthWhy = contracts.MailboxNeedsReauth, contracts.ReauthMissing
+		case err != nil:
+			return contracts.Mailbox{}, err
+		case g.State == GrantBroken:
+			m.State, sync.ReauthWhy = contracts.MailboxNeedsReauth, reauthWhy(g.BrokenWhy)
+		case s.cfg.Sync != nil:
+			if m.State, sync, err = s.cfg.Sync.SyncView(ctx, b.Box, kind); err != nil {
+				return contracts.Mailbox{}, err
+			}
+			sync.ReauthWhy = ""
+		}
+	}
+	sync.Display, sync.ConnectedAt, sync.HistoryDays = p.Display, l.doc.ConnectedAt, l.doc.HistoryDays
+	sync.IMAPHost = ""
+	if kind == contracts.MailboxIMAP {
+		sync.IMAPHost = subject.Host
+	}
+	m.Sync = &sync
+	return m, nil
+}
+
+// reauthWhy is what the person is told of a grant that stopped working.
+func reauthWhy(broken string) string {
+	switch broken {
+	case providers.WhyLoginFailed:
+		return contracts.ReauthLoginFailed
+	case providers.WhyLoginDisabled:
+		return contracts.ReauthIMAPDisabled
+	}
+	return contracts.ReauthBroken
+}
+
 func stateOf(d *mailboxDoc) contracts.MailboxState {
 	switch {
 	case !d.PausedAt.IsZero():
 		return contracts.MailboxPaused
+	case d.kind().FromProvider():
+		return contracts.MailboxSyncing
 	case !d.ReceivingSince.IsZero():
 		return contracts.MailboxReceiving
 	}
@@ -267,7 +376,7 @@ func (s *Service) List(ctx context.Context, c Caller) (*contracts.MailboxList, e
 	if _, err := s.standing(ctx, c.Account); err != nil {
 		return nil, err
 	}
-	_, slots, err := s.settled(ctx, c.Account)
+	list, slots, err := s.settled(ctx, c.Account)
 	if err != nil {
 		return nil, err
 	}
@@ -276,6 +385,9 @@ func (s *Service) List(ctx context.Context, c Caller) (*contracts.MailboxList, e
 		if sl.l.state == stNone {
 			continue // a reservation: nothing of it to show
 		}
+		if err := s.repair(ctx, list, sl); err != nil {
+			return nil, err
+		}
 		m, err := s.view(ctx, sl)
 		if err != nil {
 			return nil, err
@@ -283,6 +395,28 @@ func (s *Service) List(ctx context.Context, c Caller) (*contracts.MailboxList, e
 		out.Mailboxes = append(out.Mailboxes, m)
 	}
 	return out, nil
+}
+
+// repair is what the person's list remakes of a provider mailbox (ADR 0042,
+// G13): its index entry, which provisioning may have stopped before, and,
+// while its kind is open and its list open and naming it, its schedule
+// entry (a no-op when there is one). A forwarding mailbox's is left as it
+// is.
+func (s *Service) repair(ctx context.Context, list *listDoc, sl slot) error {
+	if sl.l.state != stActive || !sl.l.doc.kind().FromProvider() {
+		return nil
+	}
+	if owner, err := s.indexed(ctx, sl.l.id); err != nil {
+		return err
+	} else if owner == "" {
+		if err := s.putSigned(ctx, indexPartition, sl.l.id, indexDoc{Account: sl.l.doc.Account}); err != nil && !errors.Is(err, store.ErrExists) {
+			return err
+		}
+	}
+	if s.cfg.Scheduler == nil || list == nil || list.State != listOpen || !s.kindOpen(sl.l.doc.kind()) {
+		return nil
+	}
+	return s.cfg.Scheduler.Schedule(ctx, sl.l.id, sl.l.doc.kind())
 }
 
 // Catalogue implements httpapi.MailboxesService: the mailboxes List shows,
@@ -394,16 +528,29 @@ func (s *Service) Open(ctx context.Context, c Caller, id string, a Access) (inbo
 	if sl.l.state != stActive {
 		return inbox.Box{}, contracts.ErrMailboxUnreadable
 	}
+	if err := s.sourceClosed(sl.l.doc, a); err != nil {
+		return inbox.Box{}, err
+	}
 	key, err := s.mailboxKey(ctx, sl.l)
 	if err != nil {
 		return inbox.Box{}, err
 	}
-	return inbox.Box{MailboxID: id, Key: key}, nil
+	return inbox.Box{MailboxID: id, Key: key, ModelClosed: s.modelClosed(sl.l.doc)}, nil
+}
+
+// modelClosed is inbox.Box.ModelClosed for a mailbox's record: a provider
+// kind whose model use the image closes.
+func (s *Service) modelClosed(d *mailboxDoc) bool {
+	kind := d.kind()
+	return kind.FromProvider() && !s.uses(kind).Model
 }
 
 // OpenForConnection opens one of an account's mailboxes for a read of one
 // of its connections (connections.Mailboxes, ADR 0030, "What a read
-// gives"): Open with AccessConnection. A mailbox that is not the account's,
+// gives"): Open with AccessConnection. A provider mailbox whose vendor use
+// the image closes is contracts.ErrSourceClosed, and one whose model use it
+// closes opens with inbox.Box.ModelClosed (ADR 0042, G7). A mailbox that is
+// not the account's,
 // was disconnected, or was deleted and made again under its address (a new
 // identifier) is contracts.ErrNotFound; a paused one is read (pausing stops
 // mail coming in, not reading it); a closing account is

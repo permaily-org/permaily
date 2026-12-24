@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/envelope"
@@ -63,6 +64,52 @@ func SeenKey(mailboxKey []byte, from string, raw []byte) (string, error) {
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
+// ProviderSeenKey is the name of a provider message's claim in a mailbox,
+// after KeySeen (ADR 0042, "Records and layout"): "p", the hex HMAC of the
+// occurrence's scope, ".", the hex HMAC of its identifier within the scope,
+// each under the key SeenKey's names are under. So the claims of one scope
+// share ProviderSeenPrefix, and whoever reads the table sees how many a
+// scope has, never a folder or an identifier.
+func ProviderSeenKey(mailboxKey []byte, scope, identifier string) (string, error) {
+	prefix, err := ProviderSeenPrefix(mailboxKey, scope)
+	if err != nil {
+		return "", err
+	}
+	k, err := hkdf.Key(sha256.New, mailboxKey, nil, seenPurpose, sha256.Size)
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, k)
+	mac.Write([]byte(identifier))
+	return prefix + hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+// ProviderSeenPrefix is what the names of every claim of one scope start
+// with, after KeySeen: "p", the hex HMAC of the scope, and ".".
+func ProviderSeenPrefix(mailboxKey []byte, scope string) (string, error) {
+	k, err := hkdf.Key(sha256.New, mailboxKey, nil, seenPurpose, sha256.Size)
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, k)
+	mac.Write([]byte(scope))
+	return "p" + hex.EncodeToString(mac.Sum(nil)) + ".", nil
+}
+
+// OpenSeen opens a seen# entry of the box: the claim or the mark it holds.
+func OpenSeen(b Box, e *store.Entry) (*SeenEntry, error) {
+	var s SeenEntry
+	if err := openJSON(b, e.Value, PurposeSeen, e.Key, &s, envelope.OpenText); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// SealSeen is the sealed value of a seen# entry of the box at key.
+func SealSeen(b Box, key string, s *SeenEntry) ([]byte, error) {
+	return sealJSON(b, s, PurposeSeen, key)
+}
+
 // Writer writes deliveries into mailboxes.
 type Writer struct {
 	Entries store.Entries
@@ -73,17 +120,59 @@ type Writer struct {
 	// over (mailboxes.SeenFor, mailboxes.ClaimStale).
 	SeenFor    time.Duration
 	ClaimStale time.Duration
+	// Deleter deletes what Store wrote of a message the person deleted while
+	// it was being written (ADR 0042, G1): the Reader on the same store. A
+	// Writer without one (a test of the writer alone) does not read the
+	// deletion mark again after the item.
+	Deleter Deleter
 }
+
+// Deleter is what a Writer needs of the Reader: its Delete.
+type Deleter interface {
+	Delete(ctx context.Context, b Box, ids []string) (int, error)
+}
+
+// ErrDeleted is a message the person deleted while Store wrote it (ADR
+// 0042, "Storing", G1): Store read its deletion mark after the item, deleted
+// what it wrote through Reader.Delete, which marked the claim stored, and
+// nothing of it stays visible. For the delivery it is done.
+var ErrDeleted = errors.New("inbox: the message was deleted while it was stored")
 
 // Claim is a delivery's claim on a message in one mailbox.
 type Claim struct {
 	Seen  SeenEntry
 	key   string
 	entry *store.Entry
+	// expires is the entry's own expiry when the caller fixes it (a
+	// provider claim lives as long as its copy, ADR 0042); zero for
+	// ReceivedAt plus the Writer's SeenFor.
+	expires time.Time
+}
+
+// ClaimAt is a claim as its caller read or last wrote it at key and
+// version, expiring at expires: how a provider claim (ADR 0042), whose
+// transitions the mailboxes service writes, is given to Store.
+func ClaimAt(key string, seen SeenEntry, version uint64, expires time.Time) *Claim {
+	return &Claim{key: key, Seen: seen, entry: &store.Entry{Key: key, Version: version, ExpiresAt: expires}, expires: expires}
+}
+
+// Key is the claim's key in its mailbox's partition.
+func (c *Claim) Key() string { return c.key }
+
+// Version is the version of the claim's entry as last read or written.
+func (c *Claim) Version() uint64 {
+	if c.entry == nil {
+		return 0
+	}
+	return c.entry.Version
 }
 
 // Stored reports whether the message is stored in the mailbox already.
 func (c *Claim) Stored() bool { return c.Seen.Stored }
+
+// provider says the claim is a provider message's (ADR 0042), whose
+// effects its state orders: Mark never writes over another version of it.
+func (c *Claim) provider() bool { return strings.HasPrefix(c.key, KeySeenProvider) }
 
 func (w *Writer) now() time.Time { return w.Now().UTC() }
 
@@ -122,7 +211,19 @@ func (w *Writer) Claim(ctx context.Context, b Box, seen string, retentionDays in
 		if age := w.now().Sub(c.Seen.ClaimedAt); age < w.ClaimStale {
 			return nil, ErrClaimed
 		}
-		c.Seen.ClaimedAt = w.now()
+		// A takeover first reads the deletion mark of the message the claim
+		// fixed (ADR 0042, T121): a copy the person deleted while its first
+		// writer was stopped is not written again, and the claim is marked
+		// stored, so no later try writes it either.
+		gone, err := w.Gone(ctx, b, c.Seen.Message)
+		if err != nil {
+			return nil, err
+		}
+		if gone {
+			c.Seen.Stored, c.Seen.StoredAt = true, w.now()
+		} else {
+			c.Seen.ClaimedAt = w.now()
+		}
 		if err := w.putSeen(ctx, b, c, e.Version); err == nil {
 			return c, nil
 		} else if !errors.Is(err, store.ErrExists) && !errors.Is(err, store.ErrConflict) {
@@ -132,12 +233,30 @@ func (w *Writer) Claim(ctx context.Context, b Box, seen string, retentionDays in
 	return nil, ErrClaimed
 }
 
+// Gone reports whether the deletion mark of the message is there (ADR 0028's
+// mark, written before anything of it is deleted). A failed read is an
+// error, never an answer.
+func (w *Writer) Gone(ctx context.Context, b Box, message string) (bool, error) {
+	_, err := w.Entries.GetEntry(ctx, GonePartition, GoneKey(b.MailboxID, message))
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	}
+	return false, err
+}
+
 func (w *Writer) putSeen(ctx context.Context, b Box, c *Claim, version uint64) error {
 	sealed, err := sealJSON(b, c.Seen, PurposeSeen, c.key)
 	if err != nil {
 		return err
 	}
-	e := &store.Entry{Partition: Partition(b.MailboxID), Key: c.key, Value: sealed, Version: version, ExpiresAt: c.Seen.ReceivedAt.Add(w.SeenFor)}
+	expires := c.expires
+	if expires.IsZero() {
+		expires = c.Seen.ReceivedAt.Add(w.SeenFor)
+	}
+	e := &store.Entry{Partition: Partition(b.MailboxID), Key: c.key, Value: sealed, Version: version, ExpiresAt: expires}
 	if err := w.Entries.PutEntry(ctx, e); err != nil {
 		return err
 	}
@@ -147,13 +266,18 @@ func (w *Writer) putSeen(ctx context.Context, b Box, c *Claim, version uint64) e
 
 // Store writes the message's parts under what the claim fixed, in the order
 // that makes it visible last: the raw object, the search entry and, for a
-// confirmation, its entry, then the message item. What an earlier try wrote
-// is there already and counts as written.
+// confirmation, its entry, then the message item, whose meta names the
+// claim (StoredMeta.Claim). What an earlier try wrote is there already and
+// counts as written. Then it reads the message's deletion mark again (ADR
+// 0042, G1): when the person deleted the message meanwhile, it deletes what
+// it wrote through the Deleter and answers ErrDeleted. That read is the fast
+// path only; the sweep's pass over the mark is the durable one (H1).
 func (w *Writer) Store(ctx context.Context, b Box, c *Claim, p *Parsed, raw []byte, confirm *ConfirmEntry) error {
 	id := c.Seen.Message
 	// The metadata as written, within MaxMetaBytes whatever delivery added
 	// to it after parsing (the envelope sender, the signatures' results).
 	bounded := p.Meta
+	bounded.Claim = c.key
 	bounded.Attachments = slices.Clone(bounded.Attachments)
 	bounded.Auth = slices.Clone(bounded.Auth)
 	boundMeta(&bounded)
@@ -185,7 +309,23 @@ func (w *Writer) Store(ctx context.Context, b Box, c *Claim, p *Parsed, raw []by
 			return err
 		}
 	}
-	return w.Parts.PutItem(ctx, m)
+	if err := w.Parts.PutItem(ctx, m); err != nil {
+		return err
+	}
+	if w.Deleter == nil {
+		return nil
+	}
+	gone, err := w.Gone(ctx, b, id)
+	if err != nil {
+		return err
+	}
+	if !gone {
+		return nil
+	}
+	if _, err := w.Deleter.Delete(ctx, b, []string{id}); err != nil {
+		return err
+	}
+	return ErrDeleted
 }
 
 // putOnce writes a sealed entry at version 0: one there already is an
@@ -212,14 +352,23 @@ var errNotMarked = errors.New("inbox: the claim of a message changed before its 
 // entry is read again and opened: it is this message's mark already, which
 // is success; or this message's claim, which the mark is written over at the
 // version read (the parts are the same keys under the same fixed values);
-// anything else is an error, never success.
+// anything else is an error, never success. That fallback never applies to
+// a provider claim (ADR 0042, I6): a provider mark that meets another
+// version fails and writes nothing, and the actor holding the claim's
+// current version decides.
 func (w *Writer) Mark(ctx context.Context, b Box, c *Claim) error {
 	c.Seen.Stored, c.Seen.StoredAt = true, w.now()
+	if c.provider() {
+		c.Seen.State = SeenStored
+	}
 	version := c.entry.Version
 	for range 2 {
 		err := w.putSeen(ctx, b, c, version)
 		if !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrExists) {
 			return err
+		}
+		if c.provider() {
+			return errNotMarked
 		}
 		e, err := w.Entries.GetEntry(ctx, Partition(b.MailboxID), c.key)
 		if errors.Is(err, store.ErrNotFound) {
