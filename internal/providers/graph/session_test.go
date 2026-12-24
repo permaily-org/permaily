@@ -222,9 +222,17 @@ func TestBodiesCutShort(t *testing.T) {
 	if _, err := s.Raw(bg, providers.Occurrence{Kind: "outlook", ID: "m"}, make([]byte, 8)); !errors.Is(err, providers.ErrUnavailable) {
 		t.Fatalf("raw cut at its end: %v", err)
 	}
-	s = openOn(t, cut)
+	// A page is read as it streams: one cut inside its JSON is unavailable;
+	// one whose bytes before the cut are not JSON is of another shape.
+	s = openOn(t, func(*http.Request) (*http.Response, error) {
+		return okBody(&errReader{s: `{"value":[{"id":"AAMk1="`, err: io.ErrUnexpectedEOF}, -1), nil
+	})
 	if _, err := s.Live(bg, providers.LiveRequest{Scope: inboxScope}); !errors.Is(err, providers.ErrUnavailable) {
 		t.Fatalf("a page cut: %v", err)
+	}
+	s = openOn(t, cut)
+	if _, err := s.Live(bg, providers.LiveRequest{Scope: inboxScope}); !errors.Is(err, providers.ErrInvalid) {
+		t.Fatalf("a page of another shape, cut: %v", err)
 	}
 	s = openOn(t, func(*http.Request) (*http.Response, error) {
 		return okBody(strings.NewReader("{}"), providers.MaxPageBytes+1), nil
@@ -274,10 +282,23 @@ func TestErrorCode(t *testing.T) {
 		`{"error":{"code":"ErrorItemNotFound","message":"x"}}`: "ErrorItemNotFound",
 		`{"error":{"message":"ErrorItemNotFound"}}`:            "",
 		`nonsense`: "",
-		`{"error":{"code":"` + strings.Repeat("a", 129) + `"}}`: "",
+		`{"error":{"code":"` + strings.Repeat("a", 129) + `"}}`:                                          "",
+		`{"error":{"code":"ErrorItemNotFound"}}  `:                                                       "ErrorItemNotFound",
+		`{"error":{"code":"ErrorItemNotFound"}}x`:                                                        "",
+		`{"error":{"code":"ErrorItemNotFound"}`:                                                          "",
+		`{"error":{"code":null}}`:                                                                        "",
+		`{"error":{"code":1}}`:                                                                           "",
+		`{"error":{"code":"a","code":"ErrorItemNotFound"}}`:                                              "",
+		`{"error":{"Code":"a","code":"ErrorItemNotFound"}}`:                                              "",
+		`{"error":{"code":"ErrorItemNotFound","\u0063ode":"a"}}`:                                         "",
+		`{"error":{"\u212Aode":"a","code":"ErrorItemNotFound"}}`:                                         "ErrorItemNotFound",
+		`{"error":{"code":"ErrorItemNotFound"},"\u0065rror":{}}`:                                         "",
+		`{"error":{"code":"ErrorItemNotFound"},"ERROR":{}}`:                                              "",
+		`{"error":{"code":"ErrorItemNotFound","innerError":{"code":"x","date":"y"}},"x":[1,{"code":2}]}`: "ErrorItemNotFound",
+		`{"error":{"code":"ErrorItemNotFound","pad":"` + strings.Repeat("p", errorBodyBytes) + `"}}`:     "",
 	}
 	for body, want := range cases {
-		if got := errorCode([]byte(body)); got != want {
+		if got := errorCode(strings.NewReader(body), errorBodyBytes); got != want {
 			t.Errorf("%s: %q", body, got)
 		}
 	}

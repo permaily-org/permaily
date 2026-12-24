@@ -106,7 +106,8 @@ func (a *Adapter) Open(ctx context.Context, c providers.Credential, b providers.
 	if rt == nil {
 		return nil, providers.ErrInvalid
 	}
-	return &source{rt: rt, budget: b, life: ctx}, nil
+	life, end := context.WithCancel(ctx)
+	return &source{rt: rt, budget: b, life: life, end: end}, nil
 }
 
 // maxBearerBytes bounds the access token, which goes in a header of at most
@@ -131,12 +132,33 @@ type source struct {
 	// rt sends with the step's token attached.
 	rt     http.RoundTripper
 	budget providers.Budget
-	// life is Open's context: its end closes the session.
+	// life is Open's context, cut by Close (end): its end closes the
+	// session and cuts the request under way.
 	life context.Context
+	end  context.CancelFunc
 
 	mu     sync.Mutex
 	busy   bool
 	closed bool
+}
+
+// ended says whether the session closed: Close, or Open's context's end.
+// A call reads it before each charge and send and before it answers
+// (review of #304, finding 5).
+func (s *source) ended() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed || s.life.Err() != nil
+}
+
+// settle is what a call answers once its work is done: err, or ErrClosed
+// when the session closed under it, so nothing read is answered after
+// Close.
+func (s *source) settle(err error) error {
+	if s.ended() {
+		return providers.ErrClosed
+	}
+	return err
 }
 
 // enter admits one call: the session open, no other call running.
@@ -157,12 +179,13 @@ func (s *source) enter() (func(), error) {
 	}, nil
 }
 
-// Close ends the session; Graph holds none, so it sends nothing. Again, it
-// does nothing.
+// Close ends the session, cutting the request under way; Graph holds no
+// session, so it sends nothing. Again, it does nothing.
 func (s *source) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.closed = true
+	s.mu.Unlock()
+	s.end()
 	return nil
 }
 
@@ -186,7 +209,7 @@ func (s *source) Baseline(ctx context.Context, sc providers.Scope) (providers.Po
 	if err := ctx.Err(); err != nil {
 		return providers.Position{}, err
 	}
-	return providers.Position{}, checkScope(sc)
+	return providers.Position{}, s.settle(checkScope(sc))
 }
 
 var _ providers.Adapter = (*Adapter)(nil)

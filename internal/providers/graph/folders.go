@@ -2,12 +2,12 @@ package graph
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 
 	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/providers/jsonscan"
 )
 
 // searchFolderType is the @odata.type of a search folder, which a listing
@@ -26,17 +26,6 @@ type listed struct {
 	// conflict: two listings placed it under different parents (it moved
 	// during discovery), so its ancestry is not known.
 	conflict bool
-}
-
-// folderPage is a listing's page.
-type folderPage struct {
-	Next  *string `json:"@odata.nextLink"`
-	Value []struct {
-		Type     string `json:"@odata.type"`
-		ID       string `json:"id"`
-		Parent   string `json:"parentFolderId"`
-		Children *int   `json:"childFolderCount"`
-	} `json:"value"`
 }
 
 // Folders lists the mailbox's folders (ADR 0042, "Per provider", "Folders"):
@@ -76,7 +65,7 @@ func (s *source) Folders(ctx context.Context) (providers.FolderList, error) {
 			}
 		}
 	}
-	return assemble(found, wellKnown, parents, order, complete), nil
+	return assemble(found, wellKnown, parents, order, complete), s.settle(nil)
 }
 
 // discover runs the listings: what they found, and whether every one ran to
@@ -127,27 +116,16 @@ func (s *source) discover(ctx context.Context) ([]*listed, bool, error) {
 func (s *source) listing(ctx context.Context, parent string, depth int, add func(*listed) bool) (bool, error) {
 	r := folderList(parent)
 	for {
-		body, err := s.folderPage(ctx, r)
+		page, err := s.folderPage(ctx, r)
 		if err != nil {
 			if stopsDiscovery(err) {
 				return false, err
 			}
 			return false, nil
 		}
-		var page folderPage
-		if json.Unmarshal(body, &page) != nil || page.Value == nil {
-			return false, nil
-		}
-		whole := true
-		for _, v := range page.Value {
-			f := &listed{id: v.ID, parent: v.Parent, depth: depth, search: v.Type == searchFolderType, top: parent == ""}
-			if !segment(v.ID, providers.MaxFolderBytes) || (v.Parent != "" && !segment(v.Parent, providers.MaxFolderBytes)) ||
-				v.Children == nil || *v.Children < 0 {
-				whole = false
-				continue
-			}
-			f.children = *v.Children
-			if parent != "" && v.Parent != parent {
+		for _, v := range page.folders {
+			f := &listed{id: v.id, parent: v.parent, depth: depth, search: v.typ == searchFolderType, top: parent == "", children: v.children}
+			if parent != "" && v.parent != parent {
 				// Listed under parent but naming another: it moved while
 				// the listings were read.
 				f.conflict = true
@@ -156,39 +134,60 @@ func (s *source) listing(ctx context.Context, parent string, depth int, add func
 				return false, nil
 			}
 		}
-		if !whole {
+		if !page.whole {
 			return false, nil
 		}
-		if page.Next == nil {
+		if !page.gotNext {
 			return true, nil
 		}
-		if r, err = bindFolders(*page.Next, parent); err != nil {
+		if r, err = bindFolders(page.next, parent); err != nil {
 			return false, nil
 		}
 	}
 }
 
-// folderPage sends one listing request and reads its page.
-func (s *source) folderPage(ctx context.Context, r request) ([]byte, error) {
+// errFolderPage is a listing's page that cannot be read as one: the
+// listing stops short, and discovery is incomplete.
+var errFolderPage = errors.New("graph: a folder page of another shape")
+
+// folderPage sends one listing request and reads its page as it streams.
+// A page past its bound is ErrPageTooLarge, one of another shape
+// errFolderPage, a read that failed the read's failure.
+func (s *source) folderPage(ctx context.Context, r request) (folderAnswer, error) {
 	resp, cancel, a, err := s.send(ctx, r)
 	if err != nil {
-		return nil, err
+		return folderAnswer{}, err
 	}
 	if a != nil {
 		if a.status == http.StatusNotFound {
 			// The folder went while it was being listed.
-			return nil, providers.ErrNotFound
+			return folderAnswer{}, providers.ErrNotFound
 		}
-		return nil, failure(a)
+		return folderAnswer{}, failure(a)
 	}
-	return s.readJSON(ctx, resp, cancel, providers.MaxPageBytes)
+	body, done, err := s.body(resp, cancel, providers.MaxPageBytes)
+	if err != nil {
+		return folderAnswer{}, err
+	}
+	defer done()
+	page, err := decodeFolders(body)
+	switch {
+	case err == nil:
+		return page, nil
+	case errors.Is(err, errPage):
+		return folderAnswer{}, providers.ErrPageTooLarge
+	case errors.Is(err, errItems), errors.Is(err, errLink), errors.Is(err, jsonscan.ErrBound), errors.Is(err, jsonscan.ErrShape):
+		return folderAnswer{}, errFolderPage
+	}
+	return folderAnswer{}, s.readErr(ctx, err)
 }
 
 // stopsDiscovery says whether a listing's error fails the whole call rather
 // than leaving the list incomplete: anything but a folder gone, a page past
 // its bound, or an answer of the wrong shape.
 func stopsDiscovery(err error) bool {
-	return !errors.Is(err, providers.ErrNotFound) && !errors.Is(err, providers.ErrPageTooLarge) && !errors.Is(err, providers.ErrUnavailable)
+	return !errors.Is(err, providers.ErrNotFound) && !errors.Is(err, providers.ErrPageTooLarge) && !errors.Is(err, providers.ErrUnavailable) &&
+		!errors.Is(err, errFolderPage)
 }
 
 // lookup reads one well-known folder by name: its id and parent, or not
@@ -208,19 +207,23 @@ func (s *source) lookup(ctx context.Context, name string) (string, string, bool,
 		}
 		return "", "", false, failure(a)
 	}
-	body, err := s.readJSON(ctx, resp, cancel, errorBodyBytes)
+	body, done, err := s.body(resp, cancel, errorBodyBytes)
 	if err != nil {
 		return "", "", false, err
 	}
-	var f struct {
-		ID     string `json:"id"`
-		Parent string `json:"parentFolderId"`
-	}
-	if json.Unmarshal(body, &f) != nil || !segment(f.ID, providers.MaxFolderBytes) ||
-		(f.Parent != "" && !segment(f.Parent, providers.MaxFolderBytes)) {
+	defer done()
+	id, parent, err := decodeOne(body, errorBodyBytes)
+	switch {
+	case errors.Is(err, errSmall):
+		return "", "", false, providers.ErrPageTooLarge
+	case errors.Is(err, jsonscan.ErrBound), errors.Is(err, jsonscan.ErrShape):
+		return "", "", false, providers.ErrInvalid
+	case err != nil:
+		return "", "", false, s.readErr(ctx, err)
+	case !segment(id, providers.MaxFolderBytes) || (parent != "" && !segment(parent, providers.MaxFolderBytes)):
 		return "", "", false, providers.ErrInvalid
 	}
-	return f.ID, f.Parent, true, nil
+	return id, parent, true, nil
 }
 
 // assemble classifies what the listings found against the well-known

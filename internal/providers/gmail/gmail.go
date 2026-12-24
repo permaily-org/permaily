@@ -95,6 +95,7 @@ import (
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/providers/jsonscan"
 )
 
 // absentLabelsAreNone says that a message answer without a labelIds member
@@ -228,6 +229,16 @@ func (s *source) call(ctx context.Context) (context.Context, func(), error) {
 	return cctx, func() { stop(); cancel() }, nil
 }
 
+// settle is what a call answers once its work is done: err, or ErrClosed
+// when the session closed under it, so a call never returns what it read
+// after Close (review of #304, finding 5).
+func (s *source) settle(err error) error {
+	if s.isClosed() {
+		return providers.ErrClosed
+	}
+	return err
+}
+
 // ended is the error of a call cut by its context or the session's end.
 func (s *source) ended(ctx context.Context) error {
 	if s.isClosed() {
@@ -259,7 +270,11 @@ func (s *source) get(ctx context.Context, o op, cost int, path string, q url.Val
 	if err := s.budget.Charge(ctx, cost); err != nil {
 		return nil, nil, err
 	}
-	if err := ctx.Err(); err != nil {
+	// The session may have closed during the charge: Close cancels the
+	// call's context only through an AfterFunc, which may not have run yet,
+	// so its flag is read here, before anything is sent (review of #304,
+	// finding 5).
+	if s.isClosed() || ctx.Err() != nil {
 		return nil, nil, s.ended(ctx)
 	}
 	u := Base + path
@@ -367,6 +382,11 @@ func (s *source) statusFailure(o op, status int, reason, retryAfter string) erro
 	case status == http.StatusForbidden:
 		return providers.ErrForbidden
 	}
+	// A 5xx or any other answer: unavailable, with its Retry-After when it
+	// gives one (guides/handle-errors: 5xx, a backoff), whatever its body.
+	if d := s.retryAfter(retryAfter); d > 0 {
+		return &providers.Failure{Outcome: providers.OutcomeUnavailable, RetryAfter: d}
+	}
 	return providers.ErrUnavailable
 }
 
@@ -392,27 +412,29 @@ func (s *source) retryAfter(v string) time.Duration {
 // ({"error": {"code", "message", "errors": [{"domain", "reason",
 // "message"}]}}, guides/handle-errors), when it is one of the reasons the
 // adapter acts on; never anything else of the body, which may hold the
-// provider's text.
+// provider's text. A body that names error, errors or a reason twice, or
+// in another case, gives none (review of #304, finding 4), nor does one cut
+// at its bound or by a failed read.
 func errorReason(resp *http.Response) string {
 	if mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		return ""
 	}
-	s, _ := newScanner(resp.Body, errorBody, errBound)
+	s := newScanner(resp.Body, errorBody, errBound)
 	reason := ""
-	_ = s.object(func(name string) error {
-		if name != "error" {
-			return s.skip()
+	err := s.Object(jsonscan.Names("error"), func(known string) error {
+		if known == "" {
+			return s.Skip()
 		}
-		return s.object(func(name string) error {
-			if name != "errors" {
-				return s.skip()
+		return s.Object(jsonscan.Names("errors"), func(known string) error {
+			if known == "" {
+				return s.Skip()
 			}
-			return s.array(func() error {
-				return s.object(func(name string) error {
-					if name != "reason" || reason != "" {
-						return s.skip()
+			return s.Array(func() error {
+				return s.Object(jsonscan.Names("reason"), func(known string) error {
+					if known == "" || reason != "" {
+						return s.Skip()
 					}
-					v, _, err := s.str(64)
+					v, _, err := s.Str(64)
 					switch v {
 					case "dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded":
 						reason = v
@@ -422,6 +444,12 @@ func errorReason(resp *http.Response) string {
 			})
 		})
 	})
+	if err == nil {
+		err = s.End()
+	}
+	if err != nil {
+		return ""
+	}
 	return reason
 }
 
@@ -484,6 +512,9 @@ func (s *source) Baseline(ctx context.Context, sc providers.Scope) (providers.Po
 	if err != nil {
 		return providers.Position{}, s.or(cctx, bound(answer(err), providers.ErrBounds))
 	}
+	if err := s.settle(nil); err != nil {
+		return providers.Position{}, err
+	}
 	return providers.Position{HistoryID: id}, nil
 }
 
@@ -537,6 +568,9 @@ func (s *source) Live(ctx context.Context, r providers.LiveRequest) (providers.P
 		p.Next = providers.Position{HistoryID: r.From.HistoryID, PageToken: h.next}
 	} else {
 		p.Done, p.Head = true, providers.Position{HistoryID: h.historyID}
+	}
+	if err := s.settle(nil); err != nil {
+		return providers.Page{}, err
 	}
 	return p, nil
 }
@@ -593,6 +627,9 @@ func (s *source) Enumerate(ctx context.Context, r providers.EnumerateRequest) (p
 	} else {
 		p.Done = true
 	}
+	if err := s.settle(nil); err != nil {
+		return providers.Page{}, err
+	}
 	return p, nil
 }
 
@@ -633,6 +670,9 @@ func (s *source) Evidence(ctx context.Context, sc providers.Scope, occurrences [
 		}
 		out = append(out, e)
 	}
+	if err := s.settle(nil); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -657,6 +697,10 @@ func (s *source) Raw(ctx context.Context, o providers.Occurrence, buf []byte) (p
 	}
 	if err != nil {
 		return providers.Fetched{}, bound(err, providers.ErrTooLarge)
+	}
+	if err := s.settle(nil); err != nil {
+		clear(m.body)
+		return providers.Fetched{}, err
 	}
 	return providers.Fetched{Body: m.body, Labels: m.labels, Class: classOf(m.labels, m.given), Date: m.date, HistoryID: m.historyID}, nil
 }
