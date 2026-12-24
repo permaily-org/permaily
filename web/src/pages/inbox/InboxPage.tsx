@@ -15,6 +15,7 @@ import { actionClass, cx, focusRing, pagePadding } from '../../lib/styles.ts'
 import { LoadState, mailboxName, Support, stateWords } from '../accounts/shared.tsx'
 import { canDeleteMail, canRead, useStanding } from '../accounts/standing.ts'
 import { messageFor } from '../auth/messages.ts'
+import { deleteWords, kindWords, providerKind, stateTone } from '../mailboxes/words.ts'
 import { day, listTime, senderOf } from './format.ts'
 
 /** The longest search the server takes. */
@@ -96,6 +97,7 @@ function Inbox({ mailboxId }: { mailboxId: string }) {
   }, [location.state, location.pathname, navigate])
 
   const mailbox = mailboxes?.find((m) => m.id === mailboxId)
+  const kind = mailbox ? providerKind(mailbox) : null
   const readable = mailboxes?.filter((m) => m.state !== 'unreadable') ?? []
 
   async function search(event: FormEvent) {
@@ -206,11 +208,27 @@ function Inbox({ mailboxId }: { mailboxId: string }) {
           {mailbox && mailbox.state !== 'unreadable' && (
             <p className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-small text-ink-2">
               {mailbox.label && <span className="font-medium text-ink">{mailbox.label}</span>}
-              <span className="font-mono wrap-anywhere">{mailbox.address}</span>
+              {kind ? (
+                <>
+                  <span>{kindWords(mailbox)}</span>
+                  {mailbox.sync?.display && (
+                    <bdi className="font-mono wrap-anywhere">{mailbox.sync.display}</bdi>
+                  )}
+                </>
+              ) : (
+                <span className="font-mono wrap-anywhere">{mailbox.address}</span>
+              )}
               <span
                 className={cx(
-                  mailbox.state === 'receiving' && 'text-ok',
-                  mailbox.state !== 'receiving' && 'text-attention',
+                  kind
+                    ? stateTone(mailbox) === 'ok'
+                      ? 'text-ok'
+                      : stateTone(mailbox) === 'danger'
+                        ? 'text-danger'
+                        : 'text-attention'
+                    : mailbox.state === 'receiving'
+                      ? 'text-ok'
+                      : 'text-attention',
                 )}
               >
                 {stateWords(mailbox)}
@@ -229,8 +247,16 @@ function Inbox({ mailboxId }: { mailboxId: string }) {
 
       {mailbox?.state === 'paused' && (
         <p className="mt-6 max-w-3xl rounded-sm bg-attention-bg px-3 py-2.5 text-body text-attention">
-          Paused by Permaily: it accepts no new mail until Permaily resumes it. What it holds stays.
-          Write to <Support /> to ask why.
+          {kind
+            ? "Paused by Permaily: it isn't read until Permaily resumes it."
+            : 'Paused by Permaily: it accepts no new mail until Permaily resumes it.'}{' '}
+          What it holds stays. Write to <Support /> to ask why.
+        </p>
+      )}
+      {mailbox?.state === 'needs_reauth' && (
+        <p className="mt-6 max-w-3xl rounded-sm bg-attention-bg px-3 py-2.5 text-body text-attention">
+          Permaily can't read this mailbox any more: no new mail comes in. What it holds stays.{' '}
+          <TextLink to={`/accounts/${encodeURIComponent(mailboxId)}`}>See why</TextLink>
         </p>
       )}
 
@@ -301,6 +327,7 @@ function Inbox({ mailboxId }: { mailboxId: string }) {
                 Delete{ticked.size > 0 ? ` ${ticked.size}` : ''}
                 <span className="sr-only"> selected</span>
               </Button>
+              {kind && <p className="text-small text-ink-2">{deleteWords(kind)}</p>}
               <p role="alert" className="text-small text-danger empty:hidden">
                 {deleteError}
               </p>
@@ -357,7 +384,10 @@ function Inbox({ mailboxId }: { mailboxId: string }) {
                     </p>
                   </div>
                 ) : (
-                  !view.q && mailbox?.receiving_since && <Horizon since={mailbox.receiving_since} />
+                  // Where forwarding's sight of the mailbox begins; a provider mailbox has no such line.
+                  !view.q &&
+                  !kind &&
+                  mailbox?.receiving_since && <Horizon since={mailbox.receiving_since} />
                 )}
               </>
             )}

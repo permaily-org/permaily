@@ -472,6 +472,13 @@ func handler(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) http
 		providers := httpapi.TokenAuth(cfg.adminTokenSHA256, httpapi.ProviderApps(p.accounts, log))
 		api.Handle("/v1/admin/providers", providers)
 		api.Handle("/v1/admin/providers/", providers)
+		// The mail applications (ADR 0042, "The applications"): Google's and
+		// Microsoft's for reading mail, separate from signing in's; a secret
+		// is taken only for the image's client identifier, and may be set
+		// while providers are dormant.
+		mailApps := httpapi.TokenAuth(cfg.adminTokenSHA256, httpapi.MailApps(p.accounts, cfg.providers, log))
+		api.Handle("/v1/admin/providers/google-mail", mailApps)
+		api.Handle("/v1/admin/providers/microsoft-mail", mailApps)
 		// Mailboxes (ADR 0026): find the one an address leads to, pause and
 		// resume one; never read, disconnect or empty one. An account's
 		// mailboxes are under /v1/admin/accounts.

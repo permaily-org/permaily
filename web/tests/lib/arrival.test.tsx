@@ -322,3 +322,47 @@ describe('an invitation across a trip to a provider', () => {
     expect(arrival.arrivedInvitation()).toBeNull()
   })
 })
+
+describe('how connecting a mailbox to a provider ended (ADR 0042)', () => {
+  function connect(arrival: Awaited<ReturnType<typeof load>>) {
+    return renderHook(() => arrival.useConnectArrival()).result.current
+  }
+
+  it('is one of the fixed reasons, any other value the one that says least, and leaves the address bar', async () => {
+    let arrival = await arrive('/mailboxes#connect_error=scope_not_granted')
+    expect(current()).toBe('/mailboxes')
+    expect(window.history.state).toEqual({ kept: 'by the history' })
+    expect(connect(arrival)).toBe('scope_not_granted')
+    for (const address of [
+      '/mailboxes#connect_error=',
+      '/mailboxes/#connect_error=AADSTS65001&error_description=words',
+      '/mailboxes#connect_error=Cancelled',
+    ]) {
+      arrival = await arrive(address)
+      expect(current()).toBe(address.slice(0, address.indexOf('#')))
+      expect(connect(arrival)).toBe('provider_failed')
+    }
+  })
+
+  it('is the newest one, said until it is dropped, and read on the list of mailboxes only', async () => {
+    const arrival = await arrive('/mailboxes#connect_error=cancelled')
+    const { result } = renderHook(() => arrival.useConnectArrival())
+    window.history.replaceState(null, '', '/mailboxes#connect_error=signed_out')
+    act(() => arrival.takeArrival())
+    expect(result.current).toBe('signed_out')
+    act(() => arrival.dropConnectArrival())
+    expect(result.current).toBeNull()
+    for (const address of [
+      '/accounts#connect_error=cancelled',
+      '/mailboxes/mbx_1#connect_error=cancelled',
+      '/sign-in#connect_error=cancelled',
+    ]) {
+      const elsewhere = await arrive(address)
+      expect(connect(elsewhere)).toBeNull()
+    }
+    // A fragment without a reason stays where it is.
+    const other = await arrive('/mailboxes#other=1')
+    expect(current()).toBe('/mailboxes#other=1')
+    expect(connect(other)).toBeNull()
+  })
+})
