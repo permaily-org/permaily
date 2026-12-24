@@ -319,22 +319,7 @@ func (s *scanner) skipAt(depth int) error {
 		}
 		return s.array(func() error { return s.skipAt(depth + 1) })
 	case c == '"':
-		for {
-			c, err := s.r.ReadByte()
-			if err != nil {
-				return readErr(err)
-			}
-			switch {
-			case c < 0x20:
-				return errShape
-			case c == '\\':
-				if err := s.skipEscape(); err != nil {
-					return err
-				}
-			case c == '"':
-				return nil
-			}
-		}
+		return s.skipString()
 	case c == 't':
 		return s.literal("true"[1:])
 	case c == 'f':
@@ -346,6 +331,47 @@ func (s *scanner) skipAt(depth int) error {
 		return err
 	}
 	return errShape
+}
+
+// special are the bytes a string's skip looks at: its end, an escape, and
+// the control characters JSON refuses in a string.
+var special = func() string {
+	b := []byte{'"', '\\'}
+	for c := byte(0); c < 0x20; c++ {
+		b = append(b, c)
+	}
+	return string(b)
+}()
+
+// skipString reads the rest of a string whose opening quote was read and
+// drops it, the bytes between the special ones passed over a buffer at a
+// time.
+func (s *scanner) skipString() error {
+	for {
+		if s.r.Buffered() == 0 {
+			if _, err := s.r.Peek(1); err != nil {
+				return readErr(err)
+			}
+		}
+		chunk, _ := s.r.Peek(s.r.Buffered())
+		k := bytes.IndexAny(chunk, special)
+		if k < 0 {
+			_, _ = s.r.Discard(len(chunk))
+			continue
+		}
+		_, _ = s.r.Discard(k)
+		c, _ := s.r.ReadByte()
+		switch {
+		case c < 0x20:
+			return errShape
+		case c == '\\':
+			if err := s.skipEscape(); err != nil {
+				return err
+			}
+		default:
+			return nil
+		}
+	}
 }
 
 // skipEscape reads the rest of an escape whose backslash was read, as JSON
@@ -945,13 +971,16 @@ type message struct {
 // absent (T94: unknown, not zero); and, when buf is given, raw, base64url,
 // decoded as it streams into buf, which it never grows. Every other member
 // (snippet, payload, sizeEstimate, threadId) is read and dropped, never
-// kept; with buf, they total at most otherBytes (ADR 0042, "Memory").
+// kept; with buf, they total at most otherBytes (ADR 0042, "Memory"). Past
+// its bound, metadata is errOverBound and a raw answer errFull.
 func decodeMessage(r io.Reader, id string, buf []byte) (message, error) {
-	bound := int64(providers.MaxPageBytes)
+	// Metadata past its bound is no evidence (errOverBound); a raw answer
+	// past its bound is a message too large.
+	limit, over := int64(providers.MaxPageBytes), errOverBound
 	if buf != nil {
-		bound = rawBody
+		limit, over = rawBody, errFull
 	}
-	s, l := newScanner(r, bound, errBound)
+	s, l := newScanner(r, limit, over)
 	var (
 		m             message
 		gotID, gotRaw bool
@@ -1189,7 +1218,7 @@ func b64(c byte) bool {
 func readFailure(err error, l *limited) error {
 	// A read that failed under the value reads as a truncated value: the
 	// transport's failure is what happened.
-	if l.err != nil && !errors.Is(err, errBound) && !errors.Is(err, errPage) && !errors.Is(err, errFull) {
+	if l.err != nil && !errors.Is(err, errBound) && !errors.Is(err, errPage) && !errors.Is(err, errFull) && !errors.Is(err, errOverBound) {
 		return l.err
 	}
 	return err

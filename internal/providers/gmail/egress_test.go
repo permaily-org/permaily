@@ -3,9 +3,11 @@ package gmail_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -120,11 +122,70 @@ func throughTheEgress(t testing.TB, s *gmailtest.Server, log *refusals) (*gmail.
 	p := newConnectProxy(t, s.Addr())
 	tr := policy.Transport(egress.Config{Dial: p.dial, Roots: s.Roots(), Log: slog.New(log)})
 	t.Cleanup(tr.CloseIdleConnections)
-	a, err := gmail.New(tr.Bearer)
+	a, err := gmail.New(func(token string) http.RoundTripper { return composed{tr.Bearer(token)} })
 	if err != nil {
 		t.Fatal(err)
 	}
 	return a, p
+}
+
+// composed is what pull request 9 composes the egress's Bearer with: the
+// egress links the standard library alone, so its refusal and its answer
+// past a bound are given to the adapter as the providers' failures.
+type composed struct{ rt http.RoundTripper }
+
+func (c composed) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := c.rt.RoundTrip(req)
+	if err != nil {
+		return nil, translate(err)
+	}
+	resp.Body = translatedBody{resp.Body}
+	return resp, nil
+}
+
+type translatedBody struct{ io.ReadCloser }
+
+func (b translatedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = translate(err)
+	}
+	return n, err
+}
+
+func translate(err error) error {
+	switch {
+	case errors.Is(err, egress.ErrRefused):
+		return providers.ErrEgressRefused
+	case errors.Is(err, egress.ErrTooLarge):
+		return &providers.Failure{Outcome: providers.OutcomeBounds}
+	}
+	return err
+}
+
+// Through the real egress, an answer past the egress's own bound is the
+// operation's: a profile past 64 KiB ErrBounds, a history page past 4 MiB
+// ErrPageTooLarge.
+func TestTheEgresssBoundsAreTheOperations(t *testing.T) {
+	s := gmailtest.New(t)
+	a, _ := throughTheEgress(t, s, &refusals{})
+	src, err := a.Open(ctx, credential(gmailtest.AccessToken), &providerstest.Budget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	s.Configure(func(o *gmailtest.Options) {
+		o.Hook = func(r *http.Request) *gmailtest.Answer {
+			pad := strings.Repeat(" ", 5<<20)
+			return &gmailtest.Answer{Status: http.StatusOK, Body: []byte(`{"history":[],` + pad + `"historyId":"9"}`)}
+		}
+	})
+	if _, err := src.Baseline(ctx, scope); !errors.Is(err, providers.ErrBounds) {
+		t.Fatalf("a profile past the egress's bound: %v", err)
+	}
+	if _, err := src.Live(ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: 1}, Limit: 1}); !errors.Is(err, providers.ErrPageTooLarge) {
+		t.Fatalf("a page past the egress's bound: %v", err)
+	}
 }
 
 // Every request the adapter makes is one the egress's policy accepts: the

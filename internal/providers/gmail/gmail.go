@@ -298,6 +298,8 @@ func (s *source) get(ctx context.Context, o op, cost int, path string, q url.Val
 // of err is kept.
 func (s *source) transportFailure(ctx, tctx context.Context, err error) error {
 	switch {
+	case overBound(err):
+		return errOverBound
 	case ctx.Err() != nil || s.ctx.Err() != nil:
 		return s.ended(ctx)
 	case tctx.Err() != nil:
@@ -308,6 +310,27 @@ func (s *source) transportFailure(ctx, tctx context.Context, err error) error {
 		return providers.ErrTimeout
 	}
 	return providers.ErrUnavailable
+}
+
+// errOverBound is an answer the transport, or this codec reading a
+// message's metadata, cut at its bound: each operation reads it as its own
+// bound (bound).
+var errOverBound = errors.New("gmail: an answer past the transport's bound")
+
+// overBound says whether err is the transport's answer past a bound: a
+// Failure of OutcomeBounds, which pull request 9's composition gives for
+// the egress's own (egress.ErrTooLarge), at the call or in its body.
+func overBound(err error) bool {
+	var f *providers.Failure
+	return errors.As(err, &f) && f.Outcome == providers.OutcomeBounds
+}
+
+// bound is err, an answer past a bound read as the operation's own: as.
+func bound(err, as error) error {
+	if errors.Is(err, errOverBound) {
+		return as
+	}
+	return err
 }
 
 // callBody is a 200's body: a read that fails reads as the call's failure.
@@ -404,7 +427,7 @@ func errorReason(resp *http.Response) string {
 
 // answer is what a decoder's error is at the seam: a page past its bound
 // ErrPageTooLarge, any other bound ErrBounds, a shape ErrInvalid, a failed
-// read as the read failed.
+// read as the read failed (errOverBound left for the operation, bound).
 func answer(err error) error {
 	switch {
 	case errors.Is(err, errPage):
@@ -454,12 +477,12 @@ func (s *source) Baseline(ctx context.Context, sc providers.Scope) (providers.Po
 	defer end()
 	body, done, err := s.get(cctx, opProfile, UnitsProfile, "/profile", nil)
 	if err != nil {
-		return providers.Position{}, s.or(cctx, err)
+		return providers.Position{}, s.or(cctx, bound(err, providers.ErrBounds))
 	}
 	defer done()
 	id, err := decodeProfile(body)
 	if err != nil {
-		return providers.Position{}, s.or(cctx, answer(err))
+		return providers.Position{}, s.or(cctx, bound(answer(err), providers.ErrBounds))
 	}
 	return providers.Position{HistoryID: id}, nil
 }
@@ -502,12 +525,12 @@ func (s *source) Live(ctx context.Context, r providers.LiveRequest) (providers.P
 	}
 	body, done, err := s.get(cctx, opHistory, UnitsHistory, "/history", q)
 	if err != nil {
-		return providers.Page{}, s.or(cctx, err)
+		return providers.Page{}, s.or(cctx, bound(err, providers.ErrPageTooLarge))
 	}
 	defer done()
 	h, err := decodeHistory(body, r.From.HistoryID, r.Limit)
 	if err != nil {
-		return providers.Page{}, s.or(cctx, answer(err))
+		return providers.Page{}, s.or(cctx, bound(answer(err), providers.ErrPageTooLarge))
 	}
 	p := providers.Page{Units: h.units}
 	if h.next != "" {
@@ -549,12 +572,12 @@ func (s *source) Enumerate(ctx context.Context, r providers.EnumerateRequest) (p
 	}
 	body, done, err := s.get(cctx, opList, UnitsList, "/messages", q)
 	if err != nil {
-		return providers.Page{}, s.or(cctx, err)
+		return providers.Page{}, s.or(cctx, bound(err, providers.ErrPageTooLarge))
 	}
 	defer done()
 	l, err := decodeList(body, r.Limit)
 	if err != nil {
-		return providers.Page{}, s.or(cctx, answer(err))
+		return providers.Page{}, s.or(cctx, bound(answer(err), providers.ErrPageTooLarge))
 	}
 	u := providers.Unit{ID: r.From.PageToken, Changes: make([]providers.Change, 0, len(l.ids))}
 	for _, id := range l.ids {
@@ -601,6 +624,8 @@ func (s *source) Evidence(ctx context.Context, sc providers.Scope, occurrences [
 		switch {
 		case errors.Is(err, errMissing):
 			e.Fact, e.Proof = providers.FactNotFound, providers.ProofNotFound
+		case errors.Is(err, errOverBound):
+			// Metadata past its bound says nothing: no evidence either way.
 		case err != nil:
 			return nil, err
 		default:
@@ -631,7 +656,7 @@ func (s *source) Raw(ctx context.Context, o providers.Occurrence, buf []byte) (p
 		return providers.Fetched{}, providers.ErrNotFound
 	}
 	if err != nil {
-		return providers.Fetched{}, err
+		return providers.Fetched{}, bound(err, providers.ErrTooLarge)
 	}
 	return providers.Fetched{Body: m.body, Labels: m.labels, Class: classOf(m.labels, m.given), Date: m.date, HistoryID: m.historyID}, nil
 }

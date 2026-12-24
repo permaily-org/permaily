@@ -861,9 +861,9 @@ func TestMessageAnswersOutOfShapeAreRefused(t *testing.T) {
 		{"raw not a string", head + `,"raw":12}`, true, providers.ErrInvalid},
 		{"raw truncated", head + `,"raw":"YWFh`, true, providers.ErrInvalid},
 		{"other members past 64 KiB", head + `,"snippet":"` + strings.Repeat("s", 65<<10) + `","raw":"YQ"}`, true, providers.ErrBounds},
+		{"an answer past its read bound", head + `,"snippet":"` + strings.Repeat("s", 34<<20) + `","raw":"YQ"}`, true, providers.ErrTooLarge},
 		{"a date past the year 9999", `{"id":"` + id + `","internalDate":"999999999999999","raw":"YQ"}`, true, providers.ErrInvalid},
 		{"a date not a decimal", `{"id":"` + id + `","internalDate":"-1","raw":"YQ"}`, true, providers.ErrInvalid},
-		{"metadata past its bound", head + `,"payload":"` + strings.Repeat("p", providers.MaxPageBytes) + `"}`, false, providers.ErrBounds},
 		{"metadata of another message", `{"id":"19abd","labelIds":["INBOX"]}`, false, providers.ErrInvalid},
 	}
 	for _, c := range cases {
@@ -1159,3 +1159,66 @@ func TestAnEnumerationBeforeTheEpochAsksFromZero(t *testing.T) {
 		t.Fatalf("%v", q)
 	}
 }
+
+// An answer past a bound, the transport's (a Failure of OutcomeBounds, as
+// pull request 9 composes the egress's own) at the call or in its body, or
+// this codec's, is each operation's own: a page ErrPageTooLarge, a raw
+// message ErrTooLarge, a profile ErrBounds, and a check's metadata no
+// evidence, the other checks still read.
+func TestAnAnswerPastItsBoundIsEachOperationsOwn(t *testing.T) {
+	for _, where := range []string{"call", "body"} {
+		t.Run(where, func(t *testing.T) {
+			s := gmailtest.New(t)
+			o := s.Add(t, providerstest.Message(1), at)
+			other := s.Add(t, providerstest.Message(2), at)
+			var cut atomic.Value // the path whose answer is past its bound
+			cut.Store("")
+			bearer := func(token string) http.RoundTripper {
+				rt := s.Transport().Bearer(token)
+				return roundTripper(func(r *http.Request) (*http.Response, error) {
+					over := r.URL.Path == cut.Load().(string) && (r.URL.Query().Get("format") != "metadata" || strings.HasSuffix(r.URL.Path, o.ID))
+					if over && where == "call" {
+						return nil, &providers.Failure{Outcome: providers.OutcomeBounds}
+					}
+					resp, err := rt.RoundTrip(r)
+					if err == nil && over {
+						resp.Body = io.NopCloser(io.MultiReader(io.LimitReader(resp.Body, 8), failingReader{&providers.Failure{Outcome: providers.OutcomeBounds}}))
+					}
+					return resp, err
+				})
+			}
+			src := open(t, bearer)
+			base := "/gmail/v1/users/me"
+			cut.Store(base + "/profile")
+			if _, err := src.Baseline(ctx, scope); !errors.Is(err, providers.ErrBounds) || errors.Is(err, providers.ErrPageTooLarge) {
+				t.Fatalf("a profile: %v", err)
+			}
+			cut.Store(base + "/history")
+			if _, err := src.Live(ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: 1}, Limit: 1}); !errors.Is(err, providers.ErrPageTooLarge) {
+				t.Fatalf("a history page: %v", err)
+			}
+			cut.Store(base + "/messages")
+			if _, err := src.Enumerate(ctx, providers.EnumerateRequest{Scope: scope, Limit: 1}); !errors.Is(err, providers.ErrPageTooLarge) {
+				t.Fatalf("a list page: %v", err)
+			}
+			cut.Store(base + "/messages/" + o.ID)
+			if _, err := src.Raw(ctx, o, buffer()); !errors.Is(err, providers.ErrTooLarge) {
+				t.Fatalf("a raw message: %v", err)
+			}
+			ev, err := src.Evidence(ctx, scope, []providers.Occurrence{o, other})
+			if err != nil || ev[0].Fact != providers.FactNone || ev[0].Proof != "" || ev[1].Fact != providers.FactPresent {
+				t.Fatalf("a check's metadata: %+v %v", ev, err)
+			}
+		})
+	}
+	// This codec's own bound on metadata, the same.
+	w := hooked(t, `{"id":"19abc","labelIds":["SPAM"],"payload":"`+strings.Repeat("p", providers.MaxPageBytes)+`"}`)
+	ev, err := w.src.Evidence(ctx, scope, []providers.Occurrence{{Kind: contracts.MailboxGmail, ID: "19abc"}})
+	if err != nil || ev[0].Fact != providers.FactNone || ev[0].Class != providers.ClassUnknown || ev[0].Labels != nil {
+		t.Fatalf("metadata past its bound: %+v %v", ev, err)
+	}
+}
+
+type failingReader struct{ err error }
+
+func (f failingReader) Read([]byte) (int, error) { return 0, f.err }
