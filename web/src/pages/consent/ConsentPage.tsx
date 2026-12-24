@@ -212,7 +212,7 @@ function Message({
   alert?: boolean
 }) {
   return (
-    <main className="mx-auto w-full max-w-[600px] px-4 pt-6 pb-10 sm:px-8 lg:pt-7">
+    <main className="mx-auto w-full max-w-consent px-4 pt-6 pb-10 sm:px-8 lg:pt-7">
       <header>
         <Logo />
       </header>
@@ -221,7 +221,7 @@ function Message({
       </Headline>
       <p
         role={alert ? 'alert' : status ? 'status' : undefined}
-        className="mt-3 max-w-[488px] text-body text-ink-2"
+        className="mt-3 max-w-consent-text text-body text-ink-2"
       >
         {children}
       </p>
@@ -348,7 +348,7 @@ function Screen({
 
   return (
     <main className="flex min-h-svh flex-col xl:flex-row">
-      <div className="w-full max-w-[600px] px-4 pt-6 pb-10 sm:px-8 lg:px-14 lg:pt-7 lg:pb-14 xl:sticky xl:top-0 xl:max-h-svh xl:shrink-0 xl:self-start xl:overflow-y-auto">
+      <div className="w-full max-w-consent px-4 pt-6 pb-10 sm:px-8 lg:px-14 lg:pt-7 lg:pb-14 xl:sticky xl:top-0 xl:max-h-svh xl:shrink-0 xl:self-start xl:overflow-y-auto">
         <header className="flex flex-wrap items-center justify-between gap-4">
           <Logo />
           {account && (
@@ -401,7 +401,7 @@ function Screen({
           <h2 id="decision-heading" className="sr-only">
             Your decision
           </h2>
-          <p role="alert" className="mb-3 max-w-[488px] text-small text-danger empty:hidden">
+          <p role="alert" className="mb-3 max-w-consent-text text-small text-danger empty:hidden">
             {error ? <DecisionError code={error} request={request} /> : null}
           </p>
           {/* Two actions of the same weight, neither focused when the screen opens: this screen is for reading. */}
@@ -427,7 +427,7 @@ function Screen({
           <p
             id="decision-note"
             aria-live="polite"
-            className="mt-3.5 max-w-[488px] text-small text-ink-2"
+            className="mt-3.5 max-w-consent-text text-small text-ink-2"
           >
             {pending === 'allow' ? 'Allowing' : pending === 'deny' ? 'Denying' : note}
           </p>

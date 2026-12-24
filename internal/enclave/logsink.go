@@ -6,8 +6,6 @@ import (
 	"net"
 	"sync/atomic"
 	"time"
-
-	"github.com/mdlayher/vsock"
 )
 
 // LogSink sends the enclave's log lines to the parent instance over vsock, so
@@ -31,8 +29,9 @@ const (
 
 // NewLogSink starts a sink that writes to the parent's vsock port until ctx is done.
 func NewLogSink(ctx context.Context, port uint32) *LogSink {
+	dial := dialHost
 	return newLogSink(ctx, func(ctx context.Context) (net.Conn, error) {
-		return vsock.DialContext(ctx, HostCID, port, nil)
+		return dial(ctx, port)
 	}, time.Second)
 }
 

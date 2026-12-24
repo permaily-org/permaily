@@ -38,6 +38,7 @@ export function Dialog({
     if (!open && dialog.open) dialog.close()
   }, [open])
   return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: a click on the backdrop is the mouse's Escape, which the cancel event already handles for the keyboard
     <dialog
       ref={ref}
       aria-label={labelledBy ? undefined : label}
@@ -65,7 +66,7 @@ export function Dialog({
       onClick={(event) => {
         if (dismissable && event.target === ref.current) onClose()
       }}
-      className="m-auto w-[640px] max-w-[calc(100vw-32px)] bg-paper p-5 text-ink backdrop:bg-scrim sm:p-8"
+      className="m-auto w-dialog max-w-dialog bg-paper p-5 text-ink backdrop:bg-scrim sm:p-8"
     >
       {children}
     </dialog>
