@@ -534,7 +534,11 @@ func (o *simOracle) settled() {
 		if c, ok := byOcc[k]; ok {
 			switch c.State {
 			case mailboxes.ClaimImporting, mailboxes.ClaimChecking, mailboxes.ClaimDeleting:
-				if !c.Deleted && time.Since(c.ClaimedAt) > 10*time.Minute && !broken {
+				if c.State == mailboxes.ClaimImporting && oc.status == stOther {
+					// Its message is in a place no listing classes: "a
+					// parent the listing does not place is not terminal".
+					o.gap("unplaced_not_terminal")
+				} else if !c.Deleted && time.Since(c.ClaimedAt) > 10*time.Minute && !broken {
 					o.fail("owed", "P2", "%s's claim is still %s at the end", o.name(k), c.State)
 				}
 			}

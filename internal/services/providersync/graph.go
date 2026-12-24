@@ -701,11 +701,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				}
 				return nil
 			}
-			if c != nil && c.State == mailboxes.ClaimStored || !f.Included && !held {
-				// A folder not included reads its delta for removals, and
-				// finishes a claim an earlier attempt opened, which its
-				// import ends through a refusal (found by the simulation:
-				// a folder deleted into Deleted Items left one importing).
+			if !f.Included || (c != nil && c.State == mailboxes.ClaimStored) {
 				return nil
 			}
 			if round {

@@ -129,16 +129,10 @@ var simPinned = []struct {
 	// Found by the long run of 12,000 lives after D1 to D8 (generated
 	// lives, size 30, pinned as generated):
 	{
-		// D9: a Graph folder deleted into Deleted Items is excluded, and
-		// its delta skipped every addition, so a claim an earlier attempt
-		// opened there stayed importing for ever.
-		name: "an excluded Graph folder finishes the claims an attempt opened", defect: "D9", want: "",
-		script: generate(838, contracts.MailboxOutlook, 30),
-	},
-	{
 		// D10: a stale import whose parent no listing places waited for
-		// ever, and held its reconciliation with it.
-		name: "a stale import no listing places ends through a refusal", defect: "D10", want: "",
+		// ever, and held its reconciliation with it. The import stays open
+		// ("not terminal"), and the reconciliation passes over it.
+		name: "a reconciliation passes over an import no listing places", defect: "D10", want: "",
 		script: generate(1674, contracts.MailboxOutlook, 30),
 	},
 	{

@@ -59,7 +59,7 @@ func (st *step) reconcile() (bool, error) {
 	next := after
 	waiting := owed
 	for _, w := range ws {
-		if !w.terminal {
+		if !w.terminal && !w.unplaced {
 			waiting[w.o] = true
 		}
 	}

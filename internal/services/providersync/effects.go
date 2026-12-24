@@ -85,8 +85,10 @@ type work struct {
 	// src, when set, is the Source this work's reads go through (a side of
 	// a Graph step's turns).
 	src providers.Source
-	// waited: its claim or its reads met errWait.
-	waited bool
+	// waited: its claim or its reads met errWait; unplaced: because no
+	// listing places the message's parent.
+	waited   bool
+	unplaced bool
 }
 
 // source is the Source w's reads go through.
@@ -532,15 +534,11 @@ func (st *step) fetch(w *work) error {
 	case providers.ClassIncluded:
 	default:
 		// Unknown: not stored, the unit waits (an unknown raw is not
-		// stored; a parent the listing does not place is not terminal),
-		// but never for ever: a stale takeover, or the reconciliation
-		// finishing one, ends it through a refusal, which keeps a copy an
-		// earlier writer published and is taken over by a later change
-		// (found by the simulation: a reconciliation held for ever).
-		if w.pass == passReconcile || w.c.Acquired == mailboxes.AcquiredStale {
-			st.e.count("import_unplaced")
-			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
-		}
+		// stored; a parent the listing does not place is not terminal).
+		// A reconciliation passes over it, its folder's to finish once a
+		// listing places it (found by the simulation: a reconciliation
+		// held for ever; ending it lost mail a later listing placed).
+		w.unplaced = class == providers.ClassUnknown
 		return errWait
 	}
 	if w.adm.gmailBackfill && got.HistoryID > st.box.GmailBaseline {
