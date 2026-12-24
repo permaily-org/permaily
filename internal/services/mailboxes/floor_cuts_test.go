@@ -273,7 +273,7 @@ func TestTheFloorWhenItsDependenciesFail(t *testing.T) {
 // claim and of a stale takeover, cut at every store call, never leaves the
 // claim terminal over a readable item.
 func TestARefusedImportCutAtEveryCall(t *testing.T) {
-	defer mailboxes.SetPreflight(mailboxes.SetPreflight(func([]byte) error { return errors.New("past a bound") }))
+	defer mailboxes.SetPreflight(func([]byte) error { return errors.New("past a bound") })()
 	o := gmailMsg("18c1")
 	check := func(t *testing.T, c *claims, _ error) {
 		t.Helper()
@@ -292,8 +292,9 @@ func TestARefusedImportCutAtEveryCall(t *testing.T) {
 		sweepCuts(t, "a refused import", func(t *testing.T) (*claims, func() error) {
 			c := newClaims(t)
 			if stale {
-				defer mailboxes.SetPreflight(mailboxes.SetPreflight(func([]byte) error { return nil }))
+				restore := mailboxes.SetPreflight(func([]byte) error { return nil })
 				c.stoppedBeforeMark(t, c.e, o, message("first"))
+				restore()
 				c.clock.add(mailboxes.ClaimStale)
 			}
 			b := c.step(t)

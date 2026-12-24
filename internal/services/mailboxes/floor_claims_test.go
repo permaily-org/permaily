@@ -1947,12 +1947,12 @@ func TestImportsRejections(t *testing.T) {
 		t.Fatalf("too large: %+v", st)
 	}
 
-	defer mailboxes.SetPreflight(mailboxes.SetPreflight(func(raw []byte) error {
+	defer mailboxes.SetPreflight(func(raw []byte) error {
 		if strings.Contains(string(raw), "complex") {
 			return errors.New("past a bound")
 		}
 		return nil
-	}))
+	})()
 	cx := imp(gmailMsg("18c2"))
 	if err := c.e.Importer().Import(ctx, b, cx, mailboxes.ImportMessage{Raw: message("complex"), Origin: mailboxes.OriginLive, CheckedIn: "u2"}); !errors.Is(err, mailboxes.ErrTooComplex) {
 		t.Fatalf("too complex: %v", err)

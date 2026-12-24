@@ -88,12 +88,12 @@ func Delivered(s *Service, id string) int {
 	return len(s.delivered[id])
 }
 
-// SetPreflight sets the provider ingress's preflight (ADR 0042 part 1a's
-// call site) for a test, and gives back the one before.
-func SetPreflight(f func(raw []byte) error) func(raw []byte) error {
+// SetPreflight sets the provider ingress's preflight for a test, and gives
+// back the function that puts the one before back.
+func SetPreflight(f func(raw []byte) error) (restore func()) {
 	old := preflightImport
 	preflightImport = f
-	return old
+	return func() { preflightImport = old }
 }
 
 // SetImportWait sets how long Import waits for a slot, for a test, and
