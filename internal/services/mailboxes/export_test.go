@@ -96,6 +96,14 @@ func SetPreflight(f func(raw []byte) error) func(raw []byte) error {
 	return old
 }
 
+// SetImportWait sets how long Import waits for a slot, for a test, and
+// gives back the wait before.
+func SetImportWait(d time.Duration) time.Duration {
+	old := importWait
+	importWait = d
+	return old
+}
+
 // RecordJSON is a mailbox's record as signed, and its sealed part opened.
 func RecordJSON(ctx context.Context, s *Service, id string) (record, sealed []byte, err error) {
 	l, err := s.load(ctx, id)
