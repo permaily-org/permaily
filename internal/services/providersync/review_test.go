@@ -783,3 +783,37 @@ func TestG5APersonsDeleteDuringACheckIsFinished(t *testing.T) {
 		t.Fatalf("%d copies readable after the unit that met the person's delete", n)
 	}
 }
+
+// G2: a UIDVALIDITY change never takes away the only copy of a message
+// the new epoch's enumeration would refuse. Live mail appended with an
+// old INTERNALDATE is copied (above the baseline, always admitted); the
+// folder's UIDVALIDITY changes: its old copy stays, kept (checked by nothing
+// more), and no second one is made. A message the enumeration admits is
+// copied again once its enumeration has finished, and its old copy goes.
+func TestG2AResetKeepsWhatItsEnumerationRefuses(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	old := w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, -10))
+	fresh := w.fake.Add(t, providerstest.Message(2), w.clock.Now())
+	w.settle(a, id, 2)
+	if !w.stored(a, id, old) || !w.stored(a, id, fresh) {
+		t.Fatal("live mail not copied")
+	}
+	w.fake.Revalidate("INBOX")
+	w.settle(a, id, 6)
+	w.presence(a, id)
+	w.settle(a, id, 4)
+	c := w.claim(a, id, old)
+	if c == nil || !c.Kept || len(w.messages(id)) != 2 {
+		t.Fatalf("%d copies, the old copy's claim %+v", len(w.messages(id)), c)
+	}
+	if w.stored(a, id, fresh) {
+		t.Fatal("the admitted message's old copy stayed")
+	}
+	// A later reconciliation asks nothing about the kept copy.
+	asked := w.askedAbout(old)
+	w.fake.Revalidate("INBOX")
+	w.settle(a, id, 6)
+	if w.askedAbout(old) != asked || !w.claim(a, id, old).Kept {
+		t.Fatalf("the kept copy was checked again: %d → %d", asked, w.askedAbout(old))
+	}
+}

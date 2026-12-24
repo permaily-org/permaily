@@ -43,6 +43,9 @@ func (st *step) reconcile() (bool, error) {
 		switch {
 		case !claimHeld(c):
 			// Nothing held: excluded, gone, or the person deleted the copy.
+		case c.State == mailboxes.ClaimStored && c.Kept:
+			// An old IMAP epoch's copy its reset kept (G2): checked by
+			// nothing more, until its retention or the person's delete.
 		case c.State == mailboxes.ClaimStored && c.ReconciledIn == nonce:
 			// Checked by this reconciliation already, unchanged since.
 		default:

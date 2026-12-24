@@ -462,6 +462,20 @@ func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int
 			continue
 		}
 		c := claims[i]
+		if evs[i].Proof == providers.ProofGreaterValidity {
+			switch fate, err := st.oldEpoch(&c); {
+			case err != nil:
+				return n, err
+			case fate == fateWait:
+				continue
+			case fate == fateKeep:
+				if err := st.e.cfg.Importer.Retain(st.ctx, st.box, &c); err != nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, mailboxes.ErrTransition) {
+					return n, err
+				}
+				st.e.count("old_epoch_kept")
+				continue
+			}
+		}
 		err := st.e.cfg.Importer.Transit(st.ctx, st.box, &c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting, CheckedAt: st.e.now()})
 		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) || errors.Is(err, mailboxes.ErrClaimTooOld) || errors.Is(err, mailboxes.ErrTransition) {
 			// Another write came first, or the person deleted the copy:

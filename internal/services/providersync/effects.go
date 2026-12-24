@@ -793,6 +793,36 @@ func (st *step) decide(w *work) error {
 	return st.commit(w, ev)
 }
 
+// The fates of an old IMAP epoch's copy at its folder's reset (G2).
+const (
+	fateDelete = iota
+	fateKeep
+	fateWait
+)
+
+// oldEpoch decides a stored copy of an IMAP epoch a greater UIDVALIDITY
+// ended (G2, the owner's ruling to confirm): it goes only when the new
+// epoch's enumeration would admit the message were it still there, by the
+// provider date its claim stored (G8) under the admission rule, and that
+// enumeration has finished, so a message still there is copied again
+// before its old copy goes; until it has, the decision waits. Any other
+// copy (one whose date the claim does not hold, or that the rule refuses)
+// stays, kept: checked by nothing more, until its retention or the
+// person's delete. No content is compared.
+func (st *step) oldEpoch(c *mailboxes.ProviderClaim) (int, error) {
+	if c.Date.IsZero() || !st.admitted(c.Date) {
+		return fateKeep, nil
+	}
+	fe, err := st.readFold(st.folderHMAC(c.Occurrence.Folder))
+	if err != nil {
+		return 0, err
+	}
+	if fe.c != nil && fe.c.UIDValidity > c.Occurrence.UIDValidity && !fe.c.BackfillDone {
+		return fateWait, nil
+	}
+	return fateDelete, nil
+}
+
 // proofs are the slots a deletion's gone write carries: the nonce of the
 // pass that decided it, so its replay after a cut skips the message.
 func (st *step) proofs(w *work) (checkedIn, reconciledIn string) {
@@ -809,6 +839,25 @@ func (st *step) proofs(w *work) (checkedIn, reconciledIn string) {
 func (st *step) commit(w *work, ev providers.Evidence) error {
 	imp := st.e.cfg.Importer
 	c := w.c
+	if st.gone(ev) && ev.Proof == providers.ProofGreaterValidity {
+		switch fate, err := st.oldEpoch(c); {
+		case err != nil:
+			return err
+		case fate == fateWait:
+			return errWait
+		case fate == fateKeep:
+			back := mailboxes.ClaimWrite{To: mailboxes.ClaimStored, CheckedAt: c.CheckedAt, CheckedIn: c.CheckedIn, ReconciledIn: c.ReconciledIn}
+			if err := imp.Transit(st.ctx, st.box, c, back); err != nil {
+				return st.refused(w, err)
+			}
+			if err := imp.Retain(st.ctx, st.box, c); err != nil {
+				return st.refused(w, err)
+			}
+			st.e.count("old_epoch_kept")
+			w.terminal = true
+			return nil
+		}
+	}
 	if st.gone(ev) {
 		if err := imp.Transit(st.ctx, st.box, c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting, CheckedAt: st.e.now()}); err != nil {
 			return st.refused(w, err)
