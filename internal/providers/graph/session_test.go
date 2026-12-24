@@ -27,7 +27,7 @@ func okBody(body io.Reader, length int64) *http.Response {
 
 func openOn(t *testing.T, f rt) providers.Source {
 	t.Helper()
-	s, err := New(f).Open(bg, providers.Credential{Kind: contracts.MailboxOutlook, AccessToken: providers.NewSecret("tok")}, &providerstest.Budget{})
+	s, err := New(func(string) http.RoundTripper { return f }).Open(bg, providers.Credential{Kind: contracts.MailboxOutlook, AccessToken: providers.NewSecret("tok")}, &providerstest.Budget{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,9 @@ var inboxScope = providers.Scope{Kind: contracts.MailboxOutlook, Folder: "AQMk-i
 
 func TestOpen(t *testing.T) {
 	good := providers.Credential{Kind: contracts.MailboxOutlook, AccessToken: providers.NewSecret("tok")}
-	a := New(rt(func(*http.Request) (*http.Response, error) { t.Fatal("Open sent a request"); return nil, nil }))
+	a := New(func(string) http.RoundTripper {
+		return rt(func(*http.Request) (*http.Response, error) { t.Fatal("Open sent a request"); return nil, nil })
+	})
 	if a.Kind() != contracts.MailboxOutlook {
 		t.Fatal(a.Kind())
 	}
@@ -54,6 +56,7 @@ func TestOpen(t *testing.T) {
 	}{
 		{"an ended context", a, ended, good, &providerstest.Budget{}, context.Canceled},
 		{"no transport", New(nil), bg, good, &providerstest.Budget{}, providers.ErrInvalid},
+		{"no round tripper for the token", New(func(string) http.RoundTripper { return nil }), bg, good, &providerstest.Budget{}, providers.ErrInvalid},
 		{"no budget", a, bg, good, nil, providers.ErrInvalid},
 		{"another kind", a, bg, providers.Credential{Kind: contracts.MailboxGmail, AccessToken: providers.NewSecret("tok")}, &providerstest.Budget{}, providers.ErrInvalid},
 		{"no token", a, bg, providers.Credential{Kind: contracts.MailboxOutlook}, &providerstest.Budget{}, providers.ErrInvalid},
@@ -97,7 +100,9 @@ func TestSessionLife(t *testing.T) {
 	}
 
 	life, end := context.WithCancel(bg)
-	s2, _ := New(rt(func(*http.Request) (*http.Response, error) { return nil, errors.New("unreached") })).Open(life, providers.Credential{Kind: contracts.MailboxOutlook, AccessToken: providers.NewSecret("tok")}, &providerstest.Budget{})
+	s2, _ := New(func(string) http.RoundTripper {
+		return rt(func(*http.Request) (*http.Response, error) { return nil, errors.New("unreached") })
+	}).Open(life, providers.Credential{Kind: contracts.MailboxOutlook, AccessToken: providers.NewSecret("tok")}, &providerstest.Budget{})
 	end()
 	for name, call := range map[string]func() error{
 		"live":      func() error { _, err := s2.Live(bg, providers.LiveRequest{Scope: inboxScope}); return err },
@@ -161,19 +166,21 @@ func TestTransportErrors(t *testing.T) {
 	if err := src.transportErr(bg, bg, errors.New("x")); !errors.Is(err, providers.ErrClosed) {
 		t.Fatalf("the session ended: %v", err)
 	}
-	if err := src.readErr(bg); !errors.Is(err, providers.ErrClosed) {
+	if err := src.readErr(bg, errors.New("cut")); !errors.Is(err, providers.ErrClosed) {
 		t.Fatalf("the session ended while reading: %v", err)
 	}
 	ctx, cancel = context.WithCancel(bg)
 	cancel()
-	if err := src.readErr(ctx); !errors.Is(err, context.Canceled) {
+	if err := src.readErr(ctx, errors.New("cut")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the step ended while reading: %v", err)
 	}
 	// A refused charge sends nothing.
 	b := &providerstest.Budget{}
 	b.Refuse(errors.New("no budget"))
 	sent := false
-	s3, _ := New(rt(func(*http.Request) (*http.Response, error) { sent = true; return nil, nil })).Open(bg, providers.Credential{Kind: contracts.MailboxOutlook, AccessToken: providers.NewSecret("tok")}, b)
+	s3, _ := New(func(string) http.RoundTripper {
+		return rt(func(*http.Request) (*http.Response, error) { sent = true; return nil, nil })
+	}).Open(bg, providers.Credential{Kind: contracts.MailboxOutlook, AccessToken: providers.NewSecret("tok")}, b)
 	if _, err := s3.Folders(bg); err == nil || sent {
 		t.Fatalf("a refused charge: %v, sent %v", err, sent)
 	}
@@ -327,5 +334,91 @@ func TestReceivedAsRead(t *testing.T) {
 	d := received("2026-12-24T10:00:00+02:00")
 	if _, off := d.Zone(); off != 7200 || !d.Equal(time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)) {
 		t.Fatalf("%v", d)
+	}
+}
+
+// The adapter sets no header but Accept and Prefer: the credential is the
+// round tripper's to attach (the egress refuses any other header a caller
+// sets), and so is the encoding.
+func TestOnlyAcceptAndPrefer(t *testing.T) {
+	var got []http.Header
+	page := `{"value":[],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/me/mailFolders/AQMk-inbox==/messages/delta?$deltatoken=x"}`
+	gave := ""
+	a := New(func(token string) http.RoundTripper {
+		gave = token
+		return rt(func(r *http.Request) (*http.Response, error) {
+			got = append(got, r.Header.Clone())
+			body := page
+			switch {
+			case strings.HasSuffix(r.URL.Path, "$value"):
+				body = "mime"
+			case strings.HasSuffix(r.URL.Path, "/delta"):
+			case strings.Contains(r.URL.Path, "/messages/"):
+				body = `{"id":"m","parentFolderId":"AQMk-inbox=="}`
+			case r.URL.Path != "/v1.0/me/mailFolders":
+				body = `{"id":"AQMk-x==","parentFolderId":"AQMk-root=="}`
+			case r.URL.Path == "/v1.0/me/mailFolders":
+				body = `{"value":[]}`
+			}
+			return okBody(strings.NewReader(body), int64(len(body))), nil
+		})
+	})
+	s, err := a.Open(bg, providers.Credential{Kind: contracts.MailboxOutlook, AccessToken: providers.NewSecret("the-token")}, &providerstest.Budget{})
+	if err != nil || gave != "the-token" {
+		t.Fatalf("open: %v, token %q", err, gave)
+	}
+	o := providers.Occurrence{Kind: "outlook", ID: "m"}
+	if _, err := s.Folders(bg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Live(bg, providers.LiveRequest{Scope: inboxScope}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Evidence(bg, inboxScope, []providers.Occurrence{o}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Raw(bg, o, make([]byte, 64)); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1+len(providers.GraphExcludedWellKnown)+3 {
+		t.Fatalf("%d requests", len(got))
+	}
+	for _, h := range got {
+		for k := range h {
+			if k != "Accept" && k != "Prefer" {
+				t.Fatalf("the adapter set %s", k)
+			}
+		}
+	}
+}
+
+// What the transport refuses as past a route's bound (a Failure of
+// OutcomeBounds, as the composition gives the egress's ErrTooLarge), before
+// the answer or while it is read, is each operation's own bound.
+func TestTransportBounds(t *testing.T) {
+	over := &providers.Failure{Outcome: providers.OutcomeBounds}
+	refused := func(*http.Request) (*http.Response, error) { return nil, over }
+	cut := func(*http.Request) (*http.Response, error) {
+		return okBody(&errReader{s: "{", err: over}, -1), nil
+	}
+	o := providers.Occurrence{Kind: "outlook", ID: "m"}
+	for name, f := range map[string]rt{"refused": refused, "cut": cut} {
+		s := openOn(t, f)
+		if _, err := s.Raw(bg, o, make([]byte, 64)); !errors.Is(err, providers.ErrTooLarge) {
+			t.Fatalf("%s raw: %v", name, err)
+		}
+		if _, err := s.Live(bg, providers.LiveRequest{Scope: inboxScope}); !errors.Is(err, providers.ErrPageTooLarge) {
+			t.Fatalf("%s page: %v", name, err)
+		}
+		if ev, err := s.Evidence(bg, inboxScope, []providers.Occurrence{o}); err != nil || ev[0].Fact != providers.FactNone {
+			t.Fatalf("%s evidence: %+v %v", name, ev, err)
+		}
+		if l, err := s.Folders(bg); err != nil || l.Complete {
+			// The root listing is cut or refused: incomplete, and the
+			// lookups that follow are refused the same way.
+			if !errors.Is(err, providers.ErrPageTooLarge) {
+				t.Fatalf("%s folders: %+v %v", name, l, err)
+			}
+		}
 	}
 }

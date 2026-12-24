@@ -243,11 +243,11 @@ func TestT207Capabilities(t *testing.T) {
 		t.Fatal("the compiled evidences are not the record's assumption")
 	}
 	srv := graphtest.New(t)
-	on := New(srv.Transport())
+	on := New(srv.Bearer)
 	if c := on.Capabilities(); c != (providers.Capabilities{NotFoundIsEvidence: NotFoundIsEvidence, WellKnownIsEvidence: WellKnownIsEvidence}) {
 		t.Fatalf("%+v", c)
 	}
-	off := New(srv.Transport())
+	off := New(srv.Bearer)
 	off.caps = providers.Capabilities{}
 	o := providers.Occurrence{Kind: "outlook", ID: srv.Deliver("junkemail", at, []byte("m"))}
 	gone := providers.Occurrence{Kind: "outlook", ID: srv.Deliver("inbox", at, []byte("m"))}

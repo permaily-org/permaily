@@ -94,7 +94,6 @@ func TestBindFolders(t *testing.T) {
 		{"https://graph.microsoft.com/v1.0/me/mailFolders?%24skip=10&%24top=100&includeHiddenFolders=false", "", "includeHiddenFolders=false&$top=100&$skip=10"},
 		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=999999999", "", "includeHiddenFolders=false&$top=100&$skip=999999999"},
 		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skiptoken=abc", "", "includeHiddenFolders=false&$top=100&$skiptoken=abc"},
-		{"https://graph.microsoft.com/v1.0/me/mailfolders/" + folder + "/childfolders?$skip=3", folder, "includeHiddenFolders=false&$top=100&$skip=3"},
 		{"https://graph.microsoft.com/v1.0/me/mailFolders/AQMkADNkNAAAgEMAAAA%3D/childFolders?$skip=3&$top=100", folder, "includeHiddenFolders=false&$top=100&$skip=3"},
 	}
 	for _, c := range ok {
@@ -128,6 +127,8 @@ func TestBindFolders(t *testing.T) {
 		{"http://graph.microsoft.com/v1.0/me/mailFolders?$skip=1", ""},
 		{"https://graph.microsoft.com:443/v1.0/me/mailFolders?$skip=1", ""},
 		{root + "?$skip=1#x", ""},
+		{"https://graph.microsoft.com/v1.0/me/mailfolders?$skip=1", ""},                                 // an undocumented spelling
+		{"https://graph.microsoft.com/v1.0/me/mailFolders/" + folder + "/childfolders?$skip=1", folder}, // an undocumented spelling
 		{root + "?$skiptoken=" + strings.Repeat("a", providers.MaxLinkBytes), ""},
 	}
 	for _, c := range refused {

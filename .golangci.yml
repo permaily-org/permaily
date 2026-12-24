@@ -298,9 +298,9 @@ linters:
             - github.com/permaily-org/permaily/internal/contracts
             - github.com/permaily-org/permaily/internal/providers
         graph-translates:
-          # Microsoft Graph's adapter (ADR 0042, pull request 5) reaches Graph only through the RoundTripper it is
-          # given (the egress, composed by pull request 9), never imports the egress, the store or a logger, and
-          # keeps nothing: it translates Graph's answers into internal/providers' values.
+          # Microsoft Graph's adapter (ADR 0042, pull request 5) reaches Graph only through the round tripper its
+          # Bearer gives (the egress's, composed by pull request 9), never imports the egress, the store or a logger,
+          # and keeps nothing: it translates Graph's answers into internal/providers' values.
           files: ["**/internal/providers/graph/*.go", "!$test"]
           list-mode: strict
           allow:

@@ -198,6 +198,9 @@ func (s *source) evidence(ctx context.Context, o providers.Occurrence) (provider
 		rawPath: "/v1.0/me/messages/" + url.PathEscape(o.ID), rawQuery: "$select=parentFolderId",
 		prefer: []string{preferImmutable}, json: true,
 	})
+	if errors.Is(err, providers.ErrPageTooLarge) {
+		return e, nil
+	}
 	if err != nil {
 		return e, err
 	}
@@ -244,6 +247,10 @@ func (s *source) Raw(ctx context.Context, o providers.Occurrence, buf []byte) (p
 		return providers.Fetched{}, providers.ErrInvalid
 	}
 	resp, cancel, a, err := s.send(ctx, request{rawPath: "/v1.0/me/messages/" + url.PathEscape(o.ID) + "/$value", prefer: []string{preferImmutable}})
+	if errors.Is(err, providers.ErrPageTooLarge) {
+		// The transport refused a body announced past its bound.
+		return providers.Fetched{}, providers.ErrTooLarge
+	}
 	if err != nil {
 		return providers.Fetched{}, err
 	}
@@ -272,7 +279,10 @@ func (s *source) Raw(ctx context.Context, o providers.Occurrence, buf []byte) (p
 	}
 	if err != nil || !ended {
 		clear(buf[:n])
-		return providers.Fetched{}, s.readErr(ctx)
+		if err = s.readErr(ctx, err); errors.Is(err, providers.ErrPageTooLarge) {
+			return providers.Fetched{}, providers.ErrTooLarge
+		}
+		return providers.Fetched{}, err
 	}
 	return providers.Fetched{Body: buf[:n:n], Class: providers.ClassUnknown}, nil
 }

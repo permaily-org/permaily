@@ -16,7 +16,7 @@ func TestContract(t *testing.T) {
 		Kind: contracts.MailboxOutlook,
 		New: func(tb testing.TB) (providers.Adapter, providers.Credential, providerstest.Mailbox) {
 			srv := graphtest.New(tb)
-			return New(srv.Transport()), srv.Credential(), srv
+			return New(srv.Bearer), srv.Credential(), srv
 		},
 	})
 }

@@ -34,7 +34,7 @@ func newRig(t *testing.T) *rig {
 
 func rigOn(t *testing.T, srv *graphtest.Server) *rig {
 	t.Helper()
-	r := &rig{t: t, srv: srv, a: New(srv.Transport()), b: &providerstest.Budget{}}
+	r := &rig{t: t, srv: srv, a: New(srv.Bearer), b: &providerstest.Budget{}}
 	r.s = r.open()
 	return r
 }

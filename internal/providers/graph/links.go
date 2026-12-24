@@ -146,7 +146,8 @@ func folderList(parent string) request {
 
 // bindFolders parses a folder listing's @odata.nextLink and binds it to the
 // listing it continues (the root's when parent is "", else parent's
-// childFolders): the documented plain path, and as its query exactly one of
+// childFolders): the documented plain path in its documented spelling,
+// which is the egress's, and as its query exactly one of
 // $skip (a plain decimal of at most 9 digits) and $skiptoken, with $top and
 // includeHiddenFolders only with the very value the request sent ($select is
 // not sent, so never), each once, and nothing else (ADR 0042,
@@ -162,12 +163,12 @@ func bindFolders(link, parent string) (request, error) {
 		return request{}, providers.ErrContinuationRefused
 	}
 	if parent == "" {
-		if !folderName(path) {
+		if path != "mailFolders" {
 			return request{}, providers.ErrContinuationRefused
 		}
 	} else {
 		parts := strings.Split(path, "/")
-		if len(parts) != 3 || !folderName(parts[0]) || (parts[2] != "childFolders" && parts[2] != "childfolders") {
+		if len(parts) != 3 || parts[0] != "mailFolders" || parts[2] != "childFolders" {
 			return request{}, providers.ErrContinuationRefused
 		}
 		if id, err := url.PathUnescape(parts[1]); err != nil || id != parent {

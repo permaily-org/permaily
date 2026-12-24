@@ -3,9 +3,13 @@
 // into the typed facts of internal/providers. It translates and decides
 // nothing: it never says whether a message is stored, kept or deleted.
 //
-// It reaches Graph only through the http.RoundTripper it is given, which in
-// the enclave is the provider egress (internal/providers/egress, pull request
-// 2, composed by pull request 9) and in tests graphtest's played server. It
+// It reaches Graph only through the round tripper its Bearer gives for a
+// step's access token, which in the enclave is the provider egress's
+// (egress.Transport.Bearer, pull request 2, composed by pull request 9): the
+// egress attaches the token once a request has passed its policy, and the
+// adapter sets no credential, encoding or other header but Accept and
+// Prefer. In tests it is graphtest's played server, directly or behind the
+// real egress. It
 // builds every request from a typed operation (a folder id, a message id, a
 // continuation it parsed and bound), never from a URL it was handed, and it
 // checks each of Graph's continuations before it returns one to be stored or
@@ -60,18 +64,27 @@ const Host = "graph.microsoft.com"
 // each call 30 seconds); the egress bounds it too.
 const callTimeout = 30 * time.Second
 
+// Bearer gives the round tripper that sends a step's requests with token
+// attached: egress.Transport.Bearer in the enclave.
+type Bearer func(token string) http.RoundTripper
+
 // Adapter reaches Microsoft Graph. It is safe for concurrent use and holds
 // nothing of any mailbox.
 type Adapter struct {
-	rt   http.RoundTripper
-	caps providers.Capabilities
+	bearer Bearer
+	caps   providers.Capabilities
 }
 
-// New is Graph's adapter over rt: the provider egress in the enclave, a
-// played server's transport in tests. It never follows a redirect, keeps no
-// cookie and sends nothing until a Source asks.
-func New(rt http.RoundTripper) *Adapter {
-	return &Adapter{rt: rt, caps: providers.Capabilities{NotFoundIsEvidence: NotFoundIsEvidence, WellKnownIsEvidence: WellKnownIsEvidence}}
+// New is Graph's adapter over bearer: the provider egress's in the enclave,
+// a played server's in tests. It never follows a redirect, keeps no cookie
+// and sends nothing until a Source asks.
+//
+// The transport's own errors are read as the providers' failures they hold:
+// the composition (pull request 9) gives the egress's refusal as
+// providers.ErrEgressRefused and its answer past a route's bound as a
+// Failure of OutcomeBounds, which each operation reads as its own bound.
+func New(bearer Bearer) *Adapter {
+	return &Adapter{bearer: bearer, caps: providers.Capabilities{NotFoundIsEvidence: NotFoundIsEvidence, WellKnownIsEvidence: WellKnownIsEvidence}}
 }
 
 // Kind is outlook.
@@ -86,10 +99,14 @@ func (a *Adapter) Open(ctx context.Context, c providers.Credential, b providers.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if a.rt == nil || b == nil || c.Kind != contracts.MailboxOutlook || !bearer(c.AccessToken.Reveal()) {
+	if a.bearer == nil || b == nil || c.Kind != contracts.MailboxOutlook || !bearer(c.AccessToken.Reveal()) {
 		return nil, providers.ErrInvalid
 	}
-	return &source{rt: a.rt, token: c.AccessToken, budget: b, life: ctx}, nil
+	rt := a.bearer(c.AccessToken.Reveal())
+	if rt == nil {
+		return nil, providers.ErrInvalid
+	}
+	return &source{rt: rt, budget: b, life: ctx}, nil
 }
 
 // maxBearerBytes bounds the access token, which goes in a header of at most
@@ -111,8 +128,8 @@ func bearer(v string) bool {
 
 // source is one step's reading of one mailbox.
 type source struct {
+	// rt sends with the step's token attached.
 	rt     http.RoundTripper
-	token  providers.Secret
 	budget providers.Budget
 	// life is Open's context: its end closes the session.
 	life context.Context

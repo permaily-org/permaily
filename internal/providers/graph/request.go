@@ -87,8 +87,6 @@ func (s *source) send(ctx context.Context, r request) (*http.Response, context.C
 	cancelAll := func() { stop(); cancel() }
 	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, "https://"+Host+"/", nil) // a constant URL: never fails
 	req.URL = u
-	req.Header.Set("Authorization", "Bearer "+s.token.Reveal())
-	req.Header.Set("Accept-Encoding", "identity")
 	if r.json {
 		req.Header.Set("Accept", "application/json")
 	}
@@ -114,15 +112,20 @@ func (s *source) send(ctx context.Context, r request) (*http.Response, context.C
 }
 
 // transportErr is what a request that got no answer ends with: the step's
-// context's error when it ended, a Failure the transport gave (the egress's
-// refusal), a timeout when the call's own bound passed, and otherwise
-// unavailable. The transport's own error is dropped: it names the URL.
+// context's error when it ended, ErrPageTooLarge for an answer the
+// transport found past its route's bound (each operation reads it as its
+// own bound), another Failure the transport gave (the egress's refusal), a
+// timeout when the call's own bound passed, and otherwise unavailable. The
+// transport's own error is dropped: it names the URL.
 func (s *source) transportErr(ctx, cctx context.Context, err error) error {
 	if e := ctx.Err(); e != nil {
 		return e
 	}
 	if s.life.Err() != nil {
 		return providers.ErrClosed
+	}
+	if overBound(err) {
+		return providers.ErrPageTooLarge
 	}
 	var f *providers.Failure
 	if errors.As(err, &f) {
@@ -134,8 +137,19 @@ func (s *source) transportErr(ctx, cctx context.Context, err error) error {
 	return providers.ErrUnavailable
 }
 
-// readErr is what a body that could not be read whole ends with.
-func (s *source) readErr(ctx context.Context) error {
+// overBound says whether err is the transport's answer past a bound: a
+// Failure of OutcomeBounds.
+func overBound(err error) bool {
+	var f *providers.Failure
+	return errors.As(err, &f) && f.Outcome == providers.OutcomeBounds
+}
+
+// readErr is what a body that could not be read whole ends with:
+// ErrPageTooLarge when the transport cut it at its bound.
+func (s *source) readErr(ctx context.Context, err error) error {
+	if overBound(err) {
+		return providers.ErrPageTooLarge
+	}
 	if e := ctx.Err(); e != nil {
 		return e
 	}
@@ -189,7 +203,7 @@ func (s *source) readJSON(ctx context.Context, resp *http.Response, cancel conte
 		return nil, err
 	}
 	if err != nil {
-		return nil, s.readErr(ctx)
+		return nil, s.readErr(ctx, err)
 	}
 	return b, nil
 }

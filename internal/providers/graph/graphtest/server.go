@@ -162,6 +162,31 @@ func (s *Server) Transport() http.RoundTripper {
 	return t
 }
 
+// Bearer is what the adapter is given in place of the egress's Bearer: a
+// round tripper that sends to the played server with token attached as
+// Authorization, as the egress attaches it once a request passed its policy.
+func (s *Server) Bearer(token string) http.RoundTripper {
+	return bearer{rt: s.Transport(), token: token}
+}
+
+type bearer struct {
+	rt    http.RoundTripper
+	token string
+}
+
+func (b bearer) RoundTrip(req *http.Request) (*http.Response, error) {
+	out := req.Clone(req.Context())
+	out.Header.Set("Authorization", "Bearer "+b.token)
+	return b.rt.RoundTrip(out)
+}
+
+// Addr is the played server's address, which a test's CONNECT proxy tunnels
+// graph.microsoft.com:443 to; Roots its test CA, which verifies its name.
+func (s *Server) Addr() string { return s.ts.Listener.Addr().String() }
+
+// Roots is the test CA that verifies the played server's name.
+func (s *Server) Roots() *x509.CertPool { return s.pool }
+
 // Credential is the credential that opens the mailbox.
 func (s *Server) Credential() providers.Credential {
 	s.mu.Lock()

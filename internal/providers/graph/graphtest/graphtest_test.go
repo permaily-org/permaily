@@ -251,3 +251,20 @@ func TestMailbox(t *testing.T) {
 	es := NewLocalised(t, "xx") // an unknown locale is English
 	_ = es
 }
+
+// Bearer attaches the token, as the egress does, to a clone of the request;
+// Addr and Roots reach and verify the server through a proxy.
+func TestBearer(t *testing.T) {
+	srv := New(t)
+	for tok, want := range map[string]int{AccessToken: http.StatusOK, "wrong": http.StatusUnauthorized} {
+		req, _ := http.NewRequest(http.MethodGet, "https://graph.microsoft.com/v1.0/me/mailFolders", nil)
+		resp, err := srv.Bearer(tok).RoundTrip(req)
+		if err != nil || resp.StatusCode != want || req.Header.Get("Authorization") != "" {
+			t.Fatalf("%s: %v %v", tok, resp, err)
+		}
+		resp.Body.Close()
+	}
+	if srv.Addr() == "" || srv.Roots() == nil {
+		t.Fatal("no address or roots")
+	}
+}
