@@ -47,6 +47,8 @@ func TestTheReauthNoticesFacts(t *testing.T) {
 		func(n *Notice) { n.Facts.Reason = "" },
 		func(n *Notice) { n.Facts.Reason = ReauthIMAPDisabled }, // Gmail
 		func(n *Notice) { n.Facts.Mailbox = "mbx_A" },
+		func(n *Notice) { n.Facts.Mailbox = "mbx_AAAAAAAAAAAAAAAAAAAAAAAAAA" },
+		func(n *Notice) { n.Facts.Mailbox = "box_aaaaaaaaaaaaaaaaaaaaaaaaaa" },
 		func(n *Notice) { n.Facts.Break = "x" },
 		func(n *Notice) { n.Key = Key("acc_ana2", KindMailboxNeedsReauth, "other") },
 		func(n *Notice) { n.Facts.Vendor = "claude.ai" },
