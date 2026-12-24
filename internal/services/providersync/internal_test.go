@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/store"
@@ -366,5 +367,121 @@ func TestThePoolWakesAWaiter(t *testing.T) {
 	held[0]()
 	if err := <-got; err != nil {
 		t.Fatalf("a waiter was not woken: %v", err)
+	}
+}
+
+// stubImporter answers a step's claim calls as a test sets them.
+type stubImporter struct {
+	mailboxes.Importer
+	read     func() (*mailboxes.ProviderClaim, error)
+	claim    []func() (*mailboxes.ProviderClaim, error)
+	transit  error
+	finish   error
+	finished int
+}
+
+func (s *stubImporter) Read(context.Context, mailboxes.ProviderBox, providers.Occurrence) (*mailboxes.ProviderClaim, error) {
+	return s.read()
+}
+
+func (s *stubImporter) Claim(context.Context, mailboxes.ProviderBox, providers.Occurrence) (*mailboxes.ProviderClaim, error) {
+	f := s.claim[0]
+	if len(s.claim) > 1 {
+		s.claim = s.claim[1:]
+	}
+	return f()
+}
+
+func (s *stubImporter) Transit(_ context.Context, _ mailboxes.ProviderBox, c *mailboxes.ProviderClaim, w mailboxes.ClaimWrite) error {
+	if s.transit != nil {
+		return s.transit
+	}
+	c.State = w.To
+	return nil
+}
+
+func (s *stubImporter) Finish(context.Context, mailboxes.ProviderBox, *mailboxes.ProviderClaim) error {
+	s.finished++
+	return s.finish
+}
+
+// stepOf is a step of a Gmail mailbox over imp, its deadline a minute away.
+func stepOf(t *testing.T, imp mailboxes.Importer) *step {
+	clock := &manualClock{now: time.Unix(1_800_000_000, 0)}
+	e := &Engine{cfg: Config{Importer: imp}, clock: clock, counts: map[string]int64{}}
+	ctx, cancel := withDeadline(context.Background(), clock, clock.Now().Add(time.Minute))
+	t.Cleanup(cancel)
+	return &step{e: e, ctx: ctx, kind: contracts.MailboxGmail, ps: &pollState{}}
+}
+
+// The effect order's answers to every claim the service can hand back.
+func TestTheClaimsAnswers(t *testing.T) {
+	o := providers.Occurrence{Kind: contracts.MailboxGmail, ID: "m1"}
+	claim := func(c mailboxes.ProviderClaim) func() (*mailboxes.ProviderClaim, error) {
+		return func() (*mailboxes.ProviderClaim, error) { cc := c; return &cc, nil }
+	}
+	fails := func(err error) func() (*mailboxes.ProviderClaim, error) {
+		return func() (*mailboxes.ProviderClaim, error) { return nil, err }
+	}
+	sentinel := errors.New("the store failed")
+	for _, c := range []struct {
+		name     string
+		imp      *stubImporter
+		op       op
+		terminal bool
+		opened   bool
+		err      error
+	}{
+		{"a check of no claim", &stubImporter{read: fails(store.ErrNotFound)}, opCheck, true, false, nil},
+		{"a check of a claim the person deleted", &stubImporter{read: claim(mailboxes.ProviderClaim{State: mailboxes.ClaimStored, Deleted: true})}, opCheck, true, false, nil},
+		{"a check of a gone claim", &stubImporter{read: claim(mailboxes.ProviderClaim{State: mailboxes.ClaimGone})}, opCheck, true, false, nil},
+		{"a check whose read fails", &stubImporter{read: fails(sentinel)}, opCheck, false, false, sentinel},
+		{"a check near expiry", &stubImporter{read: claim(mailboxes.ProviderClaim{State: mailboxes.ClaimStored}), transit: mailboxes.ErrClaimTooOld}, opCheck, true, false, nil},
+		{"a check raced by the person's delete", &stubImporter{read: claim(mailboxes.ProviderClaim{State: mailboxes.ClaimStored, Deleted: false}), transit: store.ErrConflict}, opCheck, false, false, errWait},
+		{"a check refused", &stubImporter{read: claim(mailboxes.ProviderClaim{State: mailboxes.ClaimStored}), transit: mailboxes.ErrTransition}, opCheck, false, false, mailboxes.ErrTransition},
+		{"an import of a younger claim", &stubImporter{claim: []func() (*mailboxes.ProviderClaim, error){fails(inbox.ErrClaimed)}}, opImport, false, false, errWait},
+		{"an import near expiry", &stubImporter{claim: []func() (*mailboxes.ProviderClaim, error){fails(mailboxes.ErrClaimTooOld)}}, opImport, true, false, nil},
+		{"an import whose claim fails", &stubImporter{claim: []func() (*mailboxes.ProviderClaim, error){fails(sentinel)}}, opImport, false, false, sentinel},
+		{"an import held by the person's delete", &stubImporter{claim: []func() (*mailboxes.ProviderClaim, error){claim(mailboxes.ProviderClaim{Acquired: mailboxes.HeldDeleted})}}, opImport, true, false, nil},
+		{"an import that finishes a stale deletion first", &stubImporter{claim: []func() (*mailboxes.ProviderClaim, error){
+			claim(mailboxes.ProviderClaim{Acquired: mailboxes.HeldDeleting, State: mailboxes.ClaimDeleting}),
+			claim(mailboxes.ProviderClaim{Acquired: mailboxes.AcquiredFresh, State: mailboxes.ClaimImporting}),
+		}}, opImport, false, true, nil},
+		{"an import whose stale finish fails", &stubImporter{finish: sentinel, claim: []func() (*mailboxes.ProviderClaim, error){claim(mailboxes.ProviderClaim{Acquired: mailboxes.HeldDeleting})}}, opImport, false, false, sentinel},
+		{"an import that meets deletions twice", &stubImporter{claim: []func() (*mailboxes.ProviderClaim, error){claim(mailboxes.ProviderClaim{Acquired: mailboxes.HeldDeleting})}}, opImport, false, false, errWait},
+		{"a check that takes a stale check over", &stubImporter{read: claim(mailboxes.ProviderClaim{State: mailboxes.ClaimChecking}), claim: []func() (*mailboxes.ProviderClaim, error){claim(mailboxes.ProviderClaim{Acquired: mailboxes.AcquiredCheck, State: mailboxes.ClaimChecking})}}, opCheck, false, true, nil},
+		{"a check that finishes a stale deletion", &stubImporter{read: claim(mailboxes.ProviderClaim{State: mailboxes.ClaimDeleting}), claim: []func() (*mailboxes.ProviderClaim, error){claim(mailboxes.ProviderClaim{Acquired: mailboxes.HeldDeleting})}}, opCheck, true, false, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := stepOf(t, c.imp)
+			w := &work{o: o, op: c.op, pass: passUnit}
+			err := st.open(w)
+			if !errors.Is(err, c.err) || w.terminal != c.terminal || w.opened != c.opened {
+				t.Fatalf("err %v terminal %v opened %v", err, w.terminal, w.opened)
+			}
+		})
+	}
+	// A rejection of a claim not acquired for import; a refused write read
+	// again and found the person's.
+	st := stepOf(t, &stubImporter{read: claim(mailboxes.ProviderClaim{Deleted: true})})
+	w := &work{o: o, op: opImport, c: &mailboxes.ProviderClaim{State: mailboxes.ClaimStored}}
+	if err := st.reject(w, mailboxes.ClaimGone, ""); !errors.Is(err, mailboxes.ErrTransition) {
+		t.Fatalf("a rejection of a stored claim: %v", err)
+	}
+	if err := st.refused(w, mailboxes.ErrTransition); err != nil || !w.terminal {
+		t.Fatalf("a write refused for the person's delete: %v %v", err, w.terminal)
+	}
+	if err := st.refused(w, sentinel); !errors.Is(err, sentinel) {
+		t.Fatal("another error passed through")
+	}
+	st2 := stepOf(t, &stubImporter{transit: sentinel})
+	w2 := &work{o: o, op: opImport, c: &mailboxes.ProviderClaim{State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredStale}}
+	if err := st2.reject(w2, mailboxes.ClaimGone, ""); !errors.Is(err, sentinel) {
+		t.Fatalf("a rejection whose write fails: %v", err)
+	}
+	st3 := stepOf(t, &stubImporter{finish: sentinel})
+	w3 := &work{o: o, op: opImport, c: &mailboxes.ProviderClaim{State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredStale}}
+	if err := st3.reject(w3, mailboxes.ClaimGone, ""); !errors.Is(err, sentinel) {
+		t.Fatalf("a rejection whose finish fails: %v", err)
 	}
 }

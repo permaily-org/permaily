@@ -200,11 +200,11 @@ func (st *step) maybeEndPhase(enumerated bool) {
 	defer st.mu.Unlock()
 	s := st.sync
 	if s.Phase == PhaseResyncing && enumerated && s.Reconcile == nil {
-		s.Phase = s.PhaseBefore
+		s.Phase, s.PhaseBefore = s.PhaseBefore, ""
 		if s.Phase == "" {
+			// A state written resyncing without the phase before it.
 			s.Phase = PhaseSyncing
 		}
-		s.PhaseBefore = ""
 		s.Resync = nil
 		st.dirty = true
 	}

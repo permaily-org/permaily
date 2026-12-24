@@ -649,9 +649,6 @@ func (st *step) openAway(a *awayItem) error {
 
 // claimByKey reads the provider claim at key: List from just before it.
 func (st *step) claimByKey(key string) (*mailboxes.ProviderClaim, error) {
-	if len(key) < 2 {
-		return nil, nil
-	}
 	before := key[:len(key)-1] + string(key[len(key)-1]-1) + "~"
 	page, err := st.e.cfg.Importer.List(st.ctx, st.box, "", before, 1)
 	if err != nil {
@@ -671,9 +668,6 @@ func (st *step) passAdvance(items []*awayItem) {
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.sync.Away == nil {
-		return
-	}
 	for _, a := range items {
 		if !a.done && (a.w == nil || !a.w.terminal) {
 			return
@@ -693,11 +687,11 @@ const (
 // first, one request at a time; a side with nothing left leaves its turns
 // to the other (K4, N2).
 type turns struct {
-	mu      sync.Mutex
-	cond    *sync.Cond
-	turn    int
-	active  [2]bool
-	busy    bool
+	mu     sync.Mutex
+	cond   *sync.Cond
+	turn   int
+	active [2]bool
+	busy   bool
 }
 
 func newTurns(pass, live bool) *turns {

@@ -537,3 +537,51 @@ func TestAStrandedDeletionInAVanishedFolder(t *testing.T) {
 		t.Fatalf("%d copies: the stranded deletion was not finished", n)
 	}
 }
+
+// IMAP: a slice answer with no message whose next UID and mod-sequence
+// moved (messages appended and expunged between two polls) moves the
+// folder's cursor with them.
+func TestIMAPTheCursorFollowsAnEmptyAnswer(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	var inbox uint32
+	for _, c := range readFolds(w, a, id) {
+		if c.Name == "INBOX" {
+			inbox = c.UIDNext
+		}
+	}
+	w.hooks.set(func(h *hooks) {
+		h.live = func(src providers.Source, ctx ctxT, r providers.LiveRequest) (providers.Page, error) {
+			if r.Scope.Folder != "INBOX" {
+				return src.Live(ctx, r)
+			}
+			return providers.Page{Done: true, Next: providers.Position{UIDValidity: r.From.UIDValidity, UIDNext: inbox + 3},
+				Head: providers.Position{UIDValidity: r.From.UIDValidity, UIDNext: inbox + 5, ModSeq: 777}}, nil
+		}
+	})
+	w.poll(a, id)
+	for _, c := range readFolds(w, a, id) {
+		if c.Name == "INBOX" && (c.UIDNext != inbox+5 || c.HighestModSeq != 777) {
+			t.Fatalf("cursor %d mod-sequence %d", c.UIDNext, c.HighestModSeq)
+		}
+	}
+}
+
+// An IMAP reconciliation that meets a claim a dead worker left importing
+// takes it over and decides it on its own reading (an import among the
+// checks).
+func TestIMAPAReconciliationMeetsAnImport(t *testing.T) {
+	w, a, b, id := imapWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepRaw})
+	done := pollIn(a, id)
+	cut.Wait(t)
+	cut.Fail(providersynctest.ErrCut)
+	<-done
+	// The cursor lost: a reconciliation of every claim.
+	must(t, w.st.Memory.DeleteEntry(bg, inbox.Partition(id), mailboxes.KeySync))
+	w.clock.Advance(mailboxes.ClaimStale + time.Second)
+	w.settle(b, id, 6)
+	if !w.stored(b, id, o) || len(w.messages(id)) != 1 {
+		t.Fatal("the reconciliation did not decide the stale import")
+	}
+}

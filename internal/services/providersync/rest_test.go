@@ -1255,38 +1255,33 @@ func TestIMAPBackfills(t *testing.T) {
 	a := w.enclave()
 	w.fill()
 	var old []providers.Occurrence
-	for i := range 6 {
+	for i := range 60 {
 		old = append(old, w.fake.Add(t, providerstest.Message(i), w.clock.Now().AddDate(0, 0, -1)))
 	}
 	id := w.connect(a)
 	var mode atomic.Int32
 	w.hooks.set(func(h *hooks) {
 		h.enumerate = func(src providers.Source, ctx ctxT, r providers.EnumerateRequest) (providers.Page, error) {
-			switch mode.Load() {
+			switch mode.Swap(0) {
 			case 1:
-				mode.Store(0)
 				return providers.Page{}, providers.ErrPageTooLarge
 			case 2:
-				mode.Store(0)
 				return providers.Page{}, providers.ErrNotFound
 			case 3:
-				mode.Store(0)
 				return providers.Page{}, providers.ErrReset
 			}
+			r.Limit = min(r.Limit, 5)
 			return src.Enumerate(ctx, r)
 		}
 	})
+	w.poll(a, id) // the baseline
 	for _, m := range []int32{1, 2, 3} {
 		mode.Store(m)
-		w.settle(a, id, 2)
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
 	}
-	w.settle(a, id, 4)
-	for _, o := range old {
-		if !w.stored(a, id, o) && w.claim(a, id, o) != nil && w.claim(a, id, o).State == mailboxes.ClaimStored {
-			t.Fatal("inconsistent")
-		}
-	}
-	if n := len(w.messages(id)); n != 6 {
+	w.settle(a, id, 30)
+	if n := len(w.messages(id)); n != 60 {
 		t.Fatalf("%d copies after the backfill's failures", n)
 	}
 	// A bound reached: history no longer admitted.

@@ -144,9 +144,6 @@ func (st *step) dropOrphans() error {
 // UIDVALIDITY, UIDNEXT and HIGHESTMODSEQ; Graph: a round from the start),
 // then the sync write that sets its cursor (I7).
 func (st *step) baseline(folders []providers.Folder) error {
-	if len(folders) == 0 {
-		return nil
-	}
 	for _, f := range folders {
 		if !st.mayStart() {
 			break
