@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -45,6 +47,25 @@ const MailConnectCallback = "/api/v1/mailboxes/connect/callback"
 // maxConnectBody bounds a connect request's body: an IMAP username and app
 // password, a label and room.
 const maxConnectBody = 4 << 10
+
+// decodeStrict reads exactly one JSON value of the request's body into v,
+// within limit: no field v does not know, and nothing after the value but
+// white space, read through the same bounded reader, so trailing data or a
+// body past limit is invalid_body before anything is done with the value.
+// decodeUpTo, which the older routes use, stops after the first value.
+func decodeStrict(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		writeInvalidBody(w)
+		return false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		writeInvalidBody(w)
+		return false
+	}
+	return true
+}
 
 // ConnectSessions is what the connect routes ask of accounts beyond the
 // session behind a cookie: whether the session that started a connection
@@ -223,7 +244,7 @@ func (k *connector) toConnectAgain(ctx context.Context, c mailboxes.Caller, id s
 func (k *connector) start(w http.ResponseWriter, r *http.Request, who *accounts.Authenticated) {
 	ctx := r.Context()
 	var in contracts.ConnectStart
-	if !decodeUpTo(w, r, &in, maxConnectBody) {
+	if !decodeStrict(w, r, &in, maxConnectBody) {
 		return
 	}
 	if in.Provider != contracts.MailboxGmail && in.Provider != contracts.MailboxOutlook {
@@ -503,7 +524,7 @@ func (k *connector) connectIMAP(w http.ResponseWriter, r *http.Request, who *acc
 		return
 	}
 	var in contracts.ConnectIMAP
-	if !decodeUpTo(w, r, &in, maxConnectBody) {
+	if !decodeStrict(w, r, &in, maxConnectBody) {
 		return
 	}
 	account := providers.IMAPAccount{Host: in.Host, Username: in.Username, AppPassword: providers.NewSecret(in.AppPassword)}
@@ -563,7 +584,7 @@ func (k *connector) reconnectIMAP(w http.ResponseWriter, r *http.Request, who *a
 		return
 	}
 	var in contracts.ReconnectIMAP
-	if !decodeUpTo(w, r, &in, maxConnectBody) {
+	if !decodeStrict(w, r, &in, maxConnectBody) {
 		return
 	}
 	password := providers.NewSecret(in.AppPassword)
@@ -586,13 +607,19 @@ func (k *connector) reconnectIMAP(w http.ResponseWriter, r *http.Request, who *a
 		return
 	}
 	account := providers.IMAPAccount{Host: host, Username: username, AppPassword: password}
+	subject := providers.Subject{Kind: contracts.MailboxIMAP, Host: host, ID: strings.ToLower(username)}
 	if err := k.cfg.IMAP.Login(ctx, account, k.cfg.Budget(contracts.MailboxIMAP)); err != nil {
 		failed(w, r, k.log, loginFailure(err))
 		return
 	}
+	// After the login and before anything is written, as the first
+	// connection (choice 33, T117).
+	if !k.testSubject(subject) {
+		failed(w, r, k.log, contracts.ErrConnectFailed)
+		return
+	}
 	m, err := k.cfg.Provisioner.ReconnectProvider(ctx, c, id, mailboxes.Reconnection{
-		Subject:     providers.Subject{Kind: contracts.MailboxIMAP, Host: host, ID: strings.ToLower(username)},
-		AppPassword: password, Standing: k.standing(who.AccountID, who.Session.ID, who.SignOuts()),
+		Subject: subject, AppPassword: password, Standing: k.standing(who.AccountID, who.Session.ID, who.SignOuts()),
 	})
 	if err != nil {
 		failed(w, r, k.log, err)
@@ -669,7 +696,7 @@ func MailApps(svc MailAppService, cfg providers.Config, log *slog.Logger) http.H
 		})
 		mux.HandleFunc("PUT "+path, func(w http.ResponseWriter, r *http.Request) {
 			var in contracts.ProviderAppSet
-			if !decode(w, r, &in) {
+			if !decodeStrict(w, r, &in, maxConnectBody) {
 				return
 			}
 			if image == "" || in.ClientID != image {

@@ -904,6 +904,7 @@ Where this record left a reading open, pull request 3 ("OAuth as a client, and t
 8. **`gmail_weekly`** is true whenever Gmail is offered: no release compiles the end of Google's testing mode yet.
 9. **The mail secrets** are taken only on the operator's route (`PUT /v1/admin/providers/{google-mail,microsoft-mail}`), never the admin panel, and only for the image's client identifier, so Microsoft's is refused by every release before Outlook's. They are kept in the providers' applications' record under those names, which signing in never reads.
 10. **The exchange sends no `scope`** to the token endpoint, so an omitted `scope` in its answer is the trip's own set.
+11. **After its security review**: the IMAP reconnect holds the test subjects after its login, as the first connection does; and every new route, the operator's included, reads its body as one JSON value and nothing after it within its bound (`decodeStrict`), where the older routes' `decodeUpTo` stops after the first value.
 
 ### What this changes in the estimate
 
