@@ -56,13 +56,25 @@ func composeNotices(n noticesParts) (*composedNotices, error) {
 }
 
 // check is notices.Config.Current: the engine's NoticeCurrent once it is
-// given, else notices.ErrInvalid, the queue's answer with no check.
+// given, else errNoEngine. A dormant image has no engine, yet its queue
+// may read a broken grant's notice an open image queued before a rollback
+// (the code review of #314, 1): refused, it would be deleted while the
+// grant stays noticed, and the person never told of that break. Failing
+// instead, the attempt is tried again on the queue's backoff (a minute,
+// doubling to an hour: about thirty attempts in the notice's day), so the
+// notice waits until an open image's engine checks and sends it, or is
+// dropped unsent at the end of its day; the person then sees the mailbox
+// as needing its connection again in the app, and no mail of that break.
 func (c *composedNotices) check(ctx context.Context, n notices.Notice) (bool, error) {
 	if f := c.current.Load(); f != nil {
 		return (*f)(ctx, n)
 	}
-	return false, notices.ErrInvalid
+	return false, errNoEngine
 }
+
+// errNoEngine is the check of a broken grant's notice in an image with no
+// engine: a failure the queue tries again, never a refusal.
+var errNoEngine = errors.New("notices: no provider engine to check a broken grant's notice")
 
 // checkBy gives the queue the provider engine's check (ADR 0042, "Notices
 // by mail"): the composition calls it once the engine is made.

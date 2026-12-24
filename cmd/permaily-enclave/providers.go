@@ -230,6 +230,9 @@ type composedProviders struct {
 	// mailboxes service's calls to it once it is made.
 	sync providerSync
 	slot *syncSlot
+	// unschedule is a dormant image's Scheduler (dormantScheduler), nil
+	// in an image with an engine.
+	unschedule mailboxes.Scheduler
 	// done is closed once the engine's Run returned (startProviders).
 	done chan struct{}
 	log  *slog.Logger
@@ -300,10 +303,32 @@ func composeProviders(p providersParts) (*composedProviders, error) {
 		GoogleKeys: p.googleKeys, MicrosoftKeys: p.microsoftKeys,
 	})
 	c.trips = &oauth.Trips{Entries: p.entries, Keys: p.keys, Now: p.now}
-	if !p.cfg.Dormant() {
+	if p.cfg.Dormant() {
+		c.unschedule = dormantScheduler{p.entries}
+	} else {
 		c.slot = &syncSlot{}
 	}
 	return c, nil
+}
+
+// dormantScheduler is a dormant image's mailboxes.Scheduler: the one
+// deletion an ended provider mailbox needs, with no engine (the code
+// review of #314, 2). The mailboxes service's sweep deletes the mailbox's
+// index and cleanup entry right after its Unschedule, so a schedule entry
+// left there could never be found again, and it never expires. Schedule
+// writes nothing: a dormant image schedules no poll.
+type dormantScheduler struct{ entries store.Entries }
+
+func (dormantScheduler) Schedule(context.Context, string, contracts.MailboxKind) error { return nil }
+
+// Unschedule deletes the mailbox's schedule entry as the engine's
+// Unschedule does: its due minutes expire.
+func (d dormantScheduler) Unschedule(ctx context.Context, mailbox string) error {
+	err := d.entries.DeleteEntry(ctx, providersync.SchedulePartition(mailbox), mailbox)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // mailboxes sets the mailboxes service's provider fields: the compiled
@@ -315,6 +340,9 @@ func (c *composedProviders) mailboxes(mc *mailboxes.Config) {
 	mc.Providers = c.cfg
 	if c.lookup != nil {
 		mc.ImportAuth = msgauth.ImportDKIM(c.lookup)
+	}
+	if c.unschedule != nil {
+		mc.Scheduler = c.unschedule
 	}
 	if c.slot != nil {
 		mc.Scheduler, mc.Sync = c.slot, c.slot

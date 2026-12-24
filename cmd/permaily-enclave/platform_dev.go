@@ -105,6 +105,38 @@ type platform struct {
 	// providers is reading mail from providers (ADR 0042), composed as in
 	// the enclave over dev mode's provider egress (devMailProviders).
 	providers *composedProviders
+	// stop ends this enclave as SIGTERM ends the image (devStoppable).
+	stop context.CancelFunc
+}
+
+// devNextStop is how run's context reaches the dev enclave it makes: a
+// test ends one enclave of several in the same process (p.stop), as a
+// release ends the instance before it.
+var devNextStop atomic.Pointer[context.CancelFunc]
+
+// devStoppable is run's context in dev mode: ctx, with a stop the next
+// platform made keeps. Enclaves are started one after the other.
+func devStoppable(ctx context.Context) context.Context {
+	ctx, cancel := context.WithCancel(ctx)
+	devNextStop.Store(&cancel)
+	return ctx
+}
+
+// devMailDown, while a test sets it, makes dev mode's outbox refuse every
+// message, as a mail system that is down does.
+var devMailDown atomic.Bool
+
+var errDevMailDown = errors.New("dev mode: the mail system is down")
+
+// devMailer is accounts' Mailer in dev mode: the outbox, unless
+// devMailDown.
+type devMailer struct{ *accounts.Outbox }
+
+func (m devMailer) Send(ctx context.Context, mail accounts.Mail) error {
+	if devMailDown.Load() {
+		return errDevMailDown
+	}
+	return m.Outbox.Send(ctx, mail)
 }
 
 // devAhead is how far the clock of dev mode runs ahead of the real one, in
@@ -479,7 +511,7 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 	if p.accounts, err = accounts.New(accounts.Config{
 		// As in the enclave: only the newest version of an account's record is kept.
 		Records: accountRecords, Entries: mem, Notices: p.notices.svc,
-		Keys: local, Mailer: outbox, AppURL: appURL, SuperAdmin: cfg.superAdmin, Log: log, Now: devClock, Terms: devTermsVersion,
+		Keys: local, Mailer: devMailer{outbox}, AppURL: appURL, SuperAdmin: cfg.superAdmin, Log: log, Now: devClock, Terms: devTermsVersion,
 		Providers: &idp.Client{HTTP: &http.Client{}, RedirectURL: appURL + providerCallback, Now: devClock, Endpoints: providers.Endpoints()},
 	}); err != nil {
 		return nil, err
@@ -599,6 +631,9 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 	p.records = map[string]*store.Anchored{
 		"accounts": accountRecords, "mailboxes": mailboxRecords, "model": modelRecords, "connections": p.connectionRecords, "receipts": chainRecords,
 		"rules": rulesRecords,
+	}
+	if stop := devNextStop.Swap(nil); stop != nil {
+		p.stop = *stop
 	}
 	devPlatforms.add(p)
 	port := cfg.smtpPort

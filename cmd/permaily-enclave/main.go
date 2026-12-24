@@ -250,7 +250,7 @@ func run(cfg config, log *slog.Logger) error {
 	if err := providersStartable(cfg.providers, imageOf(cfg)); err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(devStoppable(context.Background()), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	hosts := router.HostsForDomain(cfg.domain)

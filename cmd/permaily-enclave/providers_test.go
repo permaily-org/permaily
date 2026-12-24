@@ -714,3 +714,39 @@ func TestTheComposedTransportReservesBeforeItDials(t *testing.T) {
 		t.Fatalf("an IMAP dial held %d connection reservations", held)
 	}
 }
+
+// A dormant image has no engine, yet it deletes a provider mailbox's
+// schedule entry when the mailbox ends (the code review of #314, 2): the
+// mailboxes service's sweep drops the index and the cleanup entry after
+// it, so no later repair could find the entry, which never expires. The
+// dormant image's Scheduler is that one deletion: it schedules nothing,
+// shows no reading, and holds nothing.
+func TestTheDormantImageUnschedulesAnEndedMailbox(t *testing.T) {
+	mem := store.NewMemory()
+	c, err := composeProviders(providersParts{cfg: imageProviders(t), dial: (&noDial{}).dial, apps: &testApps{}, entries: mem, keys: rootKeys{"r"}, redirect: "https://app/cb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mc mailboxes.Config
+	c.mailboxes(&mc)
+	if mc.Scheduler == nil || mc.Sync != nil || c.sync != nil || c.pool != nil {
+		t.Fatalf("dormant: scheduler %v, view %v, engine %v, pool %v", mc.Scheduler != nil, mc.Sync != nil, c.sync != nil, c.pool != nil)
+	}
+	id := "mbx_" + strings.Repeat("b", 26)
+	ctx := context.Background()
+	if err := mc.Scheduler.Schedule(ctx, id, contracts.MailboxGmail); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(mem.AllEntries()); n != 0 {
+		t.Fatalf("a dormant image scheduled: %d entries", n)
+	}
+	mem.SetEntry(store.Entry{Partition: providersync.SchedulePartition(id), Key: id, Value: []byte("{}")})
+	for range 2 { // the second finds nothing, as a second enclave's would
+		if err := mc.Scheduler.Unschedule(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(mem.AllEntries()); n != 0 {
+		t.Fatalf("the schedule entry stayed: %d entries", n)
+	}
+}

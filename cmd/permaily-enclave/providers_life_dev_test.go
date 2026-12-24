@@ -37,6 +37,8 @@ import (
 	"github.com/permaily-org/permaily/internal/providers/imap/imaptest"
 	"github.com/permaily-org/permaily/internal/providers/oauth"
 	"github.com/permaily-org/permaily/internal/providers/oauth/oauthtest"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/notices"
 	"github.com/permaily-org/permaily/internal/services/providersync"
 )
 
@@ -601,19 +603,26 @@ func TestT54EveryKindsLife(t *testing.T) {
 }
 
 // T68 (ADR 0042, E2), as far as it goes without a staging instance: an
-// open image's Gmail and IMAP mailboxes, imported; a rollback to the
-// dormant image over the same storage, which composes no engine, polls and
-// connects nothing and reaches no provider, while the person still lists,
-// reads, downloads and deletes their copies; then forward again to an open
-// image, whose engine goes on from where the first left: nothing lost or
-// rewritten, the copy deleted while dormant not copied again, new mail
-// copied.
+// open image's Gmail and IMAP mailboxes, imported, the Gmail grant broken
+// while the mail system is down, so its notice is queued and not sent; a
+// rollback to the dormant image over the same storage, the open one
+// stopped, which composes no engine, polls and connects nothing and
+// reaches no provider, while the person still lists, reads, downloads and
+// deletes their copies. The notice waits there, neither sent nor refused,
+// and the IMAP mailbox the person removes leaves no schedule entry (the
+// code review of #314). Then forward again to an open image, whose engine
+// goes on from where the first left: the notice sent once, the grant
+// mended by connecting again, nothing lost or rewritten, the copy deleted
+// while dormant not copied again, new mail copied. Last, back to dormant,
+// where the person deletes their account: a scan of the storage then finds
+// nothing of it.
 func TestT68RollbackAndForward(t *testing.T) {
+	ctx := context.Background()
 	w := newPlayedWorld(t)
 	a := w.start(t, nil, w.lifeProviders())
 	w.setSecrets(t, a, false)
 	w.auth.Redirect = fmt.Sprintf("https://app.permaily.test:%d%s", a.cfg.port, httpapi.MailConnectCallback)
-	ana, _ := a.signUp("ana@example.org")
+	ana, account := a.signUp("ana@example.org")
 	at := devClock().Add(-3 * 24 * time.Hour)
 	w.gm.Add(t, rawMail("Kept gmail", "kept", at), at)
 	w.gm.Add(t, rawMail("Deleted gmail", "deleted while dormant", at), at)
@@ -626,6 +635,33 @@ func TestT68RollbackAndForward(t *testing.T) {
 		return len(a.messages(ana, gmailBox)) == 2 && len(a.messages(ana, imapBox.ID)) == 1
 	})
 	before := map[string]map[string]string{gmailBox: a.messages(ana, gmailBox), imapBox.ID: a.messages(ana, imapBox.ID)}
+	mem := a.shared.mem
+	scheduled := func(id string) bool {
+		_, err := mem.GetEntry(ctx, providersync.SchedulePartition(id), id)
+		return err == nil
+	}
+	if !scheduled(gmailBox) || !scheduled(imapBox.ID) {
+		t.Fatal("the open image scheduled no poll")
+	}
+
+	// The Gmail grant breaks while the mail system is down: its notice is
+	// queued, its first attempt fails, and the grant is written noticed.
+	const told = "Permaily can't read one of your mailboxes"
+	devMailDown.Store(true)
+	defer devMailDown.Store(false)
+	failed := a.p.notices.status().Failed
+	w.auth.Fault = func(kind contracts.MailboxKind, leg string) *oauthtest.Answer {
+		if kind == contracts.MailboxGmail && leg == oauthtest.LegRefresh {
+			return &oauthtest.Answer{Status: http.StatusBadRequest, Body: `{"error":"invalid_grant"}`}
+		}
+		return nil
+	}
+	devAhead.Add(int64(2 * time.Hour))
+	a.until(t, 8, "the grant broken", func() bool { return a.mailboxState(ana, gmailBox) == contracts.MailboxNeedsReauth })
+	waitFor(t, "the notice's first attempt to fail", func() bool { return a.p.notices.status().Failed > failed })
+	w.auth.Fault = nil
+	a.stop(t)
+	devMailDown.Store(false)
 
 	d := startProviders(t, a.shared, imageProviders(t), nil)
 	if d.p.providers.sync != nil {
@@ -636,7 +672,7 @@ func TestT68RollbackAndForward(t *testing.T) {
 		t.Fatalf("delete while dormant: %d %s", r.code, r.body)
 	}
 	for _, id := range []string{gmailBox, imapBox.ID} {
-		if st := d.mailboxState(ana, id); st != contracts.MailboxProviderOff {
+		if st := d.mailboxState(ana, id); st != contracts.MailboxProviderOff && (id != gmailBox || st != contracts.MailboxNeedsReauth) {
 			t.Errorf("%s while dormant: %s", id, st)
 		}
 		for _, m := range d.messages(ana, id) {
@@ -648,29 +684,184 @@ func TestT68RollbackAndForward(t *testing.T) {
 	if r := d.call(ana, "POST", "/api/v1/mailboxes/connect/start", `{"provider":"gmail","history_days":30,"label":"x"}`); !strings.Contains(r.body, "providers_closed") {
 		t.Fatalf("connecting while dormant: %s", r.body)
 	}
+	// The notice waits: the dormant queue's passes try it, with no engine
+	// to check it, and neither send nor refuse it.
+	for range 3 {
+		devAhead.Add(int64(notices.RetryMax))
+		if err := d.p.notices.svc.Drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st := d.p.notices.status(); d.outboxHas("ana@example.org", told) != 0 || st.Refused != 0 || st.Dropped != 0 || st.Failed < 3 {
+		t.Fatalf("the notice while dormant: sent %d, %+v", d.outboxHas("ana@example.org", told), st)
+	}
+	// The IMAP mailbox removed while dormant leaves no schedule entry.
+	d.confirm(ana, "ana@example.org")
+	if r := d.call(ana, "DELETE", "/api/v1/mailboxes/"+imapBox.ID, ""); r.code >= 300 {
+		t.Fatalf("removing a mailbox while dormant: %d %s", r.code, r.body)
+	}
+	devAhead.Add(int64(mailboxes.SweepGrace + time.Minute))
+	for range 2 {
+		if err := d.p.mailboxes.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scheduled(imapBox.ID) {
+		t.Fatal("the schedule entry of a mailbox removed while dormant stayed")
+	}
+	if !scheduled(gmailBox) {
+		t.Fatal("the dormant image deleted the schedule of a mailbox it kept")
+	}
 	if d.dials.count() != 0 {
 		t.Fatalf("the dormant image dialled %d times", d.dials.count())
 	}
+	d.stop(t)
 
 	b := w.start(t, a.shared, w.lifeProviders())
+	w.auth.Redirect = fmt.Sprintf("https://app.permaily.test:%d%s", b.cfg.port, httpapi.MailConnectCallback)
+	// The notice, checked by the open image's engine, is sent once.
+	for range 2 {
+		if err := b.p.notices.svc.Drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := b.outboxHas("ana@example.org", told); n != 1 {
+		t.Fatalf("the notice queued before the rollback was sent %d times going forward", n)
+	}
+	// Connecting again mends the grant.
+	if again := b.connectOAuth(t, w, ana, contracts.MailboxGmail, w.google, gmailBox); again != gmailBox {
+		t.Fatalf("connecting again: sent to %s", again)
+	}
 	now := devClock()
 	w.gm.Add(t, rawMail("After gmail", "after", now), now)
-	w.im.AddTo("INBOX", rawMail("After imap", "after", now), now)
 	b.until(t, 12, "new mail copied after going forward", func() bool {
 		_, g := b.messages(ana, gmailBox)["After gmail"]
-		_, i := b.messages(ana, imapBox.ID)["After imap"]
-		return g && i
+		return g
 	})
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		b.poll(t)
 	}
-	after := map[string]map[string]string{gmailBox: b.messages(ana, gmailBox), imapBox.ID: b.messages(ana, imapBox.ID)}
-	if _, ok := after[gmailBox]["Deleted gmail"]; ok {
+	after := b.messages(ana, gmailBox)
+	if _, ok := after["Deleted gmail"]; ok {
 		t.Fatal("the copy deleted while dormant was copied again")
 	}
-	if after[gmailBox]["Kept gmail"] != before[gmailBox]["Kept gmail"] || after[imapBox.ID]["Kept imap"] != before[imapBox.ID]["Kept imap"] {
-		t.Fatalf("a copy was lost or rewritten: %v, before %v", after, before)
+	if after["Kept gmail"] != before[gmailBox]["Kept gmail"] {
+		t.Fatalf("a copy was lost or rewritten: %v, before %v", after, before[gmailBox])
 	}
+	if scheduled(imapBox.ID) || b.outboxHas("ana@example.org", told) != 1 {
+		t.Fatal("going forward scheduled the removed mailbox again, or told again")
+	}
+	b.stop(t)
+
+	// Back to dormant, where the person deletes their account: nothing of
+	// it is left in the storage once its day came and the sweep ran.
+	e := startProviders(t, a.shared, imageProviders(t), nil)
+	e.confirm(ana, "ana@example.org")
+	if r := e.call(ana, "POST", "/api/v1/account/delete", ""); r.code != 200 || !strings.Contains(r.body, `"state":"closing"`) {
+		t.Fatalf("deleting the account while dormant: %d %s", r.code, r.body)
+	}
+	devAhead.Add(int64(7*24*time.Hour + time.Minute))
+	operator := "https://api.permaily.test/v1/admin/accounts/" + account
+	for i := 0; e.call(e.browser(), "GET", operator, "").code != 404; i++ {
+		if i > 100 {
+			t.Fatal("the dormant image did not remove the account when its day came")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	devAhead.Add(int64(mailboxes.SweepGrace + time.Minute))
+	for range 2 {
+		if err := e.p.mailboxes.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The account's removal deletes once more what a write under way may
+	// have left (ADR 0030): its receipts and connections, twenty minutes on.
+	devAhead.Add(int64(time.Hour))
+	for i := 0; ; i++ {
+		var left []string
+		for _, l := range leftOf(t, a.shared, account, gmailBox, imapBox.ID) {
+			switch {
+			case l.record && strings.HasPrefix(l.name, "mailboxes-"+account+"@"):
+				// ADR 0026: a removed account's record is its closed list,
+				// kept for good, naming the account and no mailbox.
+				if r, err := mem.GetRecord(ctx, l.name); err != nil || strings.Contains(string(r.Value), gmailBox) || strings.Contains(string(r.Value), imapBox.ID) {
+					left = append(left, "a closed list naming a mailbox: "+l.name)
+				}
+			case strings.HasPrefix(l.name, providersync.PartitionDue) && !l.expires.IsZero() && l.expires.Before(devClock().Add(providersync.DueLife)):
+				// A due minute expires (ADR 0042, G13), as it does after an
+				// open image's Unschedule.
+			default:
+				left = append(left, l.String())
+			}
+		}
+		if len(left) == 0 {
+			break
+		}
+		if i > 100 {
+			t.Fatalf("the storage still holds the deleted account's:\n%s", strings.Join(left, "\n"))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if e.dials.count() != 0 {
+		t.Fatalf("the dormant image dialled %d times", e.dials.count())
+	}
+}
+
+// leftover is what leftOf found: an entry (its partition and key) or a
+// record, or a mailbox's item or messages.
+type leftover struct {
+	record  bool
+	name    string
+	expires time.Time
+}
+
+func (l leftover) String() string {
+	if l.expires.IsZero() {
+		return l.name
+	}
+	return fmt.Sprintf("%s (expires %s)", l.name, l.expires.Format(time.RFC3339))
+}
+
+// leftOf scans dev mode's storage for what names any of ids (an account's
+// and its mailboxes' identifiers, with or without their prefix): entries,
+// records, and the mailboxes' items and messages. Values are sealed, so
+// what names them is their partitions, keys and record names. The anchored
+// commits are not scanned: ADR 0026 keeps their names and hashes for the
+// lock period.
+func leftOf(t *testing.T, s *devStorage, ids ...string) []leftover {
+	t.Helper()
+	var names []string
+	for _, id := range ids {
+		names = append(names, id, id[strings.IndexByte(id, '_')+1:])
+	}
+	holds := func(v string) bool {
+		for _, n := range names {
+			if strings.Contains(v, n) {
+				return true
+			}
+		}
+		return false
+	}
+	var left []leftover
+	for _, e := range s.mem.AllEntries() {
+		if holds(e.Partition) || holds(e.Key) {
+			left = append(left, leftover{name: e.Partition + " " + e.Key, expires: e.ExpiresAt})
+		}
+	}
+	for _, r := range s.mem.RecordNames() {
+		if holds(r) {
+			left = append(left, leftover{record: true, name: r})
+		}
+	}
+	for _, id := range ids[1:] {
+		if m, err := s.mem.GetMailbox(context.Background(), id); err == nil && m != nil {
+			left = append(left, leftover{name: "the item of " + id})
+		}
+		if msgs, err := s.mem.ListMessages(context.Background(), id, 100, ""); err == nil && len(msgs) > 0 {
+			left = append(left, leftover{name: fmt.Sprintf("%d messages of %s", len(msgs), id)})
+		}
+	}
+	return left
 }
 
 // bigMail is a message of about size bytes of text.

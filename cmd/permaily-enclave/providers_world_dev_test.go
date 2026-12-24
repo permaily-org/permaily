@@ -74,6 +74,8 @@ type provWorld struct {
 	logs   *lockedBuffer
 	p      *platform
 	dials  *countingDial
+	// ran is closed once the enclave's run returned (stop).
+	ran chan struct{}
 	// headers are put before every message connectProvider imports.
 	headers string
 }
@@ -129,9 +131,10 @@ func startProvidersLookup(t *testing.T, shared *devStorage, pc providers.Config,
 			setup(&cfg)
 		}
 	}
-	w := &provWorld{t: t, cfg: cfg, shared: shared, logs: &lockedBuffer{}, dials: dials}
+	w := &provWorld{t: t, cfg: cfg, shared: shared, logs: &lockedBuffer{}, dials: dials, ran: make(chan struct{})}
 	before := len(devPlatforms.all())
 	go func() {
+		defer close(w.ran)
 		_ = run(cfg, slog.New(slog.NewJSONHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	}()
 	for i := 0; ; i++ {
@@ -145,6 +148,18 @@ func startProvidersLookup(t *testing.T, shared *devStorage, pc providers.Config,
 		time.Sleep(10 * time.Millisecond)
 	}
 	return w
+}
+
+// stop ends the enclave as SIGTERM ends the image, and waits for its run
+// to return: what a release does to the instance before it.
+func (w *provWorld) stop(t *testing.T) {
+	t.Helper()
+	w.p.stop()
+	select {
+	case <-w.ran:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the enclave did not stop")
+	}
 }
 
 type provBrowser struct{ jar http.CookieJar }

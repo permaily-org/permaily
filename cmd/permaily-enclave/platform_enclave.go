@@ -104,6 +104,9 @@ type platform struct {
 // host's vendor egress alone, and has no flag that names another.
 type devConfig struct{}
 
+// devStoppable is run's context: in the enclave, only a signal ends it.
+func devStoppable(ctx context.Context) context.Context { return ctx }
+
 func devFlags(*flag.FlagSet, *devConfig) {}
 
 // defaultSuperAdmin is empty in the enclave: the super admin's address is
