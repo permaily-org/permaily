@@ -4,12 +4,16 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/providerstest"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/services/providersync"
+	"github.com/permaily-org/permaily/internal/services/providersync/providersynctest"
+	"github.com/permaily-org/permaily/internal/store"
 )
 
 // The review of #310 (F1 to F16): each finding's failing test.
@@ -79,3 +83,31 @@ func TestF12APanicEndsOneStepOnly(t *testing.T) {
 	}
 }
 
+// F2: Gmail's backfill passes over finished claims only. A claim a dead
+// worker left importing is finished (its own unit resumed, or taken over
+// once stale), and the backfill does not end while it is unfinished.
+func TestF2TheBackfillLeavesNoUnfinishedClaim(t *testing.T) {
+	w := newWorld(t, contracts.MailboxGmail)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().Add(-48*time.Hour))
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepRaw})
+	done := pollIn(a, id)
+	cut.Wait(t)
+	cut.Fail(providersynctest.ErrCut)
+	<-done
+	if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimImporting {
+		t.Fatalf("claim %+v, want importing", c)
+	}
+	w.clock.Advance(providersync.PollEvery)
+	w.poll(a, id)
+	if s := readSync(w, a, id); !w.stored(a, id, o) && (s.Backfill == nil || s.Backfill.Done) {
+		t.Fatalf("the backfill ended past an importing claim: %+v", s.Backfill)
+	}
+	w.clock.Advance(mailboxes.ClaimStale + time.Second)
+	w.settle(a, id, 3)
+	if !w.stored(a, id, o) {
+		t.Fatalf("an importing claim left behind: %+v", w.claim(a, id, o))
+	}
+}

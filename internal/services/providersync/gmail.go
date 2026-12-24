@@ -259,7 +259,11 @@ func (st *step) gmailList(resync bool) (bool, error) {
 		res, err := st.runUnit(unitRun{
 			scope: scopeName, u: u, start: st.sync.Unit, write: st.writeSyncUnit,
 			items: func(ch providers.Change, c *mailboxes.ProviderClaim, _ bool) *work {
-				if c != nil && c.State != mailboxes.ClaimExcluded && c.State != mailboxes.ClaimGone {
+				// Only a stored claim is passed over: excluded and gone
+				// ones are taken over by the import, and an unfinished one
+				// (importing, checking, deleting) is finished, or waited
+				// for while young, before the page moves on.
+				if c != nil && c.State == mailboxes.ClaimStored {
 					return nil
 				}
 				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}, size: ch.Size}
