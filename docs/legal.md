@@ -64,6 +64,21 @@ Places that depend on something not confirmed. Each is a comment in the code, ne
 
 - [x] The owner confirmed Florida on 2026-12-12 for the operator’s state, governing law and courts. The existing terms (sections 1 and 14) and privacy page already use these values.
 - [ ] `site/src/config/legal.ts` `OPERATOR`: no postal address (see "No postal address").
+- [ ] Mail from providers (ADR 0042, "The owner's legal gate"): the privacy page's "Mail from Gmail or another provider (not open yet)", the terms' "Mail from a provider" and the subprocessors' row are drafts for the owner's review, each marked in a comment; nothing in them is true for anyone before the opening release. The owner answers the nine questions below and records the determination as a dated section of ADR 0042; the opening release (pull request 10) then compiles its uses, rewrites these texts from "not open yet" to what is open, and changes `TERMS_VERSION`, `domain.TermsVersion` and the web app's version together.
+
+## Mail from providers: the owner's legal gate (ADR 0042)
+
+Gmail and IMAP open together, Outlook later (decisions 13 and 18), and none before the owner records a determination in ADR 0042 and the opening release compiles it (`providers.uses`, `providers.determination`). Until then every release is dormant: no provider mailbox can be connected, and every use of provider mail is closed by the image. The questions, each with what it decides (ADR 0042, "The owner's legal gate"); the suggested answers and what the code already does are in the draft pull request "docs(legal): provider mail, for the owner's review":
+
+1. Uses: which features may use provider mail (it becomes `providers.uses` per kind).
+2. Consent: what is said before the provider's screen, and whether a vendor or a rule needs a further consent naming Gmail data.
+3. Onward transfers to OpenAI, and under what terms.
+4. Onward transfers to vendors a person connects.
+5. Retention: of the copy, claims, receipts that outlive it, backups.
+6. Human access, and how it is said.
+7. Outlook and IMAP: whether IMAP's uses may differ from Gmail's; Outlook's row before its release.
+8. When to ask Google's verification and the CASA assessment.
+9. DKIM lookups of provider mail through the DNS-over-HTTPS resolver (`providers.uses[kind].dkim`).
 
 ## Engineering items
 
