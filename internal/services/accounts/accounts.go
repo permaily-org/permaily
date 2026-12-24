@@ -1364,6 +1364,10 @@ type Authenticated struct {
 	signOuts int
 }
 
+// SignOuts is the session's sign-out generation, which SessionOpen checks
+// again: a trip to connect a mailbox keeps it (ADR 0042, "The trip").
+func (a *Authenticated) SignOuts() int { return a.signOuts }
+
 // Authenticate returns the session of a cookie's value, or ErrUnauthorized.
 func (s *Service) Authenticate(ctx context.Context, cookie string) (*Authenticated, error) {
 	parts := strings.Split(cookie, ".")

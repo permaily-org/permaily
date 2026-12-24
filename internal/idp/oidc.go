@@ -76,9 +76,8 @@ func (c *Client) idToken(ctx context.Context, p Provider, e Endpoints, clientID,
 	return verify(p, e.Issuer, clientID, nonce, token, c.now(), find)
 }
 
-// key returns the provider's key with an identifier. The set is read when
-// there is none or it is old, and once more when it does not hold the
-// identifier (the provider may have changed keys), never twice in keysWait.
+// key returns the provider's key with an identifier, from the set published
+// at address (keySet.get).
 func (c *Client) key(ctx context.Context, address, kid string) (*signingKey, error) {
 	setsLock.Lock()
 	if c.sets == nil {
@@ -90,12 +89,19 @@ func (c *Client) key(ctx context.Context, address, kid string) (*signingKey, err
 		c.sets[address] = set
 	}
 	setsLock.Unlock()
+	return set.get(ctx, c.now(), kid, func(ctx context.Context) (map[string]*signingKey, error) {
+		return c.fetchKeys(ctx, address)
+	})
+}
 
+// get returns the key with an identifier. The set is read when there is none
+// or it is old, and once more when it does not hold the identifier (the
+// provider may have changed keys), never twice in keysWait.
+func (set *keySet) get(ctx context.Context, now time.Time, kid string, fetch func(context.Context) (map[string]*signingKey, error)) (*signingKey, error) {
 	// Held while asking: the sign-ins that wait for the same keys get them
 	// from one request.
 	set.mu.Lock()
 	defer set.mu.Unlock()
-	now := c.now()
 	fresh := set.keys != nil && within(now, set.fetched, keysLife)
 	if key, ok := set.keys[kid]; ok && fresh {
 		return key, nil
@@ -108,7 +114,7 @@ func (c *Client) key(ctx context.Context, address, kid string) (*signingKey, err
 	}
 	before := set.tried
 	set.tried = now
-	keys, err := c.fetchKeys(ctx, address)
+	keys, err := fetch(ctx)
 	if err != nil {
 		// A person who went away in the middle must not make everyone else wait.
 		if ctx.Err() != nil {
