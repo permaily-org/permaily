@@ -333,7 +333,7 @@ Each one has, or must get, a test that tries to break it.
 | Accounts | No log line, and no error passed on, names an address, a code, an account or a session | `TestAccountsAPIInternalErrors`, `TestMailSystemDown`, `TestRefused`, `TestUnreachable` |
 | Accounts | No message leaves while SES says a configuration set applies to what the enclave sends, or does not answer | `TestSendWithWatch`, `TestWatchFailsClosed`, `TestWatchStates`, `TestWatchAddressOfTheDomain`; staging check (2026-11-11), `docs/acceptance.md` |
 | Accounts | A configuration set seen at any time since the enclave started, or a reading that is not recent, fails verification | `TestWatchHistory`, `TestCheckSentMail`, `TestCheckStatusSentMail`, `TestMailStateClean` |
-| Site | No CSP violations and a strict script policy on every page | `site/e2e/a11y.spec.ts` |
+| Site | No CSP violations and a strict script and style policy on every page: no inline style attribute in the built pages or the site's own sources, and no `'unsafe-inline'` | `site/e2e/a11y.spec.ts`, `site/tests/content.test.ts`, `site/tests/csp.test.ts` |
 
 | Storage | A record is written only if nothing was committed for it since it was read, a removal included, and a write that is refused leaves nothing | `TestAnchoredWritesOnlyWhatWasNotChanged`, `TestAnchoredKeepsTheChangesOfTwoEnclaves`, `TestAnchoredDoesNotWriteOverARemoval`, `TestAnchoredMakesARecordOnce`, `TestAnchoredWithJunkAmongTheCommits`, `TestAnchoredOverS3CommitsWithTwoEnclaves`; the limit: `TestAnchoredOverS3CommitsWithADeleteMarkerInBetween` |
 | Accounts | A sign-in started through one enclave ends through the other, once; the table shows nothing of it; a copy put back after it was used ends nothing; an enclave ends nothing made before it started; the tries on a code are counted in each enclave | `TestASignInByMailStartedThroughOneEnclaveEndsThroughTheOther`, `TestAPasskeyCeremonyStartedThroughOneEnclaveEndsThroughTheOther`, `TestATripToAProviderStartedThroughOneEnclaveEndsThroughTheOther`, `TestASignInInProgressEndsOnceThroughTwoEnclaves`, `TestWhatTheTableShowsOfASignInInProgress`, `TestASignInPutBackAfterItWasUsedEndsNothing`, `TestAnEnclaveEndsNoSignInMadeBeforeItStarted`, `TestTheTriesOnACodeAreCountedInEachEnclave`, `TestSealedText` |
@@ -366,7 +366,7 @@ For every change that touches the enclave, the host, auth, storage or the build:
 
 ## TODO
 
-- [ ] Site: move the demos' inline `style` attributes to classes and remove `style-src-attr 'unsafe-inline'` from `site/astro.config.mjs`.
+- [x] Site: move the demos' inline `style` attributes to classes and remove `style-src-attr 'unsafe-inline'` from `site/astro.config.mjs`. Done 2026-12-24 (ADR 0043): the demos hold their final state in classes, and the build moves the style attributes Starlight and Expressive Code write into one hashed `<style>` per page (`site/integrations/csp-inline-hashes.mjs`), so the site's CSP allows no inline style attribute.
 
 ## Reporting vulnerabilities
 

@@ -20,7 +20,7 @@ bun run dev
 | `bun run build` | Clears Astro's content cache, then builds the static site and the docs search into `dist/` |
 | `bun run preview` | Serves `dist/`, to check the real build. Docs search only works here, not in `bun run dev` |
 | `bun run check` | Type-checks pages, components and scripts |
-| `bun run test` | Checks the built pages: metadata, one h1, CSP, structured data, internal links, the release measurement, that every sign-up and log-in link goes to the app, that no page holds a sign-in or sign-up form, and the redirects of the old addresses. It also runs the animation engine against a clock the test controls, with the rests a settled drawing takes between two looks, and checks the emblems of Home's security section: their shapes, how one melts into the next, and the windows a row of mail is shown through |
+| `bun run test` | Checks the built pages: metadata, one h1, CSP (with no inline style attribute anywhere, nor in the site's own sources), structured data, internal links, the release measurement, that every sign-up and log-in link goes to the app, that no page holds a sign-in or sign-up form, and the redirects of the old addresses. It also runs the animation engine against a clock the test controls, with the rests a settled drawing takes between two looks, and checks the emblems of Home's security section: their shapes, how one melts into the next, and the windows a row of mail is shown through |
 | `bun run test:e2e` | axe (WCAG 2.2 AA) and CSP violations in Chromium, desktop and mobile, light and dark, that `/signup/` and `/login/` land in the app (stubbed), that each sentence of Home's hero keeps to one line on a desktop, and, in Home's security section, that picking a feature shows its emblem and only its own words, leaves the drawing's mail as it was and the page under it where it was, and that without the script the first emblem and every feature's words are there. It also checks what keeps Home's drawings cheap: that no move is left waiting when nothing moves, that a drawing out of the window is not drawn and keeps its size, and that a link to a section still lands on it |
 
 Lint and format with Biome from the repo root (`bun run lint`).
@@ -41,7 +41,7 @@ Lint and format with Biome from the repo root (`bun run lint`).
 | `src/styles/global.css` | The reset, layout, type and parts used across pages |
 | `src/config/site.ts` | Every outside link, so each can be changed in one place, including the app's sign-up and sign-in addresses |
 | `src/config/release.ts` | Reads the latest release's PCR0 at build time for the footer |
-| `integrations/csp-inline-hashes.mjs` | Adds hashes for inline scripts Astro's CSP misses (Starlight) |
+| `integrations/csp-inline-hashes.mjs` | Adds hashes for inline scripts Astro's CSP misses (Starlight), and moves the inline style attributes Starlight and Expressive Code write into one hashed `<style>` per page, since the CSP allows none |
 | `src/data/` | Sample mail, sample vendors, logo shapes, the mail providers in the band of logos under Home's hero, and the four features of Home's security section |
 | `src/assets/fonts/` | The bars font of the drawings on Home, made by `scripts/bars-font.py` |
 | `scripts/` | Two tools that are run by hand: `bars-font.py` makes the bars font, and `drawings-cost.mjs` measures what Home's drawings cost a slow phone |

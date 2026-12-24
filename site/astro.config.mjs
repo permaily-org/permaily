@@ -27,7 +27,8 @@ export default defineConfig({
     '/signup': LINKS.signup,
     '/login': LINKS.login,
   },
-  // Astro hashes every inline script and style and emits a CSP <meta> per page.
+  // Astro hashes every inline script and style and emits a CSP <meta> per page. No inline style attribute
+  // is allowed: integrations/csp-inline-hashes.mjs moves the ones Starlight and Expressive Code write.
   // frame-ancestors and the other header-only directives are set by the host (amplify.yml).
   security: {
     csp: {
@@ -42,12 +43,6 @@ export default defineConfig({
       ],
       // Pagefind (docs search) compiles WebAssembly.
       scriptDirective: { resources: ["'self'", "'wasm-unsafe-eval'"] },
-      // <style> elements stay hash-restricted. Inline style attributes (the demos'
-      // custom properties) are allowed through style-src-attr only.
-      // TODO(docs/threat-model.md): move them to classes and drop this exception.
-      styleDirective: {
-        resources: ["'self'", { resource: "'unsafe-inline'", kind: 'attribute' }],
-      },
     },
   },
   // The "Sign up with Google" button takes Google's colours and font from the web app's folder for providers'
