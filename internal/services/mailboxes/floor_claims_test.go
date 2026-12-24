@@ -2777,3 +2777,28 @@ func TestImportsStoreOriginAndDate(t *testing.T) {
 		t.Fatalf("Retain past the deadline: %v", err)
 	}
 }
+
+// TestImportsClaimWritesWithinTheDeadline (T196, found by the fault
+// sweeps): a claim's write is made within the step's deadline whatever its
+// reads before took: a step whose deadline passes during Claim's read
+// writes nothing.
+func TestImportsClaimWritesWithinTheDeadline(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	o := gmailMsg("18a1")
+	var once onlyOnce
+	c.setInterrupt(func(_ context.Context, s store.Step, _, _ string) error {
+		if s == store.StepRead {
+			once.Do(func() { c.clock.add(mailboxes.IngestDeadline) })
+		}
+		return nil
+	})
+	_, err := c.e.Importer().ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	c.setInterrupt(nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a claim past its step's deadline: %v", err)
+	}
+	if _, err := c.e.Importer().Read(ctx, c.step(t), o); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a claim written past the deadline: %v", err)
+	}
+}

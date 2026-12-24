@@ -172,3 +172,69 @@ func (r *fatalRecorder) Fatalf(string, ...any) {
 	// As testing's FailNow, end the goroutine.
 	runtime.Goexit()
 }
+
+// Every call the store wraps can be cut and failed in its caller's
+// goroutine; a call it does not wrap (an item's read) is cut by Interrupt,
+// released, failed or answered ambiguously; a held call whose context ends
+// stays held until released, and then reaches nothing.
+func TestEveryCallCanBeCut(t *testing.T) {
+	ctx := context.Background()
+	s := NewStore(t)
+	m := &store.Message{MailboxID: "mbx_a", ID: "m1", Meta: []byte("meta"), ReceivedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}
+	e := &store.Entry{Partition: part, Key: "k"}
+	for _, c := range []struct {
+		step store.Step
+		key  string
+		call func() error
+	}{
+		{store.StepRead, "k", func() error { _, err := s.GetEntry(ctx, part, "k"); return err }},
+		{store.StepRead, "k", func() error { _, err := s.ListEntries(ctx, part, "k", "", 1); return err }},
+		{store.StepDeleteEntry, "k", func() error { return s.DeleteEntry(ctx, part, "k") }},
+		{store.StepDeleteEntry, "k", func() error { return s.DeleteEntryAt(ctx, e) }},
+		{store.StepItem, "msg#m1", func() error { return s.PutMessage(ctx, m, []byte("raw")) }},
+		{store.StepRaw, "msg#m1", func() error { return s.PutRaw(ctx, m, []byte("raw")) }},
+		{store.StepItem, "msg#m1", func() error { return s.PutItem(ctx, m) }},
+	} {
+		cut := s.Cut(Match{Step: c.step, KeyPrefix: c.key})
+		done := make(chan error, 1)
+		go func() { done <- c.call() }()
+		cut.Wait(t)
+		cut.Fail(ErrCut)
+		if err := <-done; !errors.Is(err, ErrCut) {
+			t.Fatalf("%s: %v", c.step, err)
+		}
+	}
+	if err := s.PutItem(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	// A read the store does not wrap: cut by Interrupt.
+	for _, answer := range []func(*Cut){
+		func(c *Cut) { c.Release() },
+		func(c *Cut) { c.Fail(ErrCut) },
+		func(c *Cut) { c.Ambiguous(ErrCut) },
+	} {
+		cut := s.Cut(Match{Step: store.StepRead, KeyPrefix: "msg#m1"})
+		done := make(chan error, 1)
+		go func() { _, err := s.Item(ctx, "mbx_a", "m1"); done <- err }()
+		cut.Wait(t)
+		answer(cut)
+		<-done
+	}
+	// Held past its context's end: still held, then refused.
+	cctx, cancel := context.WithCancel(ctx)
+	cut := s.Cut(Match{Step: store.StepEntry, KeyPrefix: "held"})
+	done := make(chan error, 1)
+	go func() { done <- s.PutEntry(cctx, &store.Entry{Partition: part, Key: "held"}) }()
+	cut.Wait(t)
+	cancel()
+	runtime.Gosched()
+	select {
+	case err := <-done:
+		t.Fatalf("a held call answered before its release: %v", err)
+	default:
+	}
+	cut.Release()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("a held call whose context ended: %v", err)
+	}
+}

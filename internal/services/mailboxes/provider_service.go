@@ -634,6 +634,11 @@ func (s importer) ClaimAs(ctx context.Context, b ProviderBox, o providers.Occurr
 			now := s.now()
 			c = &ProviderClaim{Occurrence: o, Key: key, State: ClaimImporting, Origin: origin, Date: date}
 			fresh(c, now, b.RetentionDays)
+			// The write within the step's deadline, whatever the reads
+			// before it took (T196).
+			if err := s.inStep(ctx, b); err != nil {
+				return nil, err
+			}
 			if err := s.putClaim(ctx, b, c, 0, time.Time{}); err == nil {
 				c.Acquired = AcquiredNew
 				return c, nil
@@ -719,6 +724,9 @@ func (s importer) ClaimAs(ctx context.Context, b ProviderBox, o providers.Occurr
 			return nil, errNotProviderClaim
 		}
 		acquired := c.Acquired
+		if err := s.inStep(ctx, b); err != nil {
+			return nil, err
+		}
 		if err := s.putClaim(ctx, b, c, e.Version, storedAt); err == nil {
 			c.Acquired = acquired
 			return c, nil
@@ -1062,6 +1070,11 @@ func (s importer) FinishIn(ctx context.Context, b ProviderBox, c *ProviderClaim,
 		return err
 	}
 	if _, err := s.reader.Delete(inbox.MirroredDeletion(ctx), b.Box, []string{c.Message}); err != nil {
+		return err
+	}
+	// The gone write within the step's deadline, whatever the deletion
+	// took (T196): a finish cut there is owed to the next taker.
+	if err := s.inStep(ctx, b); err != nil {
 		return err
 	}
 	next := *c

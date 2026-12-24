@@ -171,6 +171,11 @@ func (s *Store) Count(step store.Step, partition, prefix string) int {
 func (s *Store) interrupt(ctx context.Context, step store.Step, partition, key string) error {
 	s.mu.Lock()
 	s.ops = append(s.ops, Op{Step: step, Partition: partition, Key: key})
+	if ctx.Value(askedKey{}) != nil {
+		// Its cut, if any, was asked in the caller's goroutine (hold).
+		s.mu.Unlock()
+		return nil
+	}
 	var cut *Cut
 	for _, c := range s.cuts {
 		if !c.fired && c.match.matches(step, partition, key) {
@@ -220,15 +225,52 @@ func (s *Store) check(partition, key string, value []byte) {
 	}
 }
 
-// held is the context a call made before its context ended reaches the
-// memory under: one whose end does not cut it short. A call a cut holds
-// stays held until the test releases it, whatever the clock does meanwhile,
-// and a write released after its step's deadline lands, as a request sent
-// before it would (a call made after the deadline never reaches it: late).
-// Without it, store.Memory answers a held call at its context's end, and
-// the held worker runs on beside the test's next moves: a played world
-// that is not the same run every time.
-func held(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
+// hold stops a call a cut names in the caller's goroutine, before the
+// call reaches the memory, until the test releases it, whatever the clock
+// does meanwhile: a worker the test holds stays held (store.Memory, which
+// asks Interrupt in a goroutine of its own, answers a held call when its
+// context ends, so the held worker would run on beside the test's next
+// moves). Released, the call reaches the memory under its own context: one
+// whose context ended meanwhile is refused there, as a request whose
+// context has ended is. The answer's context marks the call as asked, so
+// Interrupt only logs it.
+func (s *Store) hold(ctx context.Context, step store.Step, partition, key string) (context.Context, error) {
+	asked := context.WithValue(ctx, askedKey{}, true)
+	cut := s.match(step, partition, key)
+	if cut == nil {
+		return asked, nil
+	}
+	close(cut.reached)
+	r := <-cut.resume
+	if r.ambiguous {
+		s.mu.Lock()
+		s.ambiguous[partition+"\x00"+key] = r.err
+		s.mu.Unlock()
+		return asked, nil
+	}
+	if r.err != nil {
+		return nil, r.err
+	}
+	return asked, nil
+}
+
+type askedKey struct{}
+
+// match is the cut that stops a call, counting it against every cut.
+func (s *Store) match(step store.Step, partition, key string) *Cut {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.cuts {
+		if !c.fired && c.match.matches(step, partition, key) {
+			c.seen++
+			if c.seen == c.match.Nth {
+				c.fired = true
+				return c
+			}
+		}
+	}
+	return nil
+}
 
 // late logs a call whose context has ended and answers its error; such a
 // call reaches nothing.
@@ -247,7 +289,11 @@ func (s *Store) GetEntry(ctx context.Context, partition, key string) (*store.Ent
 	if err := s.late(ctx, store.StepRead, partition, key); err != nil {
 		return nil, err
 	}
-	return s.Memory.GetEntry(held(ctx), partition, key)
+	ctx, err := s.hold(ctx, store.StepRead, partition, key)
+	if err != nil {
+		return nil, err
+	}
+	return s.Memory.GetEntry(ctx, partition, key)
 }
 
 // ListEntries lists entries.
@@ -255,7 +301,11 @@ func (s *Store) ListEntries(ctx context.Context, partition, prefix, after string
 	if err := s.late(ctx, store.StepRead, partition, prefix); err != nil {
 		return nil, err
 	}
-	return s.Memory.ListEntries(held(ctx), partition, prefix, after, limit)
+	ctx, err := s.hold(ctx, store.StepRead, partition, prefix)
+	if err != nil {
+		return nil, err
+	}
+	return s.Memory.ListEntries(ctx, partition, prefix, after, limit)
 }
 
 // PutEntry checks e for forbidden values, then writes it.
@@ -264,7 +314,11 @@ func (s *Store) PutEntry(ctx context.Context, e *store.Entry) error {
 		return err
 	}
 	s.check(e.Partition, e.Key, e.Value)
-	return s.answer(e.Partition, e.Key, s.Memory.PutEntry(held(ctx), e))
+	ctx, err := s.hold(ctx, store.StepEntry, e.Partition, e.Key)
+	if err != nil {
+		return err
+	}
+	return s.answer(e.Partition, e.Key, s.Memory.PutEntry(ctx, e))
 }
 
 // DeleteEntry deletes an entry.
@@ -272,7 +326,11 @@ func (s *Store) DeleteEntry(ctx context.Context, partition, key string) error {
 	if err := s.late(ctx, store.StepDeleteEntry, partition, key); err != nil {
 		return err
 	}
-	return s.answer(partition, key, s.Memory.DeleteEntry(held(ctx), partition, key))
+	ctx, err := s.hold(ctx, store.StepDeleteEntry, partition, key)
+	if err != nil {
+		return err
+	}
+	return s.answer(partition, key, s.Memory.DeleteEntry(ctx, partition, key))
 }
 
 // DeleteEntryAt deletes an entry as it was read.
@@ -280,7 +338,11 @@ func (s *Store) DeleteEntryAt(ctx context.Context, e *store.Entry) error {
 	if err := s.late(ctx, store.StepDeleteEntry, e.Partition, e.Key); err != nil {
 		return err
 	}
-	return s.answer(e.Partition, e.Key, s.Memory.DeleteEntryAt(held(ctx), e))
+	ctx, err := s.hold(ctx, store.StepDeleteEntry, e.Partition, e.Key)
+	if err != nil {
+		return err
+	}
+	return s.answer(e.Partition, e.Key, s.Memory.DeleteEntryAt(ctx, e))
 }
 
 // PutMessage checks the message's item and raw object for forbidden values,
@@ -290,7 +352,11 @@ func (s *Store) PutMessage(ctx context.Context, m *store.Message, raw []byte) er
 		return err
 	}
 	s.check("mailbox#"+m.MailboxID, "msg#"+m.ID, append(append([]byte(nil), m.Meta...), raw...))
-	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutMessage(held(ctx), m, raw))
+	ctx, err := s.hold(ctx, store.StepItem, "mailbox#"+m.MailboxID, "msg#"+m.ID)
+	if err != nil {
+		return err
+	}
+	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutMessage(ctx, m, raw))
 }
 
 // PutRaw checks the raw object and the item's meta for forbidden values,
@@ -301,7 +367,11 @@ func (s *Store) PutRaw(ctx context.Context, m *store.Message, raw []byte) error 
 		return err
 	}
 	s.check("mailbox#"+m.MailboxID, "msg#"+m.ID, append(append([]byte(nil), m.Meta...), raw...))
-	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutRaw(held(ctx), m, raw))
+	ctx, err := s.hold(ctx, store.StepRaw, "mailbox#"+m.MailboxID, "msg#"+m.ID)
+	if err != nil {
+		return err
+	}
+	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutRaw(ctx, m, raw))
 }
 
 // PutItem checks the item's meta for forbidden values, then writes it: the
@@ -311,7 +381,11 @@ func (s *Store) PutItem(ctx context.Context, m *store.Message) error {
 		return err
 	}
 	s.check("mailbox#"+m.MailboxID, "msg#"+m.ID, m.Meta)
-	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutItem(held(ctx), m))
+	ctx, err := s.hold(ctx, store.StepItem, "mailbox#"+m.MailboxID, "msg#"+m.ID)
+	if err != nil {
+		return err
+	}
+	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutItem(ctx, m))
 }
 
 // ErrCut is an error a test fails a cut call with, when any will do.

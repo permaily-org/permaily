@@ -285,6 +285,13 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 		ps.outcome = providers.OutcomeOff
 		return false
 	}
+	if ctx.Err() != nil {
+		// The step's time passed in its strict reads: no store call after
+		// it (T196); the poll goes on with another step.
+		e.count("step_out_of_time")
+		ps.again = true
+		return ps.takeAgain()
+	}
 	g, err := e.cfg.Grants.Grant(ctx, box)
 	if errors.Is(err, mailboxes.ErrNoGrant) {
 		// needs_reauth ("Connect again"): nothing read, no notice.

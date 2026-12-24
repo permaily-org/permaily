@@ -278,6 +278,11 @@ func (st *step) markGoneFolders() error {
 		case isListed && fe.c.Role == roleGone:
 			fe.c.Role, fe.c.GoneIn = role, ""
 			fe.dirty = true
+		case !isListed && st.caps.NotFoundIsEvidence && fe.c.Role == roleGone && fe.c.GoneIn != running && running != "":
+			// A reconciliation begun after the mark (another reset's) pays
+			// it: the fold# names it.
+			fe.c.GoneIn = running
+			fe.dirty = true
 		case !isListed && st.caps.NotFoundIsEvidence && (fe.c.Role != roleGone || fe.c.GoneIn != running):
 			fe.c.Role, fe.c.GoneIn = roleGone, nonce
 			if err := st.writeFold(fe); err != nil {
@@ -314,9 +319,19 @@ func (st *step) owedResets() error {
 		if err != nil {
 			return err
 		}
-		if fe.c != nil && fe.c.ResetIn != "" && fe.c.ResetIn != running {
-			owed = append(owed, f.Folder)
+		if fe.c == nil || fe.c.ResetIn == "" || fe.c.ResetIn == running {
+			continue
 		}
+		if running != "" {
+			// A reconciliation begun since (by another reset, after this
+			// folder's blank) checks every Graph claim: it pays this debt
+			// too, and the fold# names it (never a restart for each, which
+			// two resets would make for ever).
+			fe.c.ResetIn = running
+			fe.dirty = true
+			continue
+		}
+		owed = append(owed, f.Folder)
 	}
 	if len(owed) == 0 {
 		return nil

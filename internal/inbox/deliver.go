@@ -297,6 +297,12 @@ func (w *Writer) Store(ctx context.Context, b Box, c *Claim, p *Parsed, raw []by
 		MailboxID: b.MailboxID, ID: id, ReceivedAt: c.Seen.ReceivedAt, ExpiresAt: c.Seen.ExpiresAt,
 		Size: len(raw), RetentionDays: c.Seen.RetentionDays, Meta: sealedMeta,
 	}
+	// Every store call is made under a context that has not ended: a
+	// call made after a caller's deadline reaches nothing, and none is
+	// made (ADR 0042, T196, found by its fault sweeps).
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := w.Parts.PutRaw(ctx, m, sealedRaw); err != nil && !errors.Is(err, store.ErrExists) {
 		return err
 	}
@@ -309,11 +315,17 @@ func (w *Writer) Store(ctx context.Context, b Box, c *Claim, p *Parsed, raw []by
 			return err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := w.Parts.PutItem(ctx, m); err != nil {
 		return err
 	}
 	if w.Deleter == nil {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	gone, err := w.Gone(ctx, b, id)
 	if err != nil {
@@ -331,6 +343,9 @@ func (w *Writer) Store(ctx context.Context, b Box, c *Claim, p *Parsed, raw []by
 // putOnce writes a sealed entry at version 0: one there already is an
 // earlier try's of the same delivery.
 func (w *Writer) putOnce(ctx context.Context, b Box, key, purpose, bound string, v any, expires time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	sealed, err := sealJSON(b, v, purpose, bound)
 	if err != nil {
 		return err

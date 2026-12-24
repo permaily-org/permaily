@@ -77,6 +77,9 @@ func (st *step) end() error {
 // and followed by a reset of every scope whose reconciliation checks every
 // claim by its own evidence (choice 54, N1).
 func (st *step) bootstrap() error {
+	if err := st.alive(); err != nil {
+		return err
+	}
 	claims, err := st.e.cfg.Importer.List(st.ctx, st.box, "", "", 1)
 	if err != nil {
 		return err
