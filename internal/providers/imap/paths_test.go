@@ -573,11 +573,11 @@ func TestShapes(t *testing.T) {
 		t.Error("digits")
 	}
 	for v, want := range map[uint32]bool{1: true, 3: true, 7: true, 8: false, 4: false} {
-		if inSet("1:3,7,x,9:y", v) != want {
+		if uidSet("1:3,7,x,9:y,0,0:4").Contains(imap.UID(v)) != want {
 			t.Errorf("in set %d", v)
 		}
 	}
-	if !inSet("5:2", 3) {
+	if !uidSet("5:2").Contains(3) {
 		t.Error("a reversed range")
 	}
 	if _, _, err := uidFetch("1 (UID) (CHANGEDSINCE x)"); err == nil {

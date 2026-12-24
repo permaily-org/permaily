@@ -45,6 +45,17 @@ type Unanswering interface {
 	Unanswer(tb testing.TB) (restore func())
 }
 
+// Contradicting is a Mailbox whose played server can answer a presence
+// check with a result that says two things in one answer: IMAP's ESEARCH
+// with two ALL items, the second naming only what the first left out. With
+// one, the Contract asks that such an answer never says a message that
+// exists is gone.
+type Contradicting interface {
+	// Contradict makes the presence checks after it answer so, until
+	// restore is called.
+	Contradict(tb testing.TB) (restore func())
+}
+
 // Harness makes what the Contract reads: a new, empty played mailbox, and
 // an adapter and a credential that reach it.
 type Harness struct {
@@ -61,7 +72,8 @@ type Harness struct {
 // Raw's bytes exact, in the buffer it was given and never past it; evidence
 // that tells present, excluded and deleted apart, and a deleted message's
 // Raw ErrNotFound; a presence check completed without its result never
-// evidence (Unanswering); a lost position ErrReset; an add-only enumeration;
+// evidence (Unanswering), nor one that says two things (Contradicting); a
+// lost position ErrReset; an add-only enumeration;
 // folders listed and classified; every value within its bounds; every
 // method failing after Close, and Close during a call sending nothing more
 // and answering ErrClosed; and no secret in any error. Every method of
@@ -222,6 +234,23 @@ func Contract(t *testing.T, h Harness) {
 		ev, err = s.Evidence(ctx, m.Scope(), []providers.Occurrence{kept, gone})
 		if err != nil || len(ev) != 2 || ev[0].Fact != providers.FactPresent || ev[1].Fact != providers.FactNotFound {
 			t.Fatalf("answered again: %+v %v", ev, err)
+		}
+	})
+
+	t.Run("an answer that says two things is never evidence", func(t *testing.T) {
+		_, _, m, s, _ := open(t)
+		c, ok := m.(Contradicting)
+		if !ok {
+			t.Skip("the played server cannot contradict itself")
+		}
+		kept := m.Add(t, Message(12), at)
+		gone := m.Add(t, Message(13), at)
+		m.Delete(t, gone)
+		restore := c.Contradict(t)
+		ev, err := s.Evidence(ctx, m.Scope(), []providers.Occurrence{kept, gone})
+		restore()
+		if len(ev) > 0 && ev[0].Fact == providers.FactNotFound {
+			t.Fatalf("a message that exists is gone: %+v (%v)", ev, err)
 		}
 	})
 

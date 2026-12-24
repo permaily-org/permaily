@@ -138,6 +138,7 @@ type Server struct {
 
 	mu         sync.Mutex
 	unanswered bool
+	contradict bool
 	script     func(Command) *Reply
 	editTLS    func(*tls.Config)
 	folders    map[string]*folder
@@ -220,6 +221,22 @@ func (s *Server) Unanswer(testing.TB) (restore func()) {
 	return func() {
 		s.mu.Lock()
 		s.unanswered = false
+		s.mu.Unlock()
+	}
+}
+
+// Contradict makes the host answer each UID SEARCH with a result that says
+// two things, until restore is called: an ESEARCH whose second ALL names
+// only the UIDs asked that the first left out (two SEARCH results without
+// Options.ESearch), which go-imap's client would read as the second alone
+// (providerstest.Contradicting).
+func (s *Server) Contradict(testing.TB) (restore func()) {
+	s.mu.Lock()
+	s.contradict = true
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.contradict = false
 		s.mu.Unlock()
 	}
 }
@@ -446,8 +463,9 @@ func (s *Server) Sessions() (now, most int) {
 // ---- providerstest.Mailbox ----
 
 var (
-	_ providerstest.Mailbox     = (*Server)(nil)
-	_ providerstest.Unanswering = (*Server)(nil)
+	_ providerstest.Mailbox       = (*Server)(nil)
+	_ providerstest.Unanswering   = (*Server)(nil)
+	_ providerstest.Contradicting = (*Server)(nil)
 )
 
 // Scope is INBOX.
