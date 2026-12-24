@@ -177,6 +177,10 @@ const (
 //	HeldStored     found stored, or marked stored at a takeover because the
 //	               message's deletion mark was there: nothing written, nothing
 //	               to do
+//	HeldDeleted    the person deleted the copy (ProviderClaim.Deleted), in
+//	               any state: nothing written, nothing to do; the claim is
+//	               not checked at the provider, imported or ended by
+//	               anything but its expiry (choice 11)
 //	HeldDeleting   found deleting older than ClaimStale: nothing written;
 //	               the caller calls Finish
 //
@@ -191,6 +195,7 @@ const (
 	AcquiredCheck Acquisition = "check"
 	HeldStored    Acquisition = "held_stored"
 	HeldDeleting  Acquisition = "held_deleting"
+	HeldDeleted   Acquisition = "held_deleted"
 )
 
 // MayImport says Claim left the caller an importing claim to read the
@@ -213,6 +218,9 @@ func (c *ProviderClaim) MayImport() bool {
 // over only by Claim. ExcludedWhy is one of the Excluded reasons with
 // excluded, and empty otherwise.
 func (c *ProviderClaim) Allows(w ClaimWrite) error {
+	if c.Deleted {
+		return ErrTransition // the person's deletion holds until the claim expires
+	}
 	if w.To == ClaimExcluded && !slices.Contains([]string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}, w.ExcludedWhy) ||
 		w.To != ClaimExcluded && w.ExcludedWhy != "" {
 		return ErrTransition
@@ -295,14 +303,24 @@ type ProviderClaim struct {
 	ReconciledIn string
 	// Version is the entry's, at which the next transition is written.
 	Version uint64
+	// Deleted says the person deleted the copy (inbox.SeenEntry.Deleted):
+	// whatever State says, the claim is held until it expires. Claim
+	// answers it HeldDeleted and writes nothing; List and Read show it, so
+	// the engine asks the provider nothing about it; Allows refuses every
+	// write; Terminal is true.
+	Deleted bool
 	// Acquired is what Claim found and did; empty from Read and List.
 	Acquired Acquisition
+	// sealed is the claim's value as read, whose members a later release
+	// wrote are kept through the service's writes of it (inbox.SeenEntry's
+	// Kept).
+	sealed inbox.SeenEntry
 }
 
 // Terminal says the claim's effect is done (ADR 0042, "Units and
 // progress"): stored, excluded or gone.
 func (c *ProviderClaim) Terminal() bool {
-	return c.State == ClaimStored || c.State == ClaimExcluded || c.State == ClaimGone
+	return c.Deleted || c.State == ClaimStored || c.State == ClaimExcluded || c.State == ClaimGone
 }
 
 // ClaimWrite is one transition of a claim (Importer.Transit): its new state
