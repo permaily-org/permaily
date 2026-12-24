@@ -369,7 +369,7 @@ For every change that touches the enclave, the host, auth, storage or the build:
 
 ## TODO
 
-- [x] Site: move the demos' inline `style` attributes to classes and remove `style-src-attr 'unsafe-inline'` from `site/astro.config.mjs`. Done 2026-12-24 (ADR 0044): the demos hold their final state in classes, and the build moves the style attributes Starlight and Expressive Code write into one hashed `<style>` per page (`site/integrations/csp-inline-hashes.mjs`), so the site's CSP allows no inline style attribute.
+- [x] Site: move the demos' inline `style` attributes to classes and remove `style-src-attr 'unsafe-inline'` from `site/astro.config.mjs`. Done 2026-12-24 (ADR 0043): the demos hold their final state in classes, and the build moves the style attributes Starlight and Expressive Code write into one hashed `<style>` per page (`site/integrations/csp-inline-hashes.mjs`), so the site's CSP allows no inline style attribute.
 
 ## Reporting vulnerabilities
 
