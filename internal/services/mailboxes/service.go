@@ -84,7 +84,7 @@ type Config struct {
 	// ADR 0042, "States"), for what the person sees of it; nil shows one
 	// that is neither paused, off nor waiting for its grant as syncing.
 	Sync SyncViewer
-	Log       *slog.Logger
+	Log  *slog.Logger
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
 }
@@ -255,6 +255,9 @@ type mailboxDoc struct {
 	CancelledAt    time.Time             `json:"cancelled_at,omitzero"`
 	// Sealed is privateDoc, sealed under the mailbox's key.
 	Sealed []byte `json:"sealed,omitempty"`
+	// extra is what a later release wrote that this one does not know
+	// (keep.go).
+	extra unknown
 }
 
 // privateDoc is what nobody outside the enclave may read of a mailbox: its
@@ -269,6 +272,7 @@ type privateDoc struct {
 	Subject       string     `json:"subject,omitempty"`
 	Display       string     `json:"display,omitempty"`
 	GmailBaseline uint64     `json:"gmail_baseline,omitempty"`
+	extra         unknown
 }
 
 type sourceDoc struct {
@@ -437,12 +441,14 @@ type listDoc struct {
 	State     string      `json:"state"`
 	Mailboxes []listEntry `json:"mailboxes"`
 	Made      []time.Time `json:"made"`
+	extra     unknown
 }
 
 type listEntry struct {
 	ID      string    `json:"id"`
 	Rcpt    string    `json:"rcpt"`
 	AddedAt time.Time `json:"added_at"`
+	extra   unknown
 }
 
 func (l *listDoc) find(id string) (listEntry, bool) {

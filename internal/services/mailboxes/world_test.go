@@ -168,14 +168,22 @@ type enclave struct {
 	records *hooked
 }
 
-func (w *world) enclave() *enclave {
+func (w *world) enclave() *enclave { return w.enclaveWith(nil) }
+
+// enclaveWith is an enclave whose configuration change says what more it
+// has.
+func (w *world) enclaveWith(change func(*mailboxes.Config)) *enclave {
 	w.t.Helper()
 	records := &hooked{Anchored: &store.Anchored{Records: w.mem, Commits: w.commits, OnlyNewest: true, Strict: true, Now: w.clock.now}}
-	s, err := mailboxes.New(mailboxes.Config{
+	cfg := mailboxes.Config{
 		Records: records, Storage: w.mem, Keys: w.keys, Accounts: w.accounts, Notifier: w.notices,
 		Auth: w.auth, Domain: domain, Now: w.clock.now, Providers: w.providers,
 		Log: slog.New(slog.NewJSONHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	})
+	}
+	if change != nil {
+		change(&cfg)
+	}
+	s, err := mailboxes.New(cfg)
 	if err != nil {
 		w.t.Fatal(err)
 	}
