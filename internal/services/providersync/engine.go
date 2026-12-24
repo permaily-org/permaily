@@ -98,7 +98,7 @@ type Engine struct {
 	// logged).
 	limits     map[string]int
 	unreadable map[string]int
-	work   sync.WaitGroup
+	work       sync.WaitGroup
 }
 
 // heldToken is an access token held in memory, never written anywhere.

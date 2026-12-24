@@ -421,24 +421,32 @@ func (c *Client) token(ctx context.Context, endpoint string, form url.Values, b 
 		return nil, providers.ErrUnavailable
 	}
 	defer resp.Body.Close()
+	// The status is the answer first, whatever the body holds or announces:
+	// a throttling or an unavailable provider is never a bound (review of
+	// #304, finding 2's sibling). Only a refusal's code and a success are
+	// read, within MaxTokenAnswer.
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return nil, providers.Throttled(retryAfter(resp.Header.Get("Retry-After")))
+	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized:
+		// RFC 6749, section 5.2: only the code is read, never the words; a
+		// body cut or past its bound says no code.
+		body, err := io.ReadAll(io.LimitReader(resp.Body, MaxTokenAnswer+1))
+		if err == nil && len(body) <= MaxTokenAnswer {
+			if members, ok := jws.Object(body); ok && string(members["error"]) == `"invalid_grant"` {
+				return nil, providers.ErrInvalidGrant
+			}
+		}
+		return nil, providers.ErrUnavailable
+	case resp.StatusCode != http.StatusOK:
+		return nil, providers.ErrUnavailable
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxTokenAnswer+1))
 	switch {
 	case err != nil:
 		return nil, providers.ErrUnavailable
 	case len(body) > MaxTokenAnswer:
 		return nil, providers.ErrBounds
-	case resp.StatusCode == http.StatusTooManyRequests:
-		return nil, providers.Throttled(retryAfter(resp.Header.Get("Retry-After")))
-	case resp.StatusCode >= 500:
-		return nil, providers.ErrUnavailable
-	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized:
-		// RFC 6749, section 5.2: only the code is read, never the words.
-		if members, ok := jws.Object(body); ok && string(members["error"]) == `"invalid_grant"` {
-			return nil, providers.ErrInvalidGrant
-		}
-		return nil, providers.ErrUnavailable
-	case resp.StatusCode != http.StatusOK:
-		return nil, providers.ErrUnavailable
 	}
 	answer, ok := parseToken(body)
 	if !ok {

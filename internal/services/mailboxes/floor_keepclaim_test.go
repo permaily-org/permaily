@@ -18,6 +18,7 @@ import (
 // (ADR 0042, "Launch: one barrier", 1).
 func TestAClaimKeepsWhatALaterReleaseWrote(t *testing.T) {
 	const later = `"x_later":{"from":"a later release"}`
+	const nested = `"x_nested":7`
 	addLater := func(t *testing.T, c *claims, b mailboxes.ProviderBox, o providers.Occurrence) {
 		t.Helper()
 		e := c.claimEntry(t, c.id, c.claimState(t, o).Key)
@@ -26,6 +27,7 @@ func TestAClaimKeepsWhatALaterReleaseWrote(t *testing.T) {
 			t.Fatal(err)
 		}
 		plain = append(plain[:len(plain)-1], []byte(","+later+"}")...)
+		plain = []byte(strings.Replace(string(plain), `"provider":{`, `"provider":{`+nested+",", 1))
 		sealed, err := envelope.SealText(b.Box.Key, plain, envelope.AAD(inbox.PurposeSeen, c.id, e.Key))
 		if err != nil {
 			t.Fatal(err)
@@ -40,7 +42,7 @@ func TestAClaimKeepsWhatALaterReleaseWrote(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(plain), later) || !json.Valid(plain) {
+		if !strings.Contains(string(plain), later) || !strings.Contains(string(plain), nested) || !json.Valid(plain) {
 			t.Fatalf("after %s: %s", after, plain)
 		}
 	}

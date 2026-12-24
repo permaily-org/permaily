@@ -90,4 +90,6 @@ var Scripts = []Script{
 	{"throttle-429", "429 with Retry-After in seconds and code TooManyRequests", docThrottling, Documented},
 	{"retry-after-503", "503 may carry Retry-After", docErrors, Documented},
 	{"graph-403-ca", "403 with a conditional-access challenge (insufficient_claims)", docErrors, Documented},
+	{"hostile-duplicate", "a member that carries meaning named twice, or in another case (code, id, parentFolderId, a link): never documented, read as no fact", docErrors, Undocumented},
+	{"hostile-big-failure", "a failure whose Content-Length announces past every bound: its status and Retry-After are the answer", docErrors + " " + docThrottling, Undocumented},
 }

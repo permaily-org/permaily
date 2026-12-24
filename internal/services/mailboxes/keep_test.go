@@ -54,4 +54,12 @@ func TestKeptWhole(t *testing.T) {
 			t.Errorf("%T read a string", v)
 		}
 	}
+	// The sealed part's nested source keeps a later release's member too.
+	var p privateDoc
+	if err := json.Unmarshal([]byte(`{"address":"a@x","source":{"address":"g@gmail.com","x_source":3}}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := json.Marshal(p); !strings.Contains(string(out), `"x_source":3`) {
+		t.Fatalf("the source lost the later member: %s", out)
+	}
 }

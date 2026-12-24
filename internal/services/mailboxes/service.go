@@ -278,6 +278,7 @@ type privateDoc struct {
 type sourceDoc struct {
 	Address    string    `json:"address"`
 	VerifiedAt time.Time `json:"verified_at"`
+	extra      unknown
 }
 
 // kind is where the record's mail comes from: forwarding for a record

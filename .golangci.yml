@@ -332,6 +332,22 @@ linters:
             - time
             - github.com/permaily-org/permaily/internal/contracts
             - github.com/permaily-org/permaily/internal/providers
+            - github.com/permaily-org/permaily/internal/providers/jsonscan
+        jsonscan-is-a-codec:
+          # The providers' streaming JSON scanner (review of #304): a codec of the standard library alone, under Gmail's
+          # and Graph's answers; it reaches nothing and logs nothing.
+          files: ["**/internal/providers/jsonscan/*.go", "!$test"]
+          list-mode: strict
+          allow:
+            - bufio
+            - bytes
+            - encoding/json
+            - errors
+            - io
+            - strings
+            - unicode
+            - unicode/utf16
+            - unicode/utf8
         provider-gmail-is-closed:
           # Gmail's adapter (ADR 0042, pull request 4) translates and decides nothing: the standard library, the seam
           # and the contracts' kinds; it reaches Google only through the transport it is given (the egress, which it

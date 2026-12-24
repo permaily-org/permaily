@@ -133,3 +133,35 @@ func TestThePlayedServerPagesAndBounds(t *testing.T) {
 		t.Fatalf("profile: %s", body)
 	}
 }
+
+// As the egress (review of #304, finding 2): a failure keeps its status and
+// Retry-After whatever it announces, its body read only to 64 KiB; a
+// success announced past its route's bound is too large. Page tokens are
+// padded to TokenBytes.
+func TestThePlayedEgressKeepsAFailuresStatus(t *testing.T) {
+	s := gmailtest.New(t)
+	bearer := s.Transport().Bearer(gmailtest.AccessToken)
+	var answer gmailtest.Answer
+	s.Configure(func(o *gmailtest.Options) {
+		o.Hook = func(*http.Request) *gmailtest.Answer { a := answer; return &a }
+	})
+	answer = gmailtest.ErrorAnswer(503, "global", "backendError")
+	answer.Header.Set("Retry-After", "120")
+	answer.Body = append(answer.Body, strings.Repeat(" ", 128<<10)...)
+	resp, body, err := get(t, bearer, base+"/profile", nil)
+	if resp == nil || resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "120" || len(body) > 64<<10 || !errors.Is(err, gmailtest.ErrTooLarge) {
+		t.Fatalf("a failure past the error bound: %v %d %v", resp, len(body), err)
+	}
+	answer = gmailtest.Answer{Status: 200, Header: http.Header{"Content-Length": {strconv.Itoa(64<<10 + 1)}}, Body: []byte("{}")}
+	if _, _, err := get(t, bearer, base+"/profile", nil); !errors.Is(err, gmailtest.ErrTooLarge) {
+		t.Fatalf("a success announced past its bound: %v", err)
+	}
+	s.Configure(func(o *gmailtest.Options) { o.Hook, o.TokenBytes = nil, 300 })
+	start := s.Head()
+	s.Add(t, []byte("a"), time.Now())
+	s.Add(t, []byte("b"), time.Now())
+	_, body, err = get(t, bearer, base+"/history?startHistoryId="+strconv.FormatUint(start, 10)+"&maxResults=1", nil)
+	if err != nil || !strings.Contains(body, `"nextPageToken":"`+strings.Repeat("k", 300-4)) {
+		t.Fatalf("a padded token: %s %v", body, err)
+	}
+}

@@ -12,25 +12,41 @@ import (
 // Budget is a providers.Budget that counts what it is charged and, once
 // told to, refuses.
 type Budget struct {
-	mu      sync.Mutex
-	charges int
-	spent   int
-	refuse  error
+	mu       sync.Mutex
+	charges  int
+	spent    int
+	refuse   error
+	onCharge func(n int)
 }
 
 // Charge spends cost, or answers the context's error, or the refusal set.
+// A charge spent then calls the function OnCharge set, outside the lock.
 func (b *Budget) Charge(ctx context.Context, cost int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.refuse != nil {
+		b.mu.Unlock()
 		return b.refuse
 	}
 	b.charges++
 	b.spent += cost
+	n, f := b.charges, b.onCharge
+	b.mu.Unlock()
+	if f != nil {
+		f(n)
+	}
 	return nil
+}
+
+// OnCharge sets f, called with the count of charges spent after each one
+// is spent and before Charge returns: a test acts there, between a charge
+// and its request (a session closed at that instant). Nil removes it.
+func (b *Budget) OnCharge(f func(n int)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.onCharge = f
 }
 
 // Refuse makes every later charge fail with err; nil spends again.

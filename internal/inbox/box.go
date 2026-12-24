@@ -303,6 +303,10 @@ type SeenProvider struct {
 	Folder      string `json:"folder,omitempty"`
 	UIDValidity uint32 `json:"uidvalidity,omitempty"`
 	UID         uint32 `json:"uid,omitempty"`
+
+	// extra is what a later release wrote that this one does not know
+	// (seen_keep.go).
+	extra map[string]json.RawMessage
 }
 
 // The states of a provider claim (SeenEntry.State), mailboxes.ClaimState's

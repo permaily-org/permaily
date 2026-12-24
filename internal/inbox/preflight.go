@@ -23,25 +23,27 @@ var ErrMIMETooComplex = errors.New("inbox: message too complex for its MIME boun
 // before it dropped), a line that starts with SP or HTAB continues the field
 // before it, a field's name is what comes before its first colon with the
 // spaces and tabs around it removed, and a header block ends at an empty
-// line. Every boundary any Content-Type field declares is collected (a
-// multipart type whose parameters do not parse gives the multipart reader
-// an empty boundary, which it refuses, so no part); every line that is an
-// opening delimiter
-// of one of them ("--", the boundary, then only spaces and tabs) counts one
-// entity besides the message itself; and the header block after each counts
-// each line's bytes and three more, never less than walkParts' headerSize.
-// It overcounts (every boundary is taken to be in force everywhere) and
-// never undercounts, so a message it passes is within MaxMIMEParts entities
-// whose header blocks are within MaxHeaderBytes.
+// line. Every boundary parameter of every Content-Type field is collected
+// (a multipart type whose parameters do not parse gives the multipart
+// reader an empty boundary, which it refuses, so no part); every line that
+// is an opening delimiter of one of them ("--", the boundary, then only
+// spaces and tabs) counts one entity besides the message itself; and the
+// header block after each counts each line's bytes and three more, never
+// less than walkParts' headerSize. It overcounts (every boundary is taken to
+// be in force everywhere) and never undercounts, so a message it passes is
+// within MaxMIMEParts entities whose header blocks are within MaxHeaderBytes.
 //
-// A Content-Type field that is not plain refuses the message, because
-// mime.ParseMediaType and go-message's RFC 2047 decoding of parameter
-// values may read in it a boundary this scan does not: any byte but
-// printable ASCII, SP and HTAB, an encoded word ("=?"), an RFC 2231
-// parameter ("*"), a backslash, or a quoted boundary a fold breaks. Its
-// parameters are read across folds as the unfolded value reads them: the
-// name, spaces, "=", spaces and the value, a quoted string or a run of
-// token characters. The top header block's size is msgauth.Preflight's.
+// A Content-Type's parameters are read as mime.ParseMediaType reads them,
+// across folds: the media type up to the first semicolon, then parameters,
+// each after a semicolon, a quoted value followed through its escapes. Only
+// a boundary parameter must be plain, since it alone decides what the
+// parser builds: one in RFC 2231 form, one whose value is an encoded word
+// or holds a backslash, a quoted one a fold breaks, or one with a byte other
+// than SP and HTAB between its semicolon, its name, its "=" and its value
+// refuses the message, because
+// the parser may read in it a boundary this scan would not. Every other
+// parameter may hold anything the parser reads (RFC 2231, encoded words,
+// backslashes, any byte). The top header block's size is msgauth.Preflight's.
 func PreflightMIME(raw []byte) error { return preflightMIME(raw, nil) }
 
 // preflightMIME is PreflightMIME, telling seen each boundary it collects.
@@ -59,9 +61,6 @@ func preflightMIME(raw []byte, seen func(boundary []byte)) error {
 		content := trimLineEnd(line)
 		if inHeader {
 			if len(content) == 0 {
-				if p.on && p.state != paramScan {
-					return ErrMIMETooComplex
-				}
 				inHeader, top, p = false, false, params{}
 				continue
 			}
@@ -72,9 +71,6 @@ func preflightMIME(raw []byte, seen func(boundary []byte)) error {
 			}
 			value := content
 			if content[0] != ' ' && content[0] != '\t' {
-				if p.on && p.state != paramScan {
-					return ErrMIMETooComplex
-				}
 				p = params{}
 				colon := bytes.IndexByte(content, ':')
 				if colon < 0 || !bytes.EqualFold(bytes.Trim(content[:colon], " \t"), []byte("content-type")) {
@@ -109,69 +105,115 @@ func trimLineEnd(line []byte) []byte {
 // The states of a Content-Type field's parameter scan, carried across its
 // lines (a fold reads as a space).
 const (
-	paramScan  = iota // looking for "boundary"
-	paramName         // after "boundary": spaces, then "="
-	paramValue        // after "=": spaces, then the value
+	paramType   = iota // the media type, up to the first semicolon
+	paramStart         // after a semicolon: spaces, then a parameter's name
+	paramOther         // inside another parameter's name or token value
+	paramQuoted        // inside another parameter's quoted value
+	paramName          // after "boundary": spaces, then "="
+	paramValue         // after "=": spaces, then the value
 )
 
 // params is the scan of one Content-Type field.
 type params struct {
-	on    bool
-	state int
+	on      bool
+	state   int
+	escaped bool // the byte before, in a quoted value, was a backslash
+	odd     bool // since the semicolon, a byte mime may read as white space
 }
+
+// plainSpace is SP or HTAB.
+func plainSpace(c byte) bool { return c == ' ' || c == '\t' }
+
+// oddSpace is a byte that is not plain but may be, or begin, what
+// mime.ParseMediaType trims as white space (unicode.IsSpace): VT, FF, CR,
+// and any byte of a multi-byte character.
+func oddSpace(c byte) bool { return c == '\v' || c == '\f' || c == '\r' || c >= 0x80 }
 
 // read scans one line of a Content-Type field's value, adding to bs every
 // boundary parameter's value, and gives back how many bs holds.
 func (p *params) read(line []byte, bs *[MaxMIMEParts][]byte, n int, seen func([]byte)) (int, error) {
-	for _, c := range line {
-		if (c < 0x21 || c > 0x7e) && c != ' ' && c != '\t' || c == '*' || c == '\\' {
-			return n, ErrMIMETooComplex
-		}
-	}
-	if bytes.Contains(line, []byte("=?")) {
-		return n, ErrMIMETooComplex
-	}
 	const name = "boundary"
 	for i := 0; i < len(line); {
+		c := line[i]
 		switch p.state {
-		case paramScan:
-			if len(line)-i >= len(name) && bytes.EqualFold(line[i:i+len(name)], []byte(name)) {
+		case paramType:
+			if c == ';' {
+				p.state, p.odd = paramStart, false
+			}
+			i++
+		case paramStart:
+			switch {
+			case plainSpace(c):
+				i++
+			case oddSpace(c):
+				p.odd, i = true, i+1
+			case len(line)-i >= len(name) && bytes.EqualFold(line[i:i+len(name)], []byte(name)):
+				if p.odd {
+					return n, ErrMIMETooComplex // white space mime may trim before a boundary
+				}
 				p.state, i = paramName, i+len(name)
-				continue
+			default:
+				p.state = paramOther
+			}
+		case paramOther:
+			switch c {
+			case ';':
+				p.state, p.odd = paramStart, false
+			case '"':
+				p.state, p.escaped = paramQuoted, false
+			}
+			i++
+		case paramQuoted:
+			switch {
+			case p.escaped:
+				p.escaped = false
+			case c == '\\':
+				p.escaped = true // a backslash before a quote escapes it
+			case c == '"':
+				p.state = paramOther
 			}
 			i++
 		case paramName:
-			switch line[i] {
-			case ' ', '\t':
+			switch {
+			case plainSpace(c):
 				i++
-			case '=':
+			case c == '=':
 				p.state, i = paramValue, i+1
+			case c == '*' || oddSpace(c):
+				return n, ErrMIMETooComplex // RFC 2231, or white space mime may trim
 			default:
-				p.state = paramScan
+				p.state = paramOther // another parameter's name, or no "=": no boundary to the parser
 			}
 		case paramValue:
-			if line[i] == ' ' || line[i] == '\t' {
+			if plainSpace(c) {
 				i++
 				continue
 			}
 			var value []byte
-			if line[i] == '"' {
+			if c == '"' {
 				k := bytes.IndexByte(line[i+1:], '"')
 				if k < 0 {
 					return n, ErrMIMETooComplex // a quoted boundary a fold breaks
 				}
 				value, i = line[i+1:i+1+k], i+2+k
+				if bytes.IndexByte(value, '\\') >= 0 || bytes.Contains(value, []byte("=?")) {
+					return n, ErrMIMETooComplex
+				}
 			} else {
 				k := i
 				for k < len(line) && tokenChar(line[k]) {
 					k++
 				}
-				value, i = line[i:k], max(k, i+1)
+				switch {
+				case k == i && oddSpace(c):
+					return n, ErrMIMETooComplex // white space mime may trim
+				case k == i:
+					p.state = paramOther // no value: no boundary to the parser
+					continue
+				}
+				value, i = line[i:k], k
 			}
-			p.state = paramScan
-			if len(value) == 0 {
-				continue
-			}
+			p.state = paramOther
 			if n == len(bs) {
 				return n, ErrMIMETooComplex
 			}

@@ -2,7 +2,6 @@ package graph
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -75,12 +74,20 @@ func (s *source) send(ctx context.Context, r request) (*http.Response, context.C
 	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, err
 	}
+	if s.ended() {
+		return nil, nil, nil, providers.ErrClosed
+	}
 	u := r.url()
 	if err := s.budget.Charge(ctx, 1); err != nil {
 		return nil, nil, nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, err
+	}
+	// The session may have closed during the charge: nothing is sent once
+	// it has (review of #304, finding 5).
+	if s.ended() {
+		return nil, nil, nil, providers.ErrClosed
 	}
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)
 	stop := context.AfterFunc(s.life, cancel)
@@ -102,10 +109,12 @@ func (s *source) send(ctx context.Context, r request) (*http.Response, context.C
 	if resp.StatusCode == http.StatusOK {
 		return resp, cancelAll, nil, nil
 	}
+	// The status and Retry-After are the answer, whatever its body says or
+	// announces; the body is read only for its code, within errorBodyBytes,
+	// and a body cut or past its bound gives none (review of #304, finding
+	// 2).
 	a := &answer{status: resp.StatusCode, retryAfter: retryAfter(resp.Header.Get("Retry-After"))}
-	if body, err := readBounded(resp.Body, errorBodyBytes); err == nil {
-		a.code = errorCode(body)
-	}
+	a.code = errorCode(resp.Body, errorBodyBytes)
 	_ = resp.Body.Close()
 	cancelAll()
 	return nil, nil, a, nil
@@ -176,51 +185,16 @@ func failure(a *answer) error {
 	return providers.ErrUnavailable
 }
 
-// readBounded reads a body of at most limit bytes, refusing a longer one
-// (announced or read) with ErrPageTooLarge before it is held.
-func readBounded(body io.Reader, limit int) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(b) > limit {
-		return nil, providers.ErrPageTooLarge
-	}
-	return b, nil
-}
-
-// readJSON reads a 200's body within limit, closing it: ErrPageTooLarge past
-// the bound, its announced length included; a body cut short is the
-// context's error or unavailable.
-func (s *source) readJSON(ctx context.Context, resp *http.Response, cancel context.CancelFunc, limit int) ([]byte, error) {
-	defer cancel()
-	defer resp.Body.Close()
+// body is a 200's body for a decoder: closed with its call when done.
+// One that announces more than limit is ErrPageTooLarge before a byte of
+// it is read.
+func (s *source) body(resp *http.Response, cancel context.CancelFunc, limit int) (io.Reader, func(), error) {
+	done := func() { _ = resp.Body.Close(); cancel() }
 	if resp.ContentLength > int64(limit) {
-		return nil, providers.ErrPageTooLarge
+		done()
+		return nil, nil, providers.ErrPageTooLarge
 	}
-	b, err := readBounded(resp.Body, limit)
-	if errors.Is(err, providers.ErrPageTooLarge) {
-		return nil, err
-	}
-	if err != nil {
-		return nil, s.readErr(ctx, err)
-	}
-	return b, nil
-}
-
-// errorCode is Graph's error code from its documented error body
-// ({"error": {"code", "message", "innerError"}}), or "" when there is none
-// of a sane shape. The message is never read.
-func errorCode(body []byte) string {
-	var e struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(body, &e) != nil || len(e.Error.Code) > 128 {
-		return ""
-	}
-	return e.Error.Code
+	return resp.Body, done, nil
 }
 
 // retryAfter reads Retry-After as given: delay-seconds, or an HTTP date from
