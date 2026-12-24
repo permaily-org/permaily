@@ -1,0 +1,913 @@
+package providersync_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/envelope"
+	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/providersync"
+	"github.com/permaily-org/permaily/internal/store"
+)
+
+// The oracle (docs/testing.md, "The simulation"). It is derived from ADR
+// 0042 alone: what it knows of the engine is what the store holds (claims
+// and copies, read through the mailboxes service as the person's pages
+// read them) and what the provider told the engine; never the engine's
+// variables.
+//
+// At every instant (each turn of the controller, after the one call that
+// ran):
+//   - copy-removed: a copy is removed only by the person, at the mailbox's
+//     end, or after a deletion committed (its claim written deleting) at a
+//     version whose window (from the claim's previous write, the checking
+//     one for Gmail and Graph) saw the provider's own truth say that very
+//     occurrence gone, or (Gmail, Graph) in an excluded place ("Deletions",
+//     "Effect boundaries");
+//   - deleting-unchecked: Gmail's and Graph's deletions commit only at the
+//     version of a checking write, or of a takeover's importing one (G2);
+//   - person-holds: a copy the person deleted never comes back while its
+//     claim lives (choice 11), the late item of choice 41 named;
+//   - held-twice: no occurrence has two copies;
+//   - terminal-readable: no copy is readable under a claim gone or excluded.
+//
+// After the faults stop and the life settles: what the person holds is
+// exactly what the provider holds within the admission rules (the record's
+// gaps named and counted), nothing is owed, the schedule and its due entry
+// are there, the counts agree, and a quiet poll writes nothing.
+
+type simClaimView struct {
+	key     string
+	occ     string
+	state   mailboxes.ClaimState
+	deleted bool
+	message string
+	version uint64
+	// prevSeq is the sequence of the write before the last one; lastSeq the
+	// last one's; prevState the state that write replaced.
+	lastSeq, prevSeq uint64
+	prevState        mailboxes.ClaimState
+	// justified: its deleting write was justified by the window.
+	justified bool
+}
+
+type simItemView struct {
+	msg     string
+	occ     string
+	visible bool
+	putAt   time.Time
+}
+
+// simFinding is one breach of the record.
+type simFinding struct {
+	Rule   string
+	Grade  string
+	At     time.Time
+	Detail string
+}
+
+func (f simFinding) String() string {
+	return fmt.Sprintf("%s [%s] at %s: %s", f.Rule, f.Grade, f.At.UTC().Format("01-02 15:04:05"), f.Detail)
+}
+
+type simOracle struct {
+	r   *simRun
+	mb  *mailboxes.Service
+	box *mailboxes.ProviderBox
+	seq uint64
+
+	claims map[string]*simClaimView
+	byOcc  map[string]*simClaimView
+	items  map[string]*simItemView
+
+	findings []simFinding
+	seen     map[string]bool
+	gaps     map[string]int
+	// personErrs are the person's actions that failed, by kind.
+	personErrs map[string]int
+	ctx        context.Context
+	// recording keeps the calls observed, for the quiet stretch.
+	recording bool
+	recorded  []simOp
+}
+
+func newSimOracle(r *simRun) *simOracle {
+	return &simOracle{r: r, claims: map[string]*simClaimView{}, byOcc: map[string]*simClaimView{}, items: map[string]*simItemView{}, seen: map[string]bool{}, gaps: map[string]int{}, personErrs: map[string]int{}}
+}
+
+func (o *simOracle) fail(rule, grade, format string, args ...any) {
+	d := fmt.Sprintf(format, args...)
+	if o.seen[rule+d] {
+		return
+	}
+	o.seen[rule+d] = true
+	o.findings = append(o.findings, simFinding{Rule: rule, Grade: grade, At: time.Now(), Detail: d})
+	o.r.logf("ORACLE %s: %s", rule, d)
+}
+
+func (o *simOracle) gap(name string) { o.gaps[name]++ }
+
+// stop says the run can end: a finding of a copy lost ends it early.
+func (o *simOracle) stop() bool {
+	for _, f := range o.findings {
+		if f.Grade == "P1" {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *simOracle) personResult(what string, err error) {
+	o.personErrs[what+": "+err.Error()]++
+}
+
+// readBox opens the mailbox as the oracle's own service does, once.
+func (o *simOracle) readBox() *mailboxes.ProviderBox {
+	if o.box != nil {
+		return o.box
+	}
+	if o.mb == nil {
+		o.mb = o.r.service(nil)
+		o.ctx = context.Background()
+	}
+	b, err := o.mb.Importer().OpenProvider(o.ctx, o.r.mailbox)
+	if err != nil {
+		return nil
+	}
+	o.box = &b
+	return o.box
+}
+
+// afterWorld logs the provider's statuses after a change of the world.
+func (o *simOracle) afterWorld() {
+	if !o.r.ended {
+		o.box = nil
+	}
+	o.seq++
+	o.r.prov.refresh(o.seq)
+}
+
+// observe takes the store calls since the last turn, in order.
+func (o *simOracle) observe() {
+	ops := o.r.st.takeLog()
+	if o.recording {
+		o.recorded = append(o.recorded, ops...)
+	}
+	if o.r.mailbox == "" {
+		return
+	}
+	part := inbox.Partition(o.r.mailbox)
+	for _, op := range ops {
+		o.seq++
+		if op.partition != part {
+			continue
+		}
+		switch {
+		case op.step == store.StepEntry && strings.HasPrefix(op.key, mailboxes.KeyProviderSeen):
+			o.claimWritten(op)
+		case op.step == store.StepItem && strings.HasPrefix(op.key, "msg#"):
+			o.itemPut(op)
+		case op.step == store.StepDeleteItem && strings.HasPrefix(op.key, "msg#"):
+			o.itemDeleted(op)
+		}
+	}
+}
+
+// claimByKey reads a claim by its key: the listing maps keys to
+// occurrences, read again when a key is new.
+func (o *simOracle) claimByKey(key string) *mailboxes.ProviderClaim {
+	b := o.readBox()
+	if b == nil {
+		return nil
+	}
+	if v := o.claims[key]; v != nil {
+		oc := o.r.prov.occOf(v.occ)
+		if oc != nil {
+			c, err := o.mb.Importer().Read(o.ctx, *b, oc.o)
+			if err == nil {
+				return c
+			}
+		}
+	}
+	for _, c := range o.allClaims() {
+		if c.Key == key {
+			cc := c
+			return &cc
+		}
+	}
+	return nil
+}
+
+func (o *simOracle) allClaims() []mailboxes.ProviderClaim {
+	b := o.readBox()
+	if b == nil {
+		return nil
+	}
+	var out []mailboxes.ProviderClaim
+	after := ""
+	for {
+		page, err := o.mb.Importer().List(o.ctx, *b, "", after, 100)
+		if err != nil {
+			return out
+		}
+		out = append(out, page...)
+		if len(page) < 100 {
+			return out
+		}
+		after = page[len(page)-1].Key
+	}
+}
+
+func (o *simOracle) claimWritten(op simOp) {
+	c := o.claimByKey(op.key)
+	if c == nil {
+		return
+	}
+	v := o.claims[op.key]
+	if v == nil {
+		v = &simClaimView{key: op.key, occ: simOccKey(c.Occurrence)}
+		o.claims[op.key] = v
+		o.byOcc[v.occ] = v
+	}
+	if c.Version == v.version {
+		return
+	}
+	v.prevSeq, v.lastSeq, v.prevState = v.lastSeq, o.seq, v.state
+	v.state, v.deleted, v.message, v.version = c.State, c.Deleted, c.Message, c.Version
+	if o.r.sched.keep {
+		o.r.sched.record = append(o.r.sched.record, fmt.Sprintf("  claim of %s by %s: %s (deleted %v, kept %v, acquired %s, date %s)", o.name(v.occ), op.actor, c.State, c.Deleted, c.Kept, c.Acquired, c.Date.UTC().Format(time.RFC3339)))
+	}
+	if c.Message != "" {
+		if it := o.items[c.Message]; it == nil {
+			o.items[c.Message] = &simItemView{msg: c.Message, occ: v.occ}
+		}
+	}
+	if v.deleted {
+		return
+	}
+	switch v.state {
+	case mailboxes.ClaimDeleting:
+		v.justified = false
+		kind := o.r.script.Kind
+		if kind != contracts.MailboxIMAP && v.prevState != mailboxes.ClaimChecking && v.prevState != mailboxes.ClaimImporting && v.prevState != mailboxes.ClaimDeleting {
+			o.fail("deleting-unchecked", "P1", "%s claim of %s written deleting from %s, not after a checking write", kind, o.name(v.occ), v.prevState)
+			return
+		}
+		if v.prevState == mailboxes.ClaimDeleting {
+			v.justified = true
+			return
+		}
+		if o.evidenceSince(v.occ, v.prevSeq) {
+			v.justified = true
+			return
+		}
+		if it := o.items[v.message]; it != nil && it.visible && o.itemThere(v.message) {
+			o.fail("deleting-without-evidence", "P1", "the claim of %s committed deleting over a readable copy, but the provider's truth never said it was gone or excluded since its %s write (%s)", o.name(v.occ), v.prevState, o.history(v.occ))
+			return
+		}
+		// Nothing the person can read: what a stopped writer staged is
+		// removed (the review of #310, F1).
+		v.justified = true
+		o.gap("deleting_staged_only")
+	case mailboxes.ClaimGone, mailboxes.ClaimExcluded:
+		if it := o.items[v.message]; it != nil && it.visible && o.itemThere(v.message) {
+			o.fail("terminal-readable", "P2", "the claim of %s is %s while its copy is readable", o.name(v.occ), v.state)
+		}
+	}
+}
+
+// evidenceSince says whether the provider's truth said occ gone, or in a
+// place that is evidence of leaving, at some moment from seq on.
+func (o *simOracle) evidenceSince(occ string, seq uint64) bool {
+	oc := o.r.prov.occOf(occ)
+	if oc == nil {
+		return false
+	}
+	ok := func(s simStatus) bool {
+		switch s {
+		case stGoneEpoch:
+			// G2: an old epoch's copy goes only when the new epoch's
+			// enumeration admits the message by its date.
+			return !o.refusedByDate(oc.date)
+		case stExcluded:
+			return o.r.script.Kind != contracts.MailboxIMAP
+		}
+		return s == stGone
+	}
+	var at simStatus
+	for _, s := range oc.statusLog {
+		if s.seq <= seq {
+			at = s.st
+			continue
+		}
+		if ok(s.st) {
+			return true
+		}
+	}
+	return ok(at)
+}
+
+func (o *simOracle) itemThere(msg string) bool {
+	_, err := o.r.st.Item(context.Background(), o.r.mailbox, msg)
+	return err == nil
+}
+
+func (o *simOracle) itemPut(op simOp) {
+	msg := strings.TrimPrefix(op.key, "msg#")
+	if op.err != nil && !errors.Is(op.err, errSimLost) {
+		return
+	}
+	if !o.itemThere(msg) {
+		return
+	}
+	it := o.items[msg]
+	if it == nil {
+		// The claim naming it is read now (an import writes its claim first).
+		for _, c := range o.allClaims() {
+			if c.Message == msg {
+				it = &simItemView{msg: msg, occ: simOccKey(c.Occurrence)}
+				o.items[msg] = it
+			}
+		}
+		if it == nil {
+			if o.ended() {
+				// A step admitted before the terminal commit writes in the
+				// old partition until its deadline (O3); the sweep's last
+				// pass removes it (checkEnded).
+				o.gap("o3_terminal_window")
+				return
+			}
+			o.fail("orphan-copy", "P2", "a copy no claim names was written (%s)", op.actor)
+			return
+		}
+	}
+	it.visible, it.putAt = true, time.Now()
+	if v := o.byOcc[it.occ]; v != nil {
+		if v.deleted {
+			o.gap("choice41_late_item")
+		}
+	}
+	for _, other := range o.items {
+		if other != it && other.occ == it.occ && other.visible && o.itemThere(other.msg) {
+			o.fail("held-twice", "P2", "%s has two copies", o.name(it.occ))
+		}
+	}
+}
+
+func (o *simOracle) itemDeleted(op simOp) {
+	msg := strings.TrimPrefix(op.key, "msg#")
+	it := o.items[msg]
+	if it == nil || !it.visible {
+		return
+	}
+	if op.err != nil && !errors.Is(op.err, errSimLost) {
+		return
+	}
+	if o.itemThere(msg) {
+		return
+	}
+	it.visible = false
+	v := o.byOcc[it.occ]
+	switch {
+	case op.actor == "P":
+		return
+	case o.r.ended || o.ended():
+		return
+	case v != nil && v.deleted:
+		return
+	case v != nil && (v.state == mailboxes.ClaimDeleting || v.state == mailboxes.ClaimGone) && v.justified:
+		return
+	case v != nil && v.message != msg:
+		// Another copy of the occurrence: the claim names a newer one.
+		return
+	}
+	state := "no claim"
+	if v != nil {
+		state = string(v.state)
+	}
+	o.fail("copy-removed", "P1", "the copy of %s was removed (by %s, claim %s) without evidence (%s)", o.name(it.occ), op.actor, state, o.history(it.occ))
+}
+
+// name describes an occurrence for a report.
+func (o *simOracle) name(occ string) string {
+	oc := o.r.prov.occOf(occ)
+	if oc == nil {
+		return occ
+	}
+	return fmt.Sprintf("message %d (%s)", oc.n, occ)
+}
+
+func (o *simOracle) history(occ string) string {
+	oc := o.r.prov.occOf(occ)
+	if oc == nil {
+		return "unknown"
+	}
+	var b strings.Builder
+	for i, s := range oc.statusLog {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "%s@%d", s.st, s.seq)
+	}
+	return b.String()
+}
+
+// ---- after the life settles ----
+
+// simExpect is what the record makes of one occurrence at the end.
+type simExpect int
+
+const (
+	expMust simExpect = iota + 1
+	expMustNot
+	expEither
+)
+
+// ended says the mailbox's record has ended (disconnected): its copies go
+// with its partition.
+func (o *simOracle) ended() bool {
+	if o.mb == nil {
+		o.readBox()
+	}
+	_, err := o.mb.Importer().OpenProvider(context.Background(), o.r.mailbox)
+	if errors.Is(err, mailboxes.ErrProviderEnded) || errors.Is(err, contracts.ErrNotFound) || errors.Is(err, store.ErrNotFound) {
+		o.r.ended = true
+	}
+	return o.r.ended
+}
+
+// settled checks the end state.
+func (o *simOracle) settled() {
+	o.ended()
+	if !o.r.ended {
+		// The settings may have changed since the box was first read (the
+		// person's retention).
+		o.box = nil
+	}
+	b := o.readBox()
+	if b == nil {
+		if !o.r.ended {
+			o.fail("mailbox-unreadable", "P2", "the mailbox does not open")
+		}
+		o.checkEnded()
+		return
+	}
+	if o.r.ended {
+		o.checkEnded()
+		return
+	}
+	held := map[string][]string{}
+	claims := o.allClaims()
+	byOcc := map[string]mailboxes.ProviderClaim{}
+	for _, c := range claims {
+		byOcc[simOccKey(c.Occurrence)] = c
+	}
+	msgs := o.messages()
+	for _, m := range msgs {
+		occ := ""
+		for _, c := range claims {
+			if c.Message == m {
+				occ = simOccKey(c.Occurrence)
+			}
+		}
+		if occ == "" {
+			o.fail("orphan-copy", "P2", "a copy no claim names is held at the end")
+			continue
+		}
+		held[occ] = append(held[occ], m)
+	}
+	// A grant broken at the end (needs_reauth) is not polled: what it
+	// holds stays, nothing more is owed to it (ADR 0042, "States").
+	broken := false
+	if g, err := o.mb.Grant(context.Background(), *b); err != nil || g.State != mailboxes.GrantOK {
+		broken = true
+		o.gap("needs_reauth_at_the_end")
+	}
+	view, sync := o.syncView()
+	// What the person is shown is the engine's view (the counts live in
+	// sync and in each folder's entry, G6).
+	if l := o.r.live(); len(l) > 0 {
+		if _, v, err := l[0].eng.SyncView(context.Background(), b.Box, o.r.script.Kind); err == nil {
+			view = v
+		}
+	}
+	p := o.r.prov
+	p.mu.Lock()
+	occs := slices.Clone(p.occOrder)
+	p.mu.Unlock()
+	for _, k := range occs {
+		oc := p.occOf(k)
+		exp, why := o.expect(oc, byOcc[k], view)
+		n := len(held[k])
+		switch {
+		case n > 1:
+			o.fail("held-twice", "P2", "%s is held %d times at the end", o.name(k), n)
+		case exp == expMust && n == 0 && broken:
+			o.gap("needs_reauth_not_copied")
+		case exp == expMust && n == 0:
+			c := byOcc[k]
+			o.fail("missed", "P1", "%s is %s at the provider (%s), admitted, and not held (claim %s)", o.name(k), oc.status, why, c.State)
+		case exp == expMustNot && n == 1 && broken:
+			// Not polled while it needs reauthorising: it keeps what it
+			// holds ("States").
+			o.gap("needs_reauth_keeps")
+		case exp == expMustNot && n == 1 && oc.unanswered && (oc.status == stGone || oc.status == stExcluded):
+			// Its check was answered with no fact: no evidence, the copy
+			// stays until a later event names it, or its retention ends.
+			o.gap("no_evidence_copy_stays")
+		case exp == expMustNot && n == 1:
+			o.fail("kept", "P2", "%s is held at the end, but %s", o.name(k), why)
+		case exp == expEither:
+			o.gap(why)
+		}
+		if c, ok := byOcc[k]; ok && n == 1 {
+			o.checkOrigin(oc, c)
+		}
+		if c, ok := byOcc[k]; ok {
+			switch c.State {
+			case mailboxes.ClaimImporting, mailboxes.ClaimChecking, mailboxes.ClaimDeleting:
+				if !c.Deleted && time.Since(c.ClaimedAt) > 10*time.Minute && !broken {
+					o.fail("owed", "P2", "%s's claim is still %s at the end", o.name(k), c.State)
+				}
+			}
+			if c.Deleted && n > 0 {
+				o.fail("person-holds", "P1", "%s, deleted by the person, is held at the end", o.name(k))
+			}
+		}
+	}
+	if sync != nil {
+		if (sync.Reconcile != nil || sync.Rebuild || sync.Phase == providersync.PhaseResyncing) && !broken {
+			o.fail("owed", "P2", "the sync state still owes a reconciliation (phase %s, reconcile %v, rebuild %v)", sync.Phase, sync.Reconcile != nil, sync.Rebuild)
+		}
+	} else {
+		o.fail("owed", "P2", "no sync state at the end")
+	}
+	o.checkCounts(view)
+	o.checkSchedule()
+}
+
+// diag describes the engine's stored state of the mailbox, for a report:
+// the sync state's phase, its reconciliation, its folders, the away
+// entries, and the schedule.
+func (o *simOracle) diag() string {
+	_, s := o.syncView()
+	if s == nil {
+		return "no sync state"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "phase %s (before %s), reconcile %v, rebuild %v, away %+v, import %+v, folders:", s.Phase, s.PhaseBefore, s.Reconcile != nil, s.Rebuild, s.Away, s.Import)
+	for _, f := range s.Folders {
+		fmt.Fprintf(&b, " %s:inc=%v,cur=%v,live=%v", f.Folder[:6], f.Included, f.Cursor, f.Live)
+	}
+	away := 0
+	for _, e := range o.r.st.AllEntries() {
+		if e.Partition == inbox.Partition(o.r.mailbox) && strings.HasPrefix(e.Key, mailboxes.KeyAway) {
+			away++
+		}
+	}
+	fmt.Fprintf(&b, "; %d away# entries", away)
+	return b.String()
+}
+
+// window is the admission rule's dates now: from lo, up to now and
+// ClockSkew.
+func (o *simOracle) window() (lo, hi time.Time) {
+	b := o.readBox()
+	lo = b.ConnectedAt.AddDate(0, 0, -b.HistoryDays).Add(-providersync.ConnectMargin)
+	if r := time.Now().AddDate(0, 0, -b.RetentionDays); r.After(lo) {
+		lo = r
+	}
+	return lo, time.Now().Add(mailboxes.ClockSkew)
+}
+
+// refusedByDate: a listing now would refuse a message of date d, with a
+// day's margin either side (or d unknown).
+func (o *simOracle) refusedByDate(d time.Time) bool {
+	if d.IsZero() {
+		return true
+	}
+	lo, hi := o.window()
+	return d.Before(lo.Add(-24*time.Hour)) || d.After(hi.Add(24*time.Hour))
+}
+
+// admittedByDate: a listing now would admit it, with a day's margin.
+func (o *simOracle) admittedByDate(d time.Time) bool {
+	lo, hi := o.window()
+	return !d.IsZero() && d.After(lo.Add(24*time.Hour)) && d.Before(hi.Add(-time.Hour))
+}
+
+// expect is what the record makes of oc at the end, and why.
+func (o *simOracle) expect(oc *simOcc, c mailboxes.ProviderClaim, view contracts.MailboxSync) (simExpect, string) {
+	sc := o.r.script
+	if c.Deleted {
+		return expMustNot, "the person deleted it"
+	}
+	if c.Kept {
+		// Retained by a reset (G2): checked by nothing more, until its
+		// retention or the person's delete.
+		return expEither, "g2_old_epoch_retained"
+	}
+	switch oc.status {
+	case stGoneEpoch:
+		if o.r.prov.classNow(oc.o.Folder) != providers.ClassIncluded {
+			// No new epoch's enumeration of a folder not read: the copy is
+			// retained (G2).
+			return expEither, "g2_folder_not_enumerated"
+		}
+		switch {
+		case c.Kept || o.refusedByDate(oc.date):
+			return expEither, "g2_old_epoch_retained"
+		case o.admittedByDate(oc.date):
+			return expMustNot, "its epoch is gone and the new one admits it"
+		}
+		return expEither, "g2_date_at_the_edge"
+	case stGone:
+		return expMustNot, "it is gone at the provider"
+	case stExcluded:
+		return expMustNot, "it is in an excluded place"
+	case stOther:
+		if oc.everIncluded {
+			return expEither, "kept_away_place_no_evidence"
+		}
+		return expMustNot, "it was never in an included place"
+	}
+	if oc.large {
+		return expMustNot, "it is too large"
+	}
+	if oc.complex {
+		return expMustNot, "it is too complex"
+	}
+	if oc.unreadable < 0 {
+		return expMustNot, "it cannot be read"
+	}
+	if oc.unreadable >= providersync.RawTriesMax {
+		return expEither, "unreadable_reads_ended_it"
+	}
+	if c.State == mailboxes.ClaimStored && !c.ExpiresAt.After(time.Now()) {
+		return expEither, "retention_passed"
+	}
+	if c.Key != "" && !c.ReceivedAt.IsZero() && c.State == mailboxes.ClaimStored && c.ExpiresAt.Before(time.Now().Add(time.Hour)) {
+		return expEither, "retention_passing"
+	}
+	if oc.servedLive {
+		return expMust, "told as live"
+	}
+	if oc.date.After(oc.arrived.Add(mailboxes.ClockSkew)) {
+		// Listed while its date was in the future: not admitted then.
+		return expEither, "future_date_when_listed"
+	}
+	box := o.readBox()
+	lo := box.ConnectedAt.AddDate(0, 0, -box.HistoryDays).Add(time.Hour)
+	// The shortest retention the mailbox had: a listing made while it was
+	// in force refused what it does not admit.
+	if r := time.Now().AddDate(0, 0, -o.retentionMin()).Add(24 * time.Hour); r.After(lo) {
+		lo = r
+	}
+	in := !oc.date.IsZero() && oc.date.After(lo) && oc.date.Before(time.Now().Add(-time.Hour))
+	if in && view.Imported.Bounded {
+		return expEither, "history_bound_reached"
+	}
+	if in && o.importOutlived() {
+		// The import outlived its 24 hours (an outage): history may have
+		// been refused by the time bound (choice 10), whether or not the
+		// view says so (D7).
+		return expEither, "history_time_bound"
+	}
+	if in {
+		return expMust, "dated in the window"
+	}
+	if oc.lost {
+		return expEither, "reset_dates_cannot_prove"
+	}
+	if oc.arrived.After(box.ConnectedAt) || sc.Kind == contracts.MailboxIMAP && oc.o.UIDValidity != 0 && !oc.arrived.Before(box.ConnectedAt) {
+		return expEither, "choice36_dates_cannot_prove"
+	}
+	// Outside the window now; inside it when a longer retention was in
+	// force, under which a listing may have admitted it.
+	wide := box.ConnectedAt.AddDate(0, 0, -box.HistoryDays).Add(-time.Hour)
+	if r := time.Now().AddDate(0, 0, -o.retentionMax()).Add(-24 * time.Hour); r.After(wide) {
+		wide = r
+	}
+	if !oc.date.IsZero() && oc.date.After(wide) {
+		return expEither, "retention_changed_window"
+	}
+	return expMustNot, "dated outside the window, never live"
+}
+
+// importOutlived: the enclaves were down long enough for the history
+// import to pass its 24 hours.
+func (o *simOracle) importOutlived() bool {
+	for _, s := range o.r.script.Steps {
+		if s.Op == "outage" && time.Duration(s.D)*time.Minute >= providersync.HistoryTimeMax-6*time.Hour {
+			return true
+		}
+	}
+	return false
+}
+
+// retentionMin is the shortest retention the mailbox had.
+func (o *simOracle) retentionMin() int {
+	m := o.readBox().RetentionDays
+	for _, s := range o.r.script.Steps {
+		if s.Op == "retention" && s.D < m {
+			m = s.D
+		}
+	}
+	return m
+}
+
+// retentionMax is the longest retention the mailbox had.
+func (o *simOracle) retentionMax() int {
+	m := o.r.script.RetentionDays
+	if m == 0 {
+		m = 365
+	}
+	for _, s := range o.r.script.Steps {
+		if s.Op == "retention" && s.D > m {
+			m = s.D
+		}
+	}
+	return m
+}
+
+// messages are the copies the mailbox holds now.
+func (o *simOracle) messages() []string {
+	var out []string
+	before := ""
+	for {
+		ms, err := o.r.st.ListMessages(context.Background(), o.r.mailbox, 1000, before)
+		if err != nil {
+			return out
+		}
+		for _, m := range ms {
+			out = append(out, m.ID)
+		}
+		if len(ms) < 1000 {
+			return out
+		}
+		before = ms[len(ms)-1].ID
+	}
+}
+
+func (o *simOracle) syncView() (contracts.MailboxSync, *providersync.SyncState) {
+	b := o.readBox()
+	ent, err := o.r.st.GetEntry(context.Background(), inbox.Partition(o.r.mailbox), mailboxes.KeySync)
+	if err != nil {
+		return contracts.MailboxSync{}, nil
+	}
+	plain, err := envelope.OpenText(b.Box.Key, ent.Value, envelope.AAD(providersync.PurposeSync, o.r.mailbox, mailboxes.KeySync))
+	if err != nil {
+		o.fail("sync-unreadable", "P2", "the sync state does not open")
+		return contracts.MailboxSync{}, nil
+	}
+	s, err := providersync.UnmarshalSync(plain)
+	if err != nil {
+		o.fail("sync-unreadable", "P2", "the sync state does not read")
+		return contracts.MailboxSync{}, nil
+	}
+	return contracts.MailboxSync{TooLarge: s.TooLarge, TooComplex: s.TooComplex, PartialFolders: s.PartialFolders, CaughtUp: s.CaughtUp, Imported: contracts.MailboxImported{Stored: s.Import.Stored, Bounded: s.Import.StoppedWhy != ""}}, s
+}
+
+// checkCounts: what the person is shown of messages not copied agrees with
+// what the engine met: each message whose bytes it was answered too large
+// for (or, for IMAP, listed past the bound where it would be admitted)
+// counted once in too_large; each it read past the preflight's bounds once
+// in too_complex, with those whose reads kept answering outside their shape
+// counted there at most once.
+func (o *simOracle) checkCounts(view contracts.MailboxSync) {
+	p := o.r.prov
+	p.mu.Lock()
+	large, cplx, unread := len(p.metLarge), len(p.metComplex), len(p.metUnreadable)
+	p.mu.Unlock()
+	// A folder retired between its fold# deletion and the end write that
+	// moves its counts loses them once (G7, named by the record).
+	retired := o.r.stats["step_fdel"]+o.r.stats["step_fpurge"]+o.r.stats["step_fmove"] > 0 && o.r.script.Kind != contracts.MailboxGmail
+	switch {
+	case view.TooLarge < large && retired:
+		o.gap("g7_retired_folder_count_lost")
+	case view.TooLarge != large:
+		o.fail("counts", "P3", "too_large shows %d, the engine met %d messages too large", view.TooLarge, large)
+	}
+	switch {
+	case view.TooComplex < cplx && retired:
+		o.gap("g7_retired_folder_count_lost")
+	case view.TooComplex < cplx || view.TooComplex > cplx+unread:
+		o.fail("counts", "P3", "too_complex shows %d, the engine met %d messages too complex and %d unreadable", view.TooComplex, cplx, unread)
+	}
+}
+
+// checkOrigin: the origin a copy's claim stores (G8) is the record's:
+// live for new mail from the live stream or a provider date at or after
+// connected_at, history otherwise ("Origin"). Only clear contradictions
+// count, with an hour's margin.
+func (o *simOracle) checkOrigin(oc *simOcc, c mailboxes.ProviderClaim) {
+	b := o.readBox()
+	if b == nil || c.Origin == "" || oc.date.IsZero() {
+		return
+	}
+	switch {
+	case c.Origin == mailboxes.OriginHistory && oc.date.After(b.ConnectedAt.Add(time.Hour)):
+		o.fail("origin", "P3", "%s, dated after connecting, is stored as history", o.name(oc.key))
+	case c.Origin == mailboxes.OriginLive && oc.date.Before(b.ConnectedAt.Add(-time.Hour)) && !oc.servedLive && oc.arrived.Before(b.ConnectedAt):
+		o.fail("origin", "P3", "%s, there before connecting, dated before it and never live, is stored as live", o.name(oc.key))
+	}
+	if !c.Date.IsZero() && !c.Date.Equal(oc.date) {
+		o.fail("claim-date", "P3", "%s's claim stores the provider date %s, the provider says %s", o.name(oc.key), c.Date.UTC().Format(time.RFC3339), oc.date.UTC().Format(time.RFC3339))
+	}
+}
+
+// checkSchedule: an active mailbox keeps its schedule entry and a due
+// minute, so it is polled again (no due entry lost).
+func (o *simOracle) checkSchedule() {
+	ctx := context.Background()
+	if _, err := o.r.st.GetEntry(ctx, providersync.SchedulePartition(o.r.mailbox), o.r.mailbox); err != nil {
+		o.fail("schedule-lost", "P1", "the active mailbox has no schedule entry: %v", err)
+		return
+	}
+	found := false
+	for _, e := range o.r.st.AllEntries() {
+		if strings.HasPrefix(e.Partition, providersync.PartitionDue) && e.Key == o.r.mailbox && (e.ExpiresAt.IsZero() || e.ExpiresAt.After(time.Now())) {
+			found = true
+		}
+	}
+	if !found {
+		o.fail("due-lost", "P1", "the active mailbox has no due entry")
+	}
+}
+
+// checkEnded: a disconnected mailbox holds nothing once the sweep ran.
+func (o *simOracle) checkEnded() {
+	if n := len(o.messages()); n > 0 {
+		o.fail("ended-holds", "P2", "the disconnected mailbox still holds %d copies", n)
+	}
+	var left []string
+	for _, e := range o.r.st.AllEntries() {
+		if e.Partition == inbox.Partition(o.r.mailbox) && (e.ExpiresAt.IsZero() || e.ExpiresAt.After(time.Now())) {
+			left = append(left, strings.SplitN(e.Key, "#", 2)[0])
+		}
+	}
+	if len(left) > 0 {
+		sort.Strings(left)
+		o.fail("ended-holds", "P3", "the disconnected mailbox's partition keeps %v", slices.Compact(left))
+	}
+}
+
+// quiet counts the writes of the mailbox's claims and copies a quiet
+// stretch made: none is due once everything settled, but for the hourly
+// checks the record keeps (copies kept away).
+func (o *simOracle) quiet(ops []simOp) {
+	if o.r.ended || o.r.mailbox == "" {
+		return
+	}
+	part := inbox.Partition(o.r.mailbox)
+	n, epoch := 0, 0
+	defer func() {
+		if epoch > 0 {
+			o.fail("old-epoch-rechecked", "P3", "%d writes in a quiet hour of claims of an old epoch's copies, which a reset retains and checks by nothing more (G2)", epoch)
+		}
+	}()
+	for _, op := range ops {
+		if op.partition != part || !strings.HasPrefix(op.key, mailboxes.KeyProviderSeen) && !strings.HasPrefix(op.key, "msg#") || op.step == store.StepRead {
+			continue
+		}
+		if c := o.claims[op.key]; c != nil {
+			if oc := o.r.prov.occOf(c.occ); oc != nil && oc.status == stOther {
+				continue
+			}
+			if oc := o.r.prov.occOf(c.occ); oc != nil && oc.status == stGoneEpoch {
+				epoch++
+				continue
+			}
+		}
+		n++
+	}
+	if n > 0 {
+		if _, s := o.syncView(); s != nil && o.r.script.Kind == contracts.MailboxOutlook {
+			for _, f := range s.Folders {
+				if f.Included && f.Cursor && !f.Live {
+					// Known (the author's list): a Graph reset clears every
+					// folder's live, so copies moved within the others are
+					// checked by the hourly pass for ever.
+					o.gap("known_live_cleared_hourly_checks")
+					return
+				}
+			}
+		}
+		o.fail("not-quiet", "P3", "%d writes of claims or copies in an hour after everything settled", n)
+	}
+}
+
+// occOf is an occurrence the provider ever held.
+func (p *simProvider) occOf(k string) *simOcc {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.occ[k]
+}

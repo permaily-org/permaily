@@ -1,0 +1,221 @@
+package providersync_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The simulation's proof (docs/testing.md, "The simulation"): defects
+// known to have existed, and guards removed, put back one at a time
+// through the compiler's -overlay (the tree is never edited), each
+// mutant's long run compared seed by seed with the engine's own. A mutant
+// is found on a seed when that seed breaks a rule it does not break
+// without the mutant.
+//
+//	PROVIDERSYNC_SIM_MUTANTS=all PROVIDERSYNC_SIM_SEEDS=60 PROVIDERSYNC_SIM_PROCS=8 \
+//	  go test ./internal/services/providersync -run TestSimMutants -timeout 3h -v
+
+type simEdit struct{ file, old, new string }
+
+type simMutant struct {
+	name, family string
+	edits        []simEdit
+}
+
+var simMutants = []simMutant{
+	{"ancestry-is-evidence", "I2: a folder's ancestry taken as evidence", []simEdit{
+		{"effects.go", `return st.caps.WellKnownIsEvidence && st.list != nil && st.list.WellKnownOf(ev.Parent) != ""`, `return st.caps.WellKnownIsEvidence && st.list != nil && st.list.ClassOf(ev.Parent) == providers.ClassExcluded`},
+	}},
+	{"no-checking-write", "G2: evidence read without the claim's checking write", []simEdit{
+		{"effects.go", "case mailboxes.ClaimStored:\n\t\treturn st.checking(w)", "case mailboxes.ClaimStored:\n\t\tw.opened = true\n\t\treturn nil"},
+		{"../mailboxes/providers.go", "(w.To == ClaimDeleting && c.Occurrence.Kind == contracts.MailboxIMAP)", "w.To == ClaimDeleting"},
+	}},
+	{"no-fact-is-gone", "evidence: no answer read as gone", []simEdit{
+		{"effects.go", "if st.gone(ev) {", "if st.gone(ev) || ev.Fact == providers.FactNone {"},
+	}},
+	{"refusal-deletes", "F1: a refusal ends a stale import through Rejection (deleting)", []simEdit{
+		{"effects.go", "if w.c != nil && w.c.Acquired == mailboxes.AcquiredStale && w.c.State == mailboxes.ClaimImporting {", "if false {"},
+	}},
+	{"person-delete-ignored", "choice 11: the person's delete not held", []simEdit{
+		{"units.go", "if c != nil && c.Deleted {", "if false && c != nil && c.Deleted {"},
+		{"effects.go", "\tif c.Deleted {\n\t\tif err := st.finishPersons(c); err != nil {", "\tif false && c.Deleted {\n\t\tif err := st.finishPersons(c); err != nil {"},
+		{"../mailboxes/providers.go", "\tif c.Deleted {\n\t\treturn ErrTransition // the person's deletion holds until the claim expires\n\t}\n", ""},
+		{"../mailboxes/provider_service.go", "\t\tif c.Deleted {\n", "\t\tif false && c.Deleted {\n"},
+	}},
+	{"person-half-done-passes", "F8: a unit passes a person's delete left half done", []simEdit{
+		{"units.go", "if err := st.finishPersons(c); err != nil {\n\t\t\t\tres.done, res.waiting = false, true\n\t\t\t}", "_ = st.finishPersons(c)"},
+	}},
+	{"wait-is-done", "G3: a unit waiting on a younger claim counted done", []simEdit{
+		{"units.go", "if errors.Is(err, errWait) {\n\t\t\tres.done, res.waiting = false, true", "if errors.Is(err, errWait) {\n\t\t\tres.waiting = true"},
+	}},
+	{"open-effect-done", "G3: a unit with an effect not terminal counted done", []simEdit{
+		{"units.go", "\t\tif !w.terminal {\n\t\t\tres.done = false\n\t\t}\n\t}\n\treturn res, nil", "\t}\n\treturn res, nil"},
+	}},
+	{"backfill-skips-unfinished", "F2: Gmail's backfill passes over claims not stored", []simEdit{
+		{"gmail.go", "if c != nil && c.State == mailboxes.ClaimStored {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}", "if c != nil {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}"},
+	}},
+	{"imap-live-as-history", "Bootstrap: IMAP UIDs above the baseline admitted by date", []simEdit{
+		{"imap.go", "adm := admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext,", "adm := admitInfo{live: false, listed: true,"},
+	}},
+	{"window-too-wide", "admission: history_days ignored", []simEdit{
+		{"effects.go", "from := st.box.ConnectedAt.AddDate(0, 0, -st.box.HistoryDays).Add(-ConnectMargin)", "from := st.box.ConnectedAt.AddDate(0, 0, -st.box.HistoryDays-60).Add(-ConnectMargin)"},
+	}},
+	{"reconcile-checks-nothing", "G4: a reconciliation passes every stored claim", []simEdit{
+		{"reconcile.go", "case c.State == mailboxes.ClaimStored && c.ReconciledIn == nonce:", "case c.State == mailboxes.ClaimStored:"},
+	}},
+	{"reconcile-ends-early", "G4: a reconciliation cleared before its last claim", []simEdit{
+		{"reconcile.go", "walked := !stopped && len(page) < ReconcilePage", "walked := true"},
+	}},
+	{"imap-absence-no-evidence", "evidence: an IMAP UID absent from a completed search ignored", []simEdit{
+		{"effects.go", "return ev.Proof == providers.ProofAbsent || ev.Proof == providers.ProofGreaterValidity || ev.Proof == providers.ProofNonexistent", "return ev.Proof == providers.ProofGreaterValidity || ev.Proof == providers.ProofNonexistent"},
+	}},
+	{"gmail-label-no-evidence", "evidence: Gmail's excluded labels ignored", []simEdit{
+		{"effects.go", "return ev.Class == providers.ClassExcluded\n\t\tcase contracts.MailboxOutlook:", "return false\n\t\tcase contracts.MailboxOutlook:"},
+	}},
+	{"away-cleans-other-copy", "F7: the away pass deletes an entry naming another copy", []simEdit{
+		{"effects.go", "if ent == nil || a == nil || a.Message != w.c.Message {", "if ent == nil || a == nil {"},
+	}},
+	{"handoff-without-round", "L1/O1: a handoff on live without a completed round", []simEdit{
+		{"effects.go", "return fe.c != nil && fe.c.Complete(folder), nil", "return fe.c != nil || fe == nil || true, nil"},
+	}},
+	{"excluded-place-waits", "a fetched message in an excluded place waits for ever", []simEdit{
+		{"effects.go", "switch class {\n\tcase providers.ClassExcluded:", "switch class {\n\tcase providers.ClassNotRead:"},
+	}},
+	{"gmail-relabel-unchecked", "Gmail: a held message relabelled into spam not checked", []simEdit{
+		{"gmail.go", "if removedOrOut || ch.Class != providers.ClassIncluded {", "if ch.Kind == providers.ChangeRemoved {"},
+	}},
+	{"due-deleted-first", "F15: the due entry deleted though its replacement was not written", []simEdit{
+		{"poll.go", "if dueWritten && DuePartition(next) != q.due.Partition {", "if (dueWritten || !dueWritten) && DuePartition(next) != q.due.Partition {"},
+	}},
+	{"stale-deleting-unfinished", "H2: a stale deleting claim taken over and not finished", []simEdit{
+		{"effects.go", "if err := imp.Finish(st.ctx, st.box, c); err != nil {\n\t\t\t\treturn err\n\t\t\t}\n\t\t\tif w.op != opImport {", "if w.op != opImport {"},
+	}},
+	{"deleting-not-finished", "the order: a deletion committed and its copy left", []simEdit{
+		{"effects.go", "\t\tif err := imp.FinishIn(st.ctx, st.box, c, checked, reconciled); err != nil {\n\t\t\treturn err\n\t\t}\n\t\tst.e.count(\"deleted\")", "\t\t_, _ = checked, reconciled\n\t\tst.e.count(\"deleted\")"},
+	}},
+}
+
+// simFindings parses a long run's findings: by seed and kind, the rules.
+func simFindings(out string) (map[string]map[string]bool, int) {
+	got := map[string]map[string]bool{}
+	runs := 0
+	for _, l := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(l, "SIM seed="):
+			runs++
+		case strings.HasPrefix(l, "SIM   finding "):
+			f := strings.Fields(l)
+			if len(f) < 7 {
+				continue
+			}
+			k := f[2] + " " + f[3]
+			if got[k] == nil {
+				got[k] = map[string]bool{}
+			}
+			got[k][f[5]] = true
+		}
+	}
+	return got, runs
+}
+
+func TestSimMutants(t *testing.T) {
+	which := os.Getenv("PROVIDERSYNC_SIM_MUTANTS")
+	if which == "" {
+		t.Skip("PROVIDERSYNC_SIM_MUTANTS (all, or names) runs the proof")
+	}
+	if os.Getenv("PROVIDERSYNC_SIM_SEEDS") == "" {
+		t.Fatal("PROVIDERSYNC_SIM_SEEDS sets each mutant's long run")
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	run := func(name string, overlay map[string]string) string {
+		bin := filepath.Join(tmp, name+".test")
+		args := []string{"test", "-c", "-o", bin}
+		if overlay != nil {
+			ov := filepath.Join(tmp, name+".json")
+			b, _ := json.Marshal(map[string]any{"Replace": overlay})
+			if err := os.WriteFile(ov, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, "-overlay", ov)
+		}
+		build := exec.Command("go", append(args, ".")...)
+		build.Dir = dir
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Errorf("%s does not build: %v\n%s", name, err, out)
+			return ""
+		}
+		cmd := exec.Command(bin, "-test.run=^TestSimLong$", "-test.timeout=0")
+		cmd.Env = os.Environ()
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	base, runs := simFindings(run("engine", nil))
+	fmt.Printf("MUTANT engine runs=%d failing=%d\n", runs, len(base))
+	for _, m := range simMutants {
+		if which != "all" && !slices.Contains(strings.Split(which, ","), m.name) {
+			continue
+		}
+		sources := map[string]string{}
+		ok := true
+		for _, e := range m.edits {
+			path := filepath.Join(dir, e.file)
+			src, seen := sources[path]
+			if !seen {
+				b, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				src = string(b)
+			}
+			if n := strings.Count(src, e.old); n != 1 {
+				t.Errorf("mutant %s: %q appears %d times in %s (stale mutant)", m.name, e.old, n, e.file)
+				ok = false
+				break
+			}
+			sources[path] = strings.Replace(src, e.old, e.new, 1)
+		}
+		if !ok {
+			continue
+		}
+		overlay := map[string]string{}
+		for _, path := range slices.Sorted(maps.Keys(sources)) {
+			out := filepath.Join(tmp, m.name+"-"+strings.ReplaceAll(filepath.Clean(path), "/", "_"))
+			if err := os.WriteFile(out, []byte(sources[path]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			overlay[filepath.Clean(path)] = out
+		}
+		got, n := simFindings(run(m.name, overlay))
+		var found []string
+		rules := map[string]int{}
+		for k, rs := range got {
+			novel := false
+			for r := range rs {
+				if !base[k][r] {
+					novel = true
+					rules[r]++
+				}
+			}
+			if novel {
+				found = append(found, k)
+			}
+		}
+		slices.Sort(found)
+		var rl []string
+		for _, r := range slices.Sorted(maps.Keys(rules)) {
+			rl = append(rl, fmt.Sprintf("%s=%d", r, rules[r]))
+		}
+		fmt.Printf("MUTANT %s found=%d/%d rules=[%s] family=%q seeds=%v\n", m.name, len(found), n, strings.Join(rl, ","), m.family, found[:min(len(found), 6)])
+	}
+}
