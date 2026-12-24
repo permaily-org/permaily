@@ -2,7 +2,6 @@ package providers
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -27,8 +26,9 @@ func TestASecretInAnUnexportedFieldShowsNothing(t *testing.T) {
 	var logs bytes.Buffer
 	slog.New(slog.NewTextHandler(&logs, nil)).Info("x", "v", v, "p", &v)
 	slog.New(slog.NewJSONHandler(&logs, nil)).Info("y", "v", v)
-	out, _ := json.Marshal(v)
-	all := logs.String() + string(out)
+	// JSON never reaches an unexported field; slog's JSON handler above
+	// writes the struct as {}.
+	all := logs.String()
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
 		all += fmt.Sprintf(verb, v) + fmt.Sprintf(verb, &v)
 	}
