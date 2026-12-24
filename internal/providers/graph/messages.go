@@ -2,7 +2,6 @@ package graph
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -11,22 +10,8 @@ import (
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/providers/jsonscan"
 )
-
-// deltaPage is a delta answer, read for what the adapter uses: a page has a
-// nextLink or a deltaLink, never both (graphtest's delta-links).
-type deltaPage struct {
-	Next  *string     `json:"@odata.nextLink"`
-	Delta *string     `json:"@odata.deltaLink"`
-	Value []deltaItem `json:"value"`
-}
-
-type deltaItem struct {
-	ID       string          `json:"id"`
-	Received string          `json:"receivedDateTime"`
-	Parent   string          `json:"parentFolderId"`
-	Removed  json.RawMessage `json:"@removed"`
-}
 
 // Live reads one page of a folder's delta from r.From (ADR 0042, "Per
 // provider"): from the zero Position a new unfiltered round, its items
@@ -73,11 +58,35 @@ func (s *source) delta(ctx context.Context, sc providers.Scope, from providers.P
 	if a != nil {
 		return providers.Page{}, deltaFailure(a)
 	}
-	body, err := s.readJSON(ctx, resp, cancel, providers.MaxPageBytes)
+	body, done, err := s.body(resp, cancel, providers.MaxPageBytes)
 	if err != nil {
 		return providers.Page{}, err
 	}
-	return decodeDelta(body, sc.Folder, from.Link, live)
+	defer done()
+	d, err := decodeDelta(body, from.Link, live)
+	if err != nil {
+		return providers.Page{}, s.deltaErr(ctx, err)
+	}
+	p, err := deltaPage(d, sc.Folder, from.Link)
+	return p, s.settle(err)
+}
+
+// deltaErr is a delta page's decoding error at the seam: ErrPageTooLarge
+// past its bound, ErrBounds for a list or a value past its own,
+// ErrContinuationRefused for a continuation past MaxLinkBytes, ErrInvalid
+// for another shape, and a read's failure as the read failed.
+func (s *source) deltaErr(ctx context.Context, err error) error {
+	switch {
+	case errors.Is(err, errPage):
+		return providers.ErrPageTooLarge
+	case errors.Is(err, errItems), errors.Is(err, jsonscan.ErrBound):
+		return providers.ErrBounds
+	case errors.Is(err, errLink):
+		return providers.ErrContinuationRefused
+	case errors.Is(err, jsonscan.ErrShape):
+		return providers.ErrInvalid
+	}
+	return s.readErr(ctx, err)
 }
 
 // deltaFailure maps a delta's answer: the position lost (410 Gone, with or
@@ -94,44 +103,23 @@ func deltaFailure(a *answer) error {
 	return failure(a)
 }
 
-// decodeDelta reads one delta page into one Unit, each value in its bounds:
-// at most GraphPageSize items, each id a bounded token, each parent a
-// bounded folder id, the continuation bound to folder before it is
-// returned.
-func decodeDelta(body []byte, folder, from string, live bool) (providers.Page, error) {
-	var page deltaPage
-	if json.Unmarshal(body, &page) != nil || page.Value == nil || (page.Next == nil) == (page.Delta == nil) {
+// deltaPage is one delta page as one Unit: a value, and a nextLink or a
+// deltaLink, never both (graphtest's delta-links), bound to folder before
+// it is returned.
+func deltaPage(d deltaAnswer, folder, from string) (providers.Page, error) {
+	if !d.gotValue || d.gotNext == d.gotDelta {
 		return providers.Page{}, providers.ErrInvalid
 	}
-	if len(page.Value) > providers.GraphPageSize {
-		return providers.Page{}, providers.ErrBounds
-	}
-	u := providers.Unit{ID: from, Changes: make([]providers.Change, 0, len(page.Value))}
-	for _, it := range page.Value {
-		if !segment(it.ID, providers.MaxIDBytes) || (it.Parent != "" && !segment(it.Parent, providers.MaxFolderBytes)) {
-			return providers.Page{}, providers.ErrBounds
-		}
-		c := providers.Change{Occurrence: providers.Occurrence{Kind: contracts.MailboxOutlook, ID: it.ID}, Size: providers.UnknownSize}
-		switch {
-		case len(it.Removed) > 0 && string(it.Removed) != "null":
-			c.Kind = providers.ChangeRemoved
-		case live && from != "":
-			c.Kind, c.Parent, c.Date = providers.ChangeChanged, it.Parent, received(it.Received)
-		default:
-			c.Kind, c.Parent, c.Date = providers.ChangeAdded, it.Parent, received(it.Received)
-		}
-		u.Changes = append(u.Changes, c)
-	}
-	p := providers.Page{Units: []providers.Unit{u}}
-	if page.Next != nil {
-		next, _, err := bindDelta(*page.Next, folder)
+	p := providers.Page{Units: []providers.Unit{{ID: from, Changes: d.changes}}}
+	if d.gotNext {
+		next, _, err := bindDelta(d.next, folder)
 		if err != nil {
 			return providers.Page{}, err
 		}
 		p.Next = providers.Position{Link: next}
 		return p, nil
 	}
-	head, _, err := bindDelta(*page.Delta, folder)
+	head, _, err := bindDelta(d.delta, folder)
 	if err != nil {
 		return providers.Page{}, err
 	}
@@ -189,6 +177,11 @@ func (s *source) Evidence(ctx context.Context, sc providers.Scope, occurrences [
 		}
 		out = append(out, e)
 	}
+	// Nothing read is answered once the session closed under the call
+	// (review of #304, finding 5).
+	if err := s.settle(nil); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -214,21 +207,24 @@ func (s *source) evidence(ctx context.Context, o providers.Occurrence) (provider
 		}
 		return e, failure(a)
 	}
-	body, err := s.readJSON(ctx, resp, cancel, errorBodyBytes)
-	if errors.Is(err, providers.ErrPageTooLarge) {
-		return e, nil
-	}
+	body, done, err := s.body(resp, cancel, errorBodyBytes)
 	if err != nil {
-		return e, err
-	}
-	var m struct {
-		ID     string `json:"id"`
-		Parent string `json:"parentFolderId"`
-	}
-	if json.Unmarshal(body, &m) != nil || m.ID != o.ID || !segment(m.Parent, providers.MaxFolderBytes) {
+		// Announced past its bound: no evidence either way.
 		return e, nil
 	}
-	e.Fact, e.Parent = providers.FactPresent, m.Parent
+	defer done()
+	id, parent, err := decodeOne(body, errorBodyBytes)
+	switch {
+	case errors.Is(err, errSmall), errors.Is(err, jsonscan.ErrBound), errors.Is(err, jsonscan.ErrShape):
+		// Past its bound, or of another shape (a member twice, in any
+		// case): no evidence either way.
+		return e, nil
+	case err != nil:
+		return e, s.readErr(ctx, err)
+	case id != o.ID || !segment(parent, providers.MaxFolderBytes):
+		return e, nil
+	}
+	e.Fact, e.Parent = providers.FactPresent, parent
 	return e, nil
 }
 
@@ -283,6 +279,15 @@ func (s *source) Raw(ctx context.Context, o providers.Occurrence, buf []byte) (p
 			return providers.Fetched{}, providers.ErrTooLarge
 		}
 		return providers.Fetched{}, err
+	}
+	if err := s.settle(nil); err != nil {
+		clear(buf[:n])
+		return providers.Fetched{}, err
+	}
+	if n == 0 {
+		// A 200 with no byte is no message: it would be stored as one, and
+		// never asked again.
+		return providers.Fetched{}, providers.ErrInvalid
 	}
 	return providers.Fetched{Body: buf[:n:n], Class: providers.ClassUnknown}, nil
 }
