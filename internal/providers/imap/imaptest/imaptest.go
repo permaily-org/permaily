@@ -69,6 +69,14 @@ type Options struct {
 	NoAuthPlain, LoginDisabled bool
 	// Greeting, when set, replaces the server's greeting line.
 	Greeting string
+	// ESearch answers UID SEARCH as an IMAP4rev2 host does (RFC 9051,
+	// section 6.4.4): "* ESEARCH (TAG "<tag>") UID ALL <set>", and with no
+	// ALL when nothing matched.
+	ESearch bool
+	// FlagUpdates puts a flag update of each message ("* 1 FETCH (UID 15
+	// FLAGS ())") before its response to a fetch of sizes and dates, as a
+	// host that tells of another client's change does.
+	FlagUpdates bool
 }
 
 // Command is one command the host was sent.
@@ -128,13 +136,14 @@ type Server struct {
 	srv  *imapserver.Server
 	user *imapmemserver.User
 
-	mu       sync.Mutex
-	script   func(Command) *Reply
-	editTLS  func(*tls.Config)
-	folders  map[string]*folder
-	commands []Command
-	sessions int
-	most     int
+	mu         sync.Mutex
+	unanswered bool
+	script     func(Command) *Reply
+	editTLS    func(*tls.Config)
+	folders    map[string]*folder
+	commands   []Command
+	sessions   int
+	most       int
 }
 
 // New starts a played host with INBOX, Archive (\Archive), Junk, Trash,
@@ -199,6 +208,20 @@ func (s *Server) scripted() func(Command) *Reply {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.script
+}
+
+// Unanswer makes the host complete each UID SEARCH with its tagged OK and
+// no result, SEARCH or ESEARCH, until restore is called: an answer that is
+// never evidence (providerstest.Unanswering).
+func (s *Server) Unanswer(testing.TB) (restore func()) {
+	s.mu.Lock()
+	s.unanswered = true
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.unanswered = false
+		s.mu.Unlock()
+	}
 }
 
 // SetTLS edits the host's TLS configuration for the connections after it.
@@ -422,7 +445,10 @@ func (s *Server) Sessions() (now, most int) {
 
 // ---- providerstest.Mailbox ----
 
-var _ providerstest.Mailbox = (*Server)(nil)
+var (
+	_ providerstest.Mailbox     = (*Server)(nil)
+	_ providerstest.Unanswering = (*Server)(nil)
+)
 
 // Scope is INBOX.
 func (s *Server) Scope() providers.Scope {

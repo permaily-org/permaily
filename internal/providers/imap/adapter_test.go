@@ -983,3 +983,43 @@ func TestOneSessionAnAccountWithinItsStep(t *testing.T) {
 		t.Fatalf("%d sessions open, %d at most", now, most)
 	}
 }
+
+// Findings 2 to 4 against the played host: an IMAP4rev2 host's ESEARCH,
+// its empty form when every UID asked is gone; a host that answers a
+// search with its tagged OK alone; and one that tells of a flag before a
+// message's size and date.
+func TestPlayedHostileAnswers(t *testing.T) {
+	s := imaptest.New(t, imaptest.Options{SpecialUse: true, ESearch: true, FlagUpdates: true})
+	kept := s.Add(t, providerstest.Message(1), at)
+	gone := s.Add(t, providerstest.Message(2), at)
+	gone2 := s.Add(t, providerstest.Message(3), at)
+	s.Delete(t, gone)
+	s.Delete(t, gone2)
+	src, _ := openSource(t, s)
+	ev := evidence(t, src, inbox, kept, gone)
+	if ev[0].Fact != providers.FactPresent || ev[1].Fact != providers.FactNotFound || ev[1].Proof != providers.ProofAbsent {
+		t.Fatalf("ESEARCH: %+v", ev)
+	}
+	ev = evidence(t, src, inbox, gone, gone2)
+	if ev[0].Fact != providers.FactNotFound || ev[1].Fact != providers.FactNotFound {
+		t.Fatalf("an empty ESEARCH: %+v", ev)
+	}
+	restore := s.Unanswer(t)
+	ev, err := src.Evidence(ctx, inbox, []providers.Occurrence{kept, gone})
+	if err != nil || ev[0].Fact != providers.FactNone || ev[1].Fact != providers.FactNone {
+		t.Fatalf("a search without its result: %+v %v", ev, err)
+	}
+	from := baseline(t, src, inbox)
+	from.UIDNext = 1
+	if p, err := src.Enumerate(ctx, providers.EnumerateRequest{Scope: inbox, From: from, Limit: 50}); !errors.Is(err, providers.ErrUnavailable) {
+		t.Fatalf("an enumeration past a search without its result: %+v %v", p, err)
+	}
+	restore()
+	p, err := src.Enumerate(ctx, providers.EnumerateRequest{Scope: inbox, From: from, Limit: 50})
+	if err != nil || len(p.Units) != 1 || len(p.Units[0].Changes) != 1 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if c := p.Units[0].Changes[0]; c.Occurrence != kept || c.Size != int64(len(providerstest.Message(1))) || !c.Date.Equal(at) {
+		t.Fatalf("a size and a date after a flag update: %+v", c)
+	}
+}
