@@ -8,6 +8,7 @@ import (
 
 	"github.com/permaily-org/permaily/internal/decide/openai"
 	"github.com/permaily-org/permaily/internal/idp"
+	"github.com/permaily-org/permaily/internal/providers/egress"
 )
 
 // The host lets the enclave reach only what its allowlist names, and does
@@ -52,7 +53,8 @@ func hostAllowlist(t *testing.T) string {
 
 // A5 (ADR 0028): the host lets the enclave reach the model's provider, at
 // the address its client calls, and its list gains nothing else: every
-// entry is AWS, ACME, DNS, a provider of sign-in or the model.
+// entry is AWS, ACME, DNS, a provider of sign-in, the model or a
+// destination of the provider egress (ADR 0042).
 func TestEgressAllowsTheModel(t *testing.T) {
 	list := hostAllowlist(t)
 	for _, host := range openai.Hosts() {
@@ -70,6 +72,17 @@ func TestEgressAllowsTheModel(t *testing.T) {
 		"cloudflare-dns.com:443",
 	}
 	want = append(append(want, idp.Hosts()...), openai.Hosts()...)
+	// The provider egress's policy with ADR 0042's closed list, written out
+	// until pull request 9's T45 takes it from internal/providers/imap, and
+	// Outlook off, as every release up to Outlook's compiles it.
+	providers, err := egress.New([]string{
+		"imap.mail.yahoo.com", "imap.aol.com", "imap.mail.me.com", "imap.fastmail.com",
+		"imap.gmx.com", "imap.gmx.net", "imap.zoho.com", "imap.zoho.eu", "imappro.zoho.com",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, providers.HostPorts()...)
 	var got []string
 	for line := range strings.Lines(list) {
 		if _, entry, ok := strings.Cut(line, `"`); ok {
@@ -79,6 +92,7 @@ func TestEgressAllowsTheModel(t *testing.T) {
 	}
 	slices.Sort(got)
 	slices.Sort(want)
+	want = slices.Compact(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("the host's allowlist is %v, want %v", got, want)
 	}
