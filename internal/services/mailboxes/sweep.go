@@ -233,6 +233,13 @@ func (s *Service) sweepOne(ctx context.Context, e *store.Entry) error {
 			return err
 		}
 	}
+	// The poller's schedule entry of an ended mailbox, whatever its kind
+	// was (ADR 0042, G13): its due minutes expire.
+	if s.cfg.Scheduler != nil {
+		if err := s.cfg.Scheduler.Unschedule(ctx, id); err != nil {
+			return err
+		}
+	}
 	if l.state == stDisconnecting || l.state == stCancelled {
 		if err := s.cfg.Records.RemoveRecord(ctx, recordName(id)); err != nil {
 			return err
