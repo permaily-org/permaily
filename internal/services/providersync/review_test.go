@@ -604,3 +604,26 @@ func TestF6ACountSurvivesALostSyncWrite(t *testing.T) {
 		}
 	})
 }
+
+// F10's sibling in Graph: a folder whose round has many pages does not
+// hold the other folders' deltas: the rotation moves on after each page.
+func TestF10AGraphRoundDoesNotHoldTheOtherFolders(t *testing.T) {
+	w := newWorld(t, contracts.MailboxOutlook)
+	big := w.fake.AddFolder("", "")
+	for i := range 1500 {
+		w.fake.AddTo(big, []byte(fmt.Sprintf("Subject: old %d\r\n\r\nold %d\r\n", i, i)), w.clock.Now().Add(-48*time.Hour))
+	}
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	slow(w, 20*time.Second, false, true)
+	w.poll(a, id)
+	w.clock.Advance(providersync.PollEvery)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.poll(a, id)
+	w.clock.Advance(providersync.PollEvery)
+	w.poll(a, id)
+	if !w.stored(a, id, o) {
+		t.Fatalf("new mail waited behind another folder's round (%d copies so far)", len(w.messages(id)))
+	}
+}

@@ -318,37 +318,38 @@ func (st *step) graphRoundsDone() (bool, error) {
 
 // graphRotation reads the folders with a cursor in turn from
 // sync.next_folder: each one's page, its unit worked on; it stops at the
-// first unit with effects.
+// first unit with effects. The rotation moves on after every page, so no
+// folder's long round holds the others' deltas (F10's sibling); a folder
+// is settled for this poll once a visit leaves it nothing to do.
 func (st *step) graphRotation() (more, effected bool, err error) {
+	if st.ps.settled == nil {
+		st.ps.settled = map[string]bool{}
+	}
 	st.mu.Lock()
-	start := st.sync.NextFolder
 	n := len(st.sync.Folders)
 	st.mu.Unlock()
-	for i := 0; i < n && st.ps.visited < n; i++ {
+	for i := 0; i < n && len(st.ps.settled) < n; i++ {
 		if !st.mayStart() {
 			return false, false, nil
 		}
-		at := (start + i) % n
 		st.mu.Lock()
+		at := st.sync.NextFolder % max(n, 1)
 		f := st.sync.Folders[at]
 		st.mu.Unlock()
-		if !f.Cursor {
-			st.advance(at)
+		st.advance(at)
+		if !f.Cursor || st.ps.settled[f.Folder] {
+			st.ps.settled[f.Folder] = true
 			continue
 		}
 		done, eff, err := st.graphFolder(f)
 		if err != nil {
 			return false, false, err
 		}
-		if done {
-			st.advance(at)
-			st.ps.visited++
+		if done || !eff {
+			st.ps.settled[f.Folder] = true
 		}
 		if eff {
 			return true, true, nil
-		}
-		if !done {
-			return false, false, nil
 		}
 	}
 	return false, false, nil

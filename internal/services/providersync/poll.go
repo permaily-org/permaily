@@ -41,12 +41,10 @@ type pollState struct {
 	// stopDue: the mailbox ended; its schedule and due minute go.
 	ended bool
 	// list is the poll's folder discovery (IMAP's LIST once a poll, Graph's
-	// last); foldKeys the mailbox's fold# keys, read once a poll; visited
-	// the folders this poll visited.
+	// last); foldKeys the mailbox's fold# keys, read once a poll.
 	list     *providers.FolderList
 	foldKeys map[string]bool
-	visited  int
-	// settled are the IMAP folders this poll left nothing to do (F10).
+	// settled are the folders this poll left nothing to do (F10).
 	settled map[string]bool
 }
 
