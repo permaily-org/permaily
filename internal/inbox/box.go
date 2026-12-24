@@ -279,6 +279,14 @@ type SeenEntry struct {
 	CheckedAt    time.Time     `json:"checked_at,omitzero"`
 	CheckedIn    string        `json:"checked_in,omitempty"`
 	ReconciledIn string        `json:"reconciled_in,omitempty"`
+	// Deleted says the person deleted the copy the claim names (ADR 0042,
+	// choice 11, "Changed while building pull request 1"): written by
+	// Reader.Delete in the claim's write that comes before anything of the
+	// message is deleted, whatever the claim's state, and ended by nothing
+	// but the claim's expiry. A claim that holds it is held: no import, no
+	// evidence, no transition; the message is not copied again while the
+	// claim lives, whatever the provider does with it.
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 // SeenProvider is the occurrence a provider claim names, so a claim names

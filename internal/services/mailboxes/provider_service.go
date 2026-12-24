@@ -542,7 +542,7 @@ func claimOf(e *store.Entry, seen *inbox.SeenEntry) (*ProviderClaim, error) {
 	return &ProviderClaim{
 		Occurrence: o, Key: e.Key, Message: seen.Message, ReceivedAt: seen.ReceivedAt, ExpiresAt: seen.ExpiresAt,
 		RetentionDays: seen.RetentionDays, ClaimedAt: seen.ClaimedAt, State: ClaimState(seen.State), ExcludedWhy: seen.ExcludedWhy,
-		CheckedAt: seen.CheckedAt, CheckedIn: seen.CheckedIn, ReconciledIn: seen.ReconciledIn, Version: e.Version,
+		CheckedAt: seen.CheckedAt, CheckedIn: seen.CheckedIn, ReconciledIn: seen.ReconciledIn, Deleted: seen.Deleted, Version: e.Version,
 	}, nil
 }
 
@@ -552,7 +552,7 @@ func seenOf(c *ProviderClaim, storedAt time.Time) inbox.SeenEntry {
 		Stored: c.State == ClaimStored, Message: c.Message, ReceivedAt: c.ReceivedAt, ExpiresAt: c.ExpiresAt,
 		RetentionDays: c.RetentionDays, ClaimedAt: c.ClaimedAt, StoredAt: storedAt, State: string(c.State),
 		Provider: seenProvider(c.Occurrence), ExcludedWhy: c.ExcludedWhy, CheckedAt: c.CheckedAt, CheckedIn: c.CheckedIn,
-		ReconciledIn: c.ReconciledIn,
+		ReconciledIn: c.ReconciledIn, Deleted: c.Deleted,
 	}
 }
 
@@ -637,6 +637,12 @@ func (s importer) Claim(ctx context.Context, b ProviderBox, o providers.Occurren
 		if c.Occurrence != o {
 			return nil, errNotProviderClaim
 		}
+		if c.Deleted {
+			// The person deleted the copy (choice 11): held in any state
+			// until the claim expires; nothing fetched, imported or written.
+			c.Acquired = HeldDeleted
+			return c, nil
+		}
 		now := s.now()
 		stale := now.Sub(c.ClaimedAt) >= ClaimStale
 		var storedAt time.Time
@@ -666,10 +672,12 @@ func (s importer) Claim(ctx context.Context, b ProviderBox, o providers.Occurren
 			}
 			if gone {
 				// The person deleted the copy while its first writer was
-				// stopped: marked stored, nothing of the message written
-				// (T121).
+				// stopped (a delete that did not write the claim, as one
+				// before the floor): marked stored and the person's
+				// deletion, nothing of the message written (T121).
 				c.State, c.ExcludedWhy, c.CheckedIn, c.ReconciledIn, storedAt = ClaimStored, "", "", "", now
-				c.Acquired = HeldStored
+				c.Deleted = true
+				c.Acquired = HeldDeleted
 			} else {
 				c.ClaimedAt = now
 				c.Acquired = AcquiredStale
@@ -960,7 +968,7 @@ func (s importer) Finish(ctx context.Context, b ProviderBox, c *ProviderClaim) e
 	if err := s.nearExpiry(claimExpiry(c)); err != nil {
 		return err
 	}
-	if _, err := s.reader.Delete(ctx, b.Box, []string{c.Message}); err != nil {
+	if _, err := s.reader.Delete(inbox.MirroredDeletion(ctx), b.Box, []string{c.Message}); err != nil {
 		return err
 	}
 	next := *c
@@ -970,7 +978,7 @@ func (s importer) Finish(ctx context.Context, b ProviderBox, c *ProviderClaim) e
 		// Another finisher wrote it first: done when it is gone for this
 		// copy (or a later copy took it over).
 		again, rerr := s.Read(ctx, b, c.Occurrence)
-		if rerr == nil && (again.State == ClaimGone || again.Message != c.Message) {
+		if rerr == nil && (again.State == ClaimGone || again.Deleted || again.Message != c.Message) {
 			*c = *again
 			return nil
 		}

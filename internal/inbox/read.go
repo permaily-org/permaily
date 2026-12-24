@@ -411,7 +411,7 @@ func (r *storeReader) Delete(ctx context.Context, b Box, ids []string) (int, err
 			return deleted, err
 		}
 		if m != nil {
-			if meta, err := openMeta(b, m); err == nil && strings.HasPrefix(meta.Claim, KeySeen) {
+			if meta, err := openMeta(b, m); err == nil && strings.HasPrefix(meta.Claim, KeySeen) && !mirrored(ctx) {
 				if err := r.storedClaim(ctx, b, meta.Claim, id); err != nil {
 					return deleted, err
 				}
@@ -528,17 +528,20 @@ func (r *storeReader) Mirrored(ctx context.Context, b Box, id string) (bool, err
 	return false, nil
 }
 
-// storedClaim is a person's delete's first write (ADR 0042, "Storing",
-// G1): the claim that fixed the message (StoredMeta.Claim), when it is still
-// importing and names this message, is written stored at the version read,
-// so no writer that takes it over later writes the message again; nothing
-// is deleted until that write succeeded or found the claim stored, in
-// another state, naming another message, or gone. A write that fails
-// because the claim changed in between is tried again as markGone's is;
-// any other failure, an ambiguous answer included, fails the delete before
+// storedClaim is a person's delete's first write (ADR 0042, "Storing", G1,
+// and choice 11): the claim that fixed the message (StoredMeta.Claim), when
+// it names this message, is written at the version read before anything is
+// deleted. A provider claim is written Deleted, whatever its state (an
+// importing one stored with it), so no takeover, mirrored deletion or
+// restore at the provider brings the message back while the claim lives; a
+// forwarded claim still importing is written stored. A claim already so,
+// naming another message, or gone, is left as it is. A write that fails
+// because the claim changed in between is tried again as markGone's is; any
+// other failure, an ambiguous answer included, fails the delete before
 // anything is deleted, and its retry reads the claim again.
 func (r *storeReader) storedClaim(ctx context.Context, b Box, key, id string) error {
 	partition := boxPartition(b.MailboxID)
+	provider := strings.HasPrefix(key, KeySeenProvider)
 	for range markTries {
 		e, err := r.st.GetEntry(ctx, partition, key)
 		if errors.Is(err, store.ErrNotFound) {
@@ -548,12 +551,23 @@ func (r *storeReader) storedClaim(ctx context.Context, b Box, key, id string) er
 			return err
 		}
 		s, err := OpenSeen(b, e)
-		if err != nil || s.Message != id || s.Stored || (s.State != "" && s.State != SeenImporting) {
+		if err != nil || s.Message != id {
 			return nil
 		}
-		s.Stored, s.StoredAt = true, r.now().UTC()
-		if s.State != "" {
-			s.State, s.ExcludedWhy, s.CheckedIn, s.ReconciledIn = SeenStored, "", "", ""
+		now := r.now().UTC()
+		switch {
+		case provider:
+			if s.Deleted {
+				return nil
+			}
+			s.Deleted, s.CheckedIn, s.ReconciledIn = true, "", ""
+			if s.State == SeenImporting {
+				s.State, s.Stored, s.StoredAt, s.ExcludedWhy = SeenStored, true, now, ""
+			}
+		case s.Stored || s.State != "":
+			return nil
+		default:
+			s.Stored, s.StoredAt = true, now
 		}
 		sealed, err := SealSeen(b, key, s)
 		if err != nil {
@@ -567,6 +581,19 @@ func (r *storeReader) storedClaim(ctx context.Context, b Box, key, id string) er
 	}
 	return errClaimContended
 }
+
+// mirroredKey marks the context of a mirrored deletion's Delete.
+type mirroredKey struct{}
+
+// MirroredDeletion is ctx for the Delete that finishes a mirrored deletion
+// (ADR 0042, "Deletions"; mailboxes' Importer.Finish): the message's claim,
+// whose deleting version its caller holds and writes gone after, is not
+// written, so the provider's deletion is never taken for the person's.
+func MirroredDeletion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mirroredKey{}, true)
+}
+
+func mirrored(ctx context.Context) bool { v, _ := ctx.Value(mirroredKey{}).(bool); return v }
 
 // errClaimContended is a deletion's answer when the message's claim changed
 // markTries times while it was written stored: nothing of it is deleted.

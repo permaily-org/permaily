@@ -257,15 +257,22 @@ func TestAProvidersMarkHasNoFallback(t *testing.T) {
 	}
 }
 
-// ADR 0042, G1: a person's delete writes the message's claim stored only
-// while the claim is importing and names this message; a claim naming
-// another message (a later copy took it over) or in another state is left
-// as it is, and the message is deleted.
+// ADR 0042, G1 and choice 11: a person's delete writes the message's
+// provider claim Deleted, whatever its state (importing written stored
+// with it), at the version read, keeping its expiry and clearing its proof
+// slots, before anything is deleted; a claim naming another message, or a
+// forwarded claim of another message, is left as it is.
 func TestADeleteWritesOnlyItsOwnImportingClaim(t *testing.T) {
 	ctx := context.Background()
+	gm := &inbox.SeenProvider{Kind: "gmail", ID: "18c1"}
 	for name, seen := range map[string]inbox.SeenEntry{
-		"another message": {Message: id(now, 999), State: inbox.SeenImporting, Provider: &inbox.SeenProvider{Kind: "gmail", ID: "18c1"}},
-		"deleting":        {State: inbox.SeenDeleting, Provider: &inbox.SeenProvider{Kind: "gmail", ID: "18c1"}},
+		"importing":       {State: inbox.SeenImporting, CheckedIn: "u", Provider: gm},
+		"stored":          {State: inbox.SeenStored, Stored: true, CheckedIn: "u", ReconciledIn: "r", Provider: gm},
+		"checking":        {State: inbox.SeenChecking, ReconciledIn: "r", Provider: gm},
+		"deleting":        {State: inbox.SeenDeleting, Provider: gm},
+		"gone":            {State: inbox.SeenGone, Provider: gm},
+		"excluded":        {State: inbox.SeenExcluded, ExcludedWhy: "excluded", Provider: gm},
+		"another message": {Message: id(now, 999), State: inbox.SeenImporting, Provider: gm},
 		"forwarded other": {Message: id(now, 998)},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -276,19 +283,63 @@ func TestADeleteWritesOnlyItsOwnImportingClaim(t *testing.T) {
 				key = inbox.KeySeen + strings.Repeat("cd", 32)
 			}
 			mid := w.seedClaimed(now.Add(-time.Hour), key, "gmail")
-			if seen.Message == "" {
+			own := seen.Message == ""
+			if own {
 				seen.Message = mid
 			}
 			w.putClaim(key, seen)
+			expires := now.AddDate(0, 0, 31)
 			before, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key)
+			before.ExpiresAt = expires
+			before.Version = 0
+			if err := w.st.DeleteEntry(ctx, before.Partition, key); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.st.PutEntry(ctx, before); err != nil {
+				t.Fatal(err)
+			}
 			if n, err := w.r.Delete(ctx, w.b, []string{mid}); err != nil || n != 1 {
 				t.Fatalf("delete: %d %v", n, err)
 			}
 			after, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key)
-			if after.Version != before.Version || string(after.Value) != string(before.Value) {
-				t.Fatal("the delete wrote another's claim")
+			if !own {
+				if after.Version != before.Version || string(after.Value) != string(before.Value) {
+					t.Fatal("the delete wrote another's claim")
+				}
+				return
+			}
+			got, err := inbox.OpenSeen(w.b, after)
+			if err != nil || after.Version != before.Version+1 || !after.ExpiresAt.Equal(expires) {
+				t.Fatalf("the delete's claim write: %+v %v", after, err)
+			}
+			want := seen.State
+			if want == inbox.SeenImporting {
+				want = inbox.SeenStored
+			}
+			if !got.Deleted || got.State != want || got.Stored != (want == inbox.SeenStored) || got.CheckedIn != "" || got.ReconciledIn != "" || got.Message != mid {
+				t.Fatalf("the claim: %+v", got)
+			}
+			// A delete asked again writes nothing more.
+			if _, err := w.r.Delete(ctx, w.b, []string{mid}); err != nil {
+				t.Fatal(err)
+			}
+			if again, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key); again.Version != after.Version {
+				t.Fatal("written again")
 			}
 		})
+	}
+	// A mirrored deletion's Delete writes no claim.
+	w := newWorld(t)
+	key, _ := inbox.ProviderSeenKey(w.b.Key, "gmail", "18c1")
+	key = inbox.KeySeen + key
+	mid := w.seedClaimed(now.Add(-time.Hour), key, "gmail")
+	w.putClaim(key, inbox.SeenEntry{Message: mid, State: inbox.SeenDeleting, Provider: gm})
+	before, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key)
+	if n, err := w.r.Delete(inbox.MirroredDeletion(ctx), w.b, []string{mid}); err != nil || n != 1 {
+		t.Fatalf("a mirrored deletion's delete: %d %v", n, err)
+	}
+	if after, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key); after.Version != before.Version {
+		t.Fatal("a mirrored deletion wrote the claim")
 	}
 }
 
