@@ -411,7 +411,9 @@ func (st *step) fetch(w *work) error {
 		return nil
 	case errors.Is(err, mailboxes.ErrImportBusy):
 		return providers.ErrBusy
-	case isMarkLost(err):
+	case errors.Is(err, mailboxes.ErrMarkLost):
+		// A mark that met another version (no fallback, I6): not
+		// terminal, the unit is taken again.
 		return errWait
 	}
 	return st.refused(w, err)
@@ -469,12 +471,6 @@ func (st *step) refused(w *work, err error) error {
 		return err
 	}
 	return errWait
-}
-
-// isMarkLost is a provider mark that met another version (no fallback,
-// I6): not terminal, the unit is taken again.
-func isMarkLost(err error) bool {
-	return err != nil && err.Error() == "mailboxes: the claim changed before its mark"
 }
 
 // admitted is the admission rule for a message listed from the past: its

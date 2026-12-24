@@ -507,9 +507,9 @@ func (s *Service) inStep(ctx context.Context, b ProviderBox) error {
 // key was computed from, or that is not a provider's.
 var errNotProviderClaim = errors.New("mailboxes: a claim that is not this occurrence's")
 
-// errMarkLost is a provider mark that met another version: nothing is
+// ErrMarkLost is a provider mark that met another version: nothing is
 // written, and the unit is taken again (I6).
-var errMarkLost = errors.New("mailboxes: the claim changed before its mark")
+var ErrMarkLost = errors.New("mailboxes: the claim changed before its mark")
 
 func (s *Service) claimKey(b ProviderBox, o providers.Occurrence) (string, error) {
 	if err := o.Check(); err != nil || o.Kind != b.Kind {
@@ -871,7 +871,7 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 	next := *c
 	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimStored, "", m.CheckedIn, ""
 	if err := s.putClaim(ctx, b, &next, c.Version, s.now()); errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
-		return errMarkLost
+		return ErrMarkLost
 	} else if err != nil {
 		return err
 	}
