@@ -4,10 +4,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/providerstest"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/services/providersync"
+	"github.com/permaily-org/permaily/internal/services/providersync/providersynctest"
+	"github.com/permaily-org/permaily/internal/store"
 )
 
 // T179 (the full overlap, J3): a stable Graph page of the inbox whose
@@ -146,5 +149,90 @@ func TestT179TheOverlap(t *testing.T) {
 	}
 	if s := readSync(w, a, id); s.Reconcile != nil {
 		t.Fatal("the reconciliation did not reach its last claim")
+	}
+}
+
+// T192 (L1), with its variants: A's away check of a copy kept in X (under
+// junk, never a cursor) is paused after its sync read, with included folder
+// F live; F's delta position is lost and B's reset clears F's live, then
+// B's reconciliation checks the copy still in X and writes its entry again;
+// the message moves to F; A goes on: it reads the refreshed entry and the
+// parent F, writes the entry again and sends the claim back stored; A's
+// end write then conflicts, or is cut, or lands with its answer lost: in
+// each the entry stays. The provider deletes the message for good before
+// F's new round: the next pass reads ErrorItemNotFound and deletes the copy
+// and then its entry.
+func TestT192TheStaleLive(t *testing.T) {
+	for _, end := range []string{"conflicts", "cut", "lost after it was sent"} {
+		t.Run(end, func(t *testing.T) {
+			w, a, b, id := graphWorld(t)
+			x := w.fake.AddFolder(providerstest.GraphJunk, "")
+			f := w.fake.AddFolder("", "")
+			w.settle(a, id, 3)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+			w.settle(a, id, 2)
+			w.fake.Move(o, x)
+			w.settle(a, id, 3)
+			if len(w.away(id)) != 1 || !w.stored(a, id, o) {
+				t.Fatalf("%d away# entries", len(w.away(id)))
+			}
+			// A's pass, paused at its checking write.
+			w.clock.Advance(providersync.AwayEvery)
+			check := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider})
+			done := pollIn(a, id)
+			check.Wait(t)
+			// F's position lost: B's reset and its reconciliation.
+			w.fake.ExpireFolder(f)
+			w.poll(b, id)
+			w.settle(b, id, 2)
+			w.fake.Move(o, f)
+			// A goes on; its end write is answered as the variant says.
+			switch end {
+			case "cut":
+				sync := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync})
+				go func() { sync.Wait(t); sync.Fail(providersynctest.ErrCut) }()
+			case "lost after it was sent":
+				sync := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync})
+				go func() { sync.Wait(t); sync.Ambiguous(providersynctest.ErrCut) }()
+			}
+			check.Release()
+			<-done
+			if len(w.away(id)) != 1 || !w.stored(a, id, o) {
+				t.Fatalf("after A: %d away# entries, stored %v", len(w.away(id)), w.stored(a, id, o))
+			}
+			// Deleted for good before F's new round.
+			w.fake.Delete(t, o)
+			for range 3 {
+				w.passHour(a, id)
+			}
+			if w.stored(a, id, o) || len(w.away(id)) != 0 {
+				t.Fatalf("not mirrored: stored %v, %d away# entries", w.stored(a, id, o), len(w.away(id)))
+			}
+		})
+	}
+}
+
+// T194's backdated arrival (O2): while the sync state is lost, a message
+// dated before the history window and another dated inside it arrive in an
+// included folder; the round after the reset imports the second once and
+// not the first, and the person's page says mail may not have been copied
+// while catching up (choice 36's words, CaughtUp).
+func TestT194ABackdatedArrival(t *testing.T) {
+	w, a, b, id := graphWorld(t)
+	f := w.fake.AddFolder("", "")
+	w.settle(a, id, 3)
+	held := w.fake.Add(t, providerstest.Message(3), w.clock.Now())
+	w.settle(a, id, 2)
+	lostSync(w, id)
+	old := w.fake.AddTo(f, providerstest.Message(1), w.clock.Now().AddDate(0, 0, -3))
+	fresh := w.fake.AddTo(f, providerstest.Message(2), w.clock.Now())
+	w.settle(b, id, 4)
+	w.settle(a, id, 2)
+	if w.stored(a, id, old) || !w.stored(a, id, fresh) || !w.stored(a, id, held) || len(w.messages(id)) != 2 {
+		t.Fatalf("old %v, fresh %v, %d copies", w.stored(a, id, old), w.stored(a, id, fresh), len(w.messages(id)))
+	}
+	_, view, err := a.SyncView(bg, w.box(a, id).Box, w.kind)
+	if err != nil || !view.CaughtUp {
+		t.Fatalf("the page does not say a reset ran: %+v %v", view, err)
 	}
 }
