@@ -59,7 +59,7 @@ var simMutants = []simMutant{
 		{"units.go", "\t\tif !w.terminal {\n\t\t\tres.done = false\n\t\t}\n\t}\n\treturn res, nil", "\t}\n\treturn res, nil"},
 	}},
 	{"backfill-skips-unfinished", "F2: Gmail's backfill passes over claims not stored", []simEdit{
-		{"gmail.go", "if c != nil && c.State == mailboxes.ClaimStored || closed && !claimHeld(c) || tooLarge(c) {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}", "if c != nil {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}"},
+		{"gmail.go", "if c != nil && c.State == mailboxes.ClaimStored || closed && !claimHeld(c) || tooLarge(c) || !resync && excludedAs(c, mailboxes.ExcludedTooComplex) {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}", "if c != nil {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}"},
 	}},
 	{"imap-live-as-history", "Bootstrap: IMAP UIDs above the baseline admitted by date", []simEdit{
 		{"imap.go", "adm := admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext,", "adm := admitInfo{live: false, listed: true,"},
