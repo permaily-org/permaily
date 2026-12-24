@@ -2778,6 +2778,70 @@ func TestImportsStoreOriginAndDate(t *testing.T) {
 	}
 }
 
+// TestImportsStoreWhatTheClaimCounts (the counts' ruling): the mark writes
+// the copy's size, which every transition keeps, so a history copy counts
+// whatever became of it; a fresh takeover answers what the claim it wrote
+// over counted, and starts from nothing; a stale takeover's rejection
+// keeps why it was refused through deleting and gone.
+func TestImportsStoreWhatTheClaimCounts(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	imp := c.e.Importer()
+	o := gmailMsg("18c1")
+	cl, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginHistory, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := message("one")
+	if err := imp.Import(ctx, b, cl, mailboxes.ImportMessage{Raw: raw, Origin: mailboxes.OriginHistory}); err != nil {
+		t.Fatal(err)
+	}
+	want := mailboxes.ClaimCounts{Stored: 1, Bytes: int64(len(raw))}
+	if st := c.claimState(t, o); st.Size != int64(len(raw)) || st.Counts() != want {
+		t.Fatalf("marked: %+v", st)
+	}
+	st := c.claimState(t, o)
+	for _, to := range []mailboxes.ClaimState{mailboxes.ClaimChecking, mailboxes.ClaimDeleting} {
+		if err := imp.Transit(ctx, b, st, mailboxes.ClaimWrite{To: to}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := imp.Finish(ctx, b, st); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, o); st.State != mailboxes.ClaimGone || st.Counts() != want {
+		t.Fatalf("gone: %+v", st)
+	}
+	again, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil || again.Acquired != mailboxes.AcquiredFresh || again.Replaced != want || again.Size != 0 || again.Counts() != (mailboxes.ClaimCounts{}) {
+		t.Fatalf("fresh: %+v %v", again, err)
+	}
+
+	big := gmailMsg("18c2")
+	if _, err := imp.ClaimAs(ctx, b, big, "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	c.clock.add(mailboxes.ClaimStale)
+	b = c.step(t)
+	stale, err := imp.ClaimAs(ctx, b, big, "", time.Time{})
+	if err != nil || stale.Acquired != mailboxes.AcquiredStale {
+		t.Fatalf("stale: %+v %v", stale, err)
+	}
+	rej, err := stale.Rejection(mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Transit(ctx, b, stale, rej); err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Finish(ctx, b, stale); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, big); st.State != mailboxes.ClaimGone || st.Refused != mailboxes.ExcludedTooLarge || st.Counts() != (mailboxes.ClaimCounts{TooLarge: 1}) {
+		t.Fatalf("refused: %+v", st)
+	}
+}
+
 // TestImportsClaimWritesWithinTheDeadline (T196, found by the fault
 // sweeps): a claim's write is made within the step's deadline whatever its
 // reads before took: a step whose deadline passes during Claim's read

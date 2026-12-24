@@ -31,16 +31,24 @@ func (st *step) run() (bool, error) {
 			return false, err
 		}
 	}
+	// The walk of the claims, when one is under way, before any claim
+	// write of the step (walkTally).
 	var more bool
-	switch st.kind {
-	case contracts.MailboxGmail:
+	err = st.walkTally()
+	switch {
+	case err != nil:
+	case st.kind == contracts.MailboxGmail:
 		more, err = st.runGmail()
-	case contracts.MailboxIMAP:
+	case st.kind == contracts.MailboxIMAP:
 		more, err = st.runIMAP()
 	default:
 		more, err = st.runGraph()
 	}
-	if werr := st.end(); werr != nil && err == nil && !errors.Is(werr, errSyncLost) {
+	werr := st.end()
+	if werr != nil {
+		st.lostCounts()
+	}
+	if werr != nil && err == nil && !errors.Is(werr, errSyncLost) {
 		err = werr
 	}
 	if err != nil {
@@ -80,7 +88,7 @@ func (st *step) bootstrap() error {
 	if err := st.alive(); err != nil {
 		return err
 	}
-	claims, err := st.e.cfg.Importer.List(st.ctx, st.box, "", "", 1)
+	claims, err := st.imp().List(st.ctx, st.box, "", "", 1)
 	if err != nil {
 		return err
 	}
@@ -269,9 +277,6 @@ type unitRun struct {
 	// batch, when set, opens up to that many items' claims before their
 	// reads (Graph: the listing is read after the claim writes).
 	batch func(ws []*work) error
-	// fold is the fold# the unit lives in (Graph, IMAP): its counts go
-	// there (G6).
-	fold *foldEntry
 }
 
 // unitResult is how a unit ended in a step.
@@ -297,11 +302,11 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 	}
 	res := unitResult{done: true}
 	var todo []*work
-	for i, ch := range r.u.Changes {
+	for _, ch := range r.u.Changes {
 		if err := st.alive(); err != nil {
 			return unitResult{}, err
 		}
-		c, err := st.e.cfg.Importer.Read(st.ctx, st.box, ch.Occurrence)
+		c, err := st.imp().Read(st.ctx, st.box, ch.Occurrence)
 		if errors.Is(err, store.ErrNotFound) {
 			c = nil
 		} else if err != nil {
@@ -317,16 +322,16 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 			continue
 		}
 		if resumed && c != nil && c.Terminal() && c.CheckedIn == nonce {
-			// Made terminal by an earlier step of this unit: counted
-			// again if that step's state write was lost (F6).
-			st.recount(r.start, i, c, r.fold)
+			// Made terminal by an earlier step of this unit, which counted
+			// it, unless that step's end write was lost: a walk of the
+			// claims says.
+			st.oweTally()
 			continue
 		}
 		w := r.items(ch, c, resumed)
 		if w == nil {
 			continue
 		}
-		w.idx, w.fold = i, r.fold
 		todo = append(todo, w)
 	}
 	if len(todo) == 0 {

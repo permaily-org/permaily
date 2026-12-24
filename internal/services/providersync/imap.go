@@ -293,15 +293,15 @@ func (st *step) imapBackfill(fe *foldEntry) (done, effected bool, err error) {
 }
 
 // imapUnit works on one slice: each UID not held is claimed and fetched;
-// one whose known size is past MaxMessageBytes is skipped with no claim,
-// decided again the same way if read again, counted once.
+// one admitted whose known size is past MaxMessageBytes is claimed and
+// excluded too large, never fetched (fetch), its claim counting it.
 func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResult, error) {
 	name := "imap"
 	if listed {
 		name = "imap-list"
 	}
 	return st.runUnit(unitRun{
-		scope: name + "\x00" + fe.c.Name, u: u, start: fe.c.Unit, fold: fe,
+		scope: name + "\x00" + fe.c.Name, u: u, start: fe.c.Unit,
 		write: func(s *UnitStart) error {
 			fe.c.Unit = s
 			return st.writeFold(fe)
@@ -310,14 +310,8 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 			if c != nil && c.State == mailboxes.ClaimStored {
 				return nil
 			}
-			if ch.Size > providers.MaxMessageBytes {
-				if !resumed {
-					st.count(&work{fold: fe}, func(s *SyncState) { s.TooLarge++ })
-				}
-				return nil
-			}
 			adm := admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext, date: ch.Date, reset: fe.c.Reset}
-			if adm.listed && !adm.live && !st.preAdmit(fe, ch.Date, resumed, adm.reset) {
+			if adm.listed && !adm.live && !st.preAdmit(ch.Date, adm.reset) {
 				return nil
 			}
 			return &work{o: ch.Occurrence, op: opImport, adm: adm, size: ch.Size}
@@ -327,19 +321,11 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 
 // preAdmit applies the admission rule to a listing's date before any claim
 // or fetch: a message not admitted, or history once a bound stopped it
-// (never a reset's enumeration), is skipped and counted once.
-func (st *step) preAdmit(fe *foldEntry, date time.Time, resumed, reset bool) bool {
-	// Counted in the folder's fold#, where its unit lives (G6).
-	w := &work{fold: fe}
-	if !resumed {
-		st.count(w, func(s *SyncState) { s.Import.Examined++ })
-	}
+// (never a reset's enumeration), is skipped, with no claim.
+func (st *step) preAdmit(date time.Time, reset bool) bool {
 	ok := st.admitted(date)
 	if ok && date.Before(st.box.ConnectedAt.Add(-ConnectMargin)) && !reset && !st.historyOpen() {
 		ok = false
-	}
-	if !ok && !resumed {
-		st.count(w, func(s *SyncState) { s.Import.Skipped++ })
 	}
 	return ok
 }
@@ -384,7 +370,7 @@ func (st *step) imapPresence(fe *foldEntry) (done, effected bool, err error) {
 		if !st.mayStart() {
 			return false, effected, nil
 		}
-		page, err := st.e.cfg.Importer.List(st.ctx, st.box, prefix, after, ClaimPage)
+		page, err := st.imp().List(st.ctx, st.box, prefix, after, ClaimPage)
 		if err != nil {
 			return false, effected, err
 		}
@@ -471,7 +457,7 @@ func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int
 			case fate == fateWait:
 				continue
 			case fate == fateKeep:
-				err := st.e.cfg.Importer.Retain(st.ctx, st.box, &c)
+				err := st.imp().Retain(st.ctx, st.box, &c)
 				if errors.Is(err, store.ErrConflict) || errors.Is(err, mailboxes.ErrTransition) {
 					// Changed meanwhile: a person's delete is finished (H9).
 					if err := st.rereadPersons(c.Occurrence); err != nil {
@@ -486,7 +472,7 @@ func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int
 				continue
 			}
 		}
-		err := st.e.cfg.Importer.Transit(st.ctx, st.box, &c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting, CheckedAt: st.e.now()})
+		err := st.imp().Transit(st.ctx, st.box, &c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting, CheckedAt: st.e.now()})
 		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) || errors.Is(err, mailboxes.ErrClaimTooOld) || errors.Is(err, mailboxes.ErrTransition) {
 			// Another write came first, or the person deleted the copy: the
 			// claim is read again, and a person's delete met so is finished
@@ -499,7 +485,7 @@ func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int
 		if err != nil {
 			return n, err
 		}
-		if err := st.e.cfg.Importer.Finish(st.ctx, st.box, &c); err != nil {
+		if err := st.imp().Finish(st.ctx, st.box, &c); err != nil {
 			return n, err
 		}
 		st.e.count("deleted")
@@ -511,7 +497,7 @@ func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int
 // rereadPersons reads a claim whose write met another again, and finishes
 // a person's delete found so (H9); an error holds the pass.
 func (st *step) rereadPersons(o providers.Occurrence) error {
-	again, err := st.e.cfg.Importer.Read(st.ctx, st.box, o)
+	again, err := st.imp().Read(st.ctx, st.box, o)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
@@ -546,7 +532,7 @@ func (st *step) imapMissing(fe *foldEntry, f FolderState) (done, effected bool, 
 	// claim (F9).
 	prefix := providers.IMAPScope(fe.c.Name, fe.c.UIDValidity)
 	from := fe.c.MissingAfter
-	page, err := st.e.cfg.Importer.List(st.ctx, st.box, prefix, from, ClaimPage)
+	page, err := st.imp().List(st.ctx, st.box, prefix, from, ClaimPage)
 	if err != nil {
 		return false, false, err
 	}

@@ -69,10 +69,6 @@ func (st *step) runGraph() (bool, error) {
 			return false, err
 		}
 		st.ps.foldKeys = hs
-		// The folders' counts summed again, once a poll (G6).
-		if err := st.sumFolds(); err != nil {
-			return false, err
-		}
 	}
 	if err := st.owedResets(); err != nil {
 		return false, err
@@ -666,7 +662,7 @@ func (st *step) graphReset(fe *foldEntry, f FolderState) error {
 // for removals only.
 func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round bool) (unitResult, error) {
 	return st.runUnit(unitRun{
-		scope: "graph\x00" + fe.c.FolderID, u: u, start: fe.c.Unit, fold: fe,
+		scope: "graph\x00" + fe.c.FolderID, u: u, start: fe.c.Unit,
 		write: func(s *UnitStart) error {
 			fe.c.Unit = s
 			return st.writeFold(fe)
@@ -683,7 +679,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				return nil
 			}
 			if round {
-				if !held && !st.preAdmit(fe, ch.Date, resumed, false) {
+				if !held && !st.preAdmit(ch.Date, false) {
 					return nil
 				}
 				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, date: ch.Date}, size: ch.Size}
@@ -882,7 +878,7 @@ func (st *step) openAway(a *awayItem) error {
 // claimByKey reads the provider claim at key: List from just before it.
 func (st *step) claimByKey(key string) (*mailboxes.ProviderClaim, error) {
 	before := key[:len(key)-1] + string(key[len(key)-1]-1) + "~"
-	page, err := st.e.cfg.Importer.List(st.ctx, st.box, "", before, 1)
+	page, err := st.imp().List(st.ctx, st.box, "", before, 1)
 	if err != nil {
 		return nil, err
 	}

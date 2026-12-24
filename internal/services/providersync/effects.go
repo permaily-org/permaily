@@ -1,7 +1,6 @@
 package providersync
 
 import (
-	"encoding/hex"
 	"errors"
 	"time"
 
@@ -75,11 +74,6 @@ type work struct {
 	adm   admitInfo
 	nonce string
 	size  int64
-	// idx is the work's change's place in its unit (F6); counted only
-	// for a unit's work, which has its nonce. fold is the fold# its unit
-	// lives in (Graph, IMAP), where its counts go (G6).
-	idx  int
-	fold *foldEntry
 	// c is the claim once opened; awayEnt and away the entry an away check
 	// read after its checking write.
 	c       *mailboxes.ProviderClaim
@@ -120,7 +114,7 @@ func (st *step) open(w *work) error {
 	if w.op == opImport {
 		return st.acquire(w)
 	}
-	c, err := st.e.cfg.Importer.Read(st.ctx, st.box, w.o)
+	c, err := st.imp().Read(st.ctx, st.box, w.o)
 	if errors.Is(err, store.ErrNotFound) {
 		w.terminal = true
 		return nil
@@ -151,7 +145,7 @@ func (st *step) open(w *work) error {
 // acquire takes w's claim through Claim and says what is owed by what it
 // acquired (mailboxes.Acquisition).
 func (st *step) acquire(w *work) error {
-	imp := st.e.cfg.Importer
+	imp := st.imp()
 	for range 2 {
 		// What is known of the message is stored with its claim (G8): the
 		// live stream's origin, the listing's date.
@@ -222,7 +216,7 @@ func (st *step) checking(w *work) error {
 	case passAway:
 		cw.CheckedIn, cw.ReconciledIn = c.CheckedIn, c.ReconciledIn
 	}
-	if err := st.e.cfg.Importer.Transit(st.ctx, st.box, c, cw); err != nil {
+	if err := st.imp().Transit(st.ctx, st.box, c, cw); err != nil {
 		if errors.Is(err, mailboxes.ErrClaimTooOld) {
 			w.terminal = true
 			return nil
@@ -254,7 +248,7 @@ func (st *step) finish(w *work) error {
 // Gmail excluded label, not found, an excluded well-known parent) comes
 // here for a stale takeover; every other refusal goes through refuse.
 func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
-	imp := st.e.cfg.Importer
+	imp := st.imp()
 	cw, err := w.c.Rejection(to, why)
 	if err != nil {
 		return err
@@ -285,7 +279,7 @@ func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
 // Rejection as reject does.
 func (st *step) refuse(w *work, to mailboxes.ClaimState, why string) error {
 	if w.c != nil && w.c.Acquired == mailboxes.AcquiredStale && w.c.State == mailboxes.ClaimImporting {
-		kept, err := st.e.cfg.Importer.Keep(st.ctx, st.box, w.c, w.nonce)
+		kept, err := st.imp().Keep(st.ctx, st.box, w.c, w.nonce)
 		switch {
 		case errors.Is(err, mailboxes.ErrMarkLost):
 			return errWait
@@ -318,9 +312,6 @@ func (st *step) unreadable(w *work) error {
 	n := st.e.readFailed(st.id(), w.o)
 	if n < RawTriesMax {
 		return errWait
-	}
-	if n == RawTriesMax {
-		st.count(w, func(s *SyncState) { s.TooComplex++ })
 	}
 	st.e.count("unreadable")
 	return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooComplex)
@@ -378,6 +369,11 @@ func (st *step) classOf(folder string) providers.Class {
 // fetch reads an import's message after its claim's importing write and
 // stores, excludes or finds it gone (ADR 0042, "Storing", "Per provider").
 func (st *step) fetch(w *work) error {
+	if st.kind == contracts.MailboxIMAP && w.size > providers.MaxMessageBytes {
+		// Its known size is past the bound (IMAP's listing): not fetched,
+		// its claim excluded too large, which is what counts it.
+		return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
+	}
 	if st.kind == contracts.MailboxOutlook {
 		// A body and the parent after it, at the pace this step's calls
 		// take, must end inside the step: otherwise the step reads now what
@@ -442,7 +438,6 @@ func (st *step) fetch(w *work) error {
 	case errors.Is(err, providers.ErrNotFound):
 		return st.notFoundAtImport(w)
 	case errors.Is(err, providers.ErrTooLarge):
-		st.count(w, func(s *SyncState) { s.TooLarge++ })
 		return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
 	case errors.Is(err, providers.ErrInvalid), err == nil && len(got.Body) == 0 && w.size != 0:
 		// An answer outside its shape, or an empty body where the listing
@@ -505,23 +500,17 @@ func (st *step) fetch(w *work) error {
 	}
 	if w.adm.listed && !w.adm.live {
 		if !st.admitted(date) {
-			st.count(w, func(s *SyncState) { s.Import.Skipped++ })
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}
 		if date.Before(st.box.ConnectedAt.Add(-ConnectMargin)) && !w.adm.reset && !st.historyOpen() {
-			st.count(w, func(s *SyncState) { s.Import.Skipped++ })
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}
 	}
-	err = st.e.cfg.Importer.Import(st.ctx, st.box, w.c, mailboxes.ImportMessage{Raw: got.Body, Origin: origin, Date: date, CheckedIn: w.nonce})
+	err = st.imp().Import(st.ctx, st.box, w.c, mailboxes.ImportMessage{Raw: got.Body, Origin: origin, Date: date, CheckedIn: w.nonce})
 	switch {
 	case err == nil:
 		if w.c.State != mailboxes.ClaimStored {
 			return errWait
-		}
-		if origin == mailboxes.OriginHistory {
-			n := int64(len(got.Body))
-			st.count(w, func(s *SyncState) { s.Import.Stored++; s.Import.Bytes += n })
 		}
 		w.terminal = true
 		st.e.count("stored")
@@ -529,14 +518,8 @@ func (st *step) fetch(w *work) error {
 	case errors.Is(err, mailboxes.ErrTooComplex), errors.Is(err, providers.ErrTooLarge):
 		// Refused by the preflight or its bound; a stale takeover over an
 		// earlier writer's published copy keeps it, stored (F1), and the
-		// person is not told it could not be copied.
-		if w.c.State != mailboxes.ClaimStored {
-			if errors.Is(err, providers.ErrTooLarge) {
-				st.count(w, func(s *SyncState) { s.TooLarge++ })
-			} else {
-				st.count(w, func(s *SyncState) { s.TooComplex++ })
-			}
-		}
+		// person is not told it could not be copied: its claim, excluded
+		// or not, is what counts it.
 		w.terminal = true
 		return nil
 	case errors.Is(err, mailboxes.ErrImportBusy):
@@ -601,7 +584,7 @@ func (st *step) refused(w *work, err error) error {
 	if !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrExists) && !errors.Is(err, mailboxes.ErrTransition) {
 		return err
 	}
-	c, rerr := st.e.cfg.Importer.Read(st.ctx, st.box, w.o)
+	c, rerr := st.imp().Read(st.ctx, st.box, w.o)
 	if rerr == nil && c.Deleted {
 		// The person's delete landed meanwhile: finished before the work
 		// is done with, kept waiting while it fails (G5).
@@ -660,110 +643,6 @@ func (st *step) historyOpen() bool {
 		return false
 	}
 	return true
-}
-
-// count notes a count of w's effect where its unit lives (G6): a Graph or
-// IMAP unit's in its fold#, Gmail's and every other in sync; and, for a
-// unit's work, sets its change's bit in that same entry's unit start, so a
-// count and the fact that it was counted are one write (F6, G7).
-func (st *step) count(w *work, f func(*SyncState)) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if w != nil && w.fold != nil && w.fold.c != nil {
-		var d SyncState
-		f(&d)
-		fe := w.fold
-		c := FoldCounts{}
-		if fe.c.Counts != nil {
-			c = *fe.c.Counts
-		}
-		c = c.add(countsOf(&d))
-		fe.c.Counts = &c
-		if w.pass == passUnit && w.nonce != "" && fe.c.Unit != nil && fe.c.Unit.Nonce == w.nonce {
-			fe.c.Unit.Bits = setBit(fe.c.Unit.Bits, w.idx)
-		}
-		fe.dirty = true
-		return
-	}
-	if st.sync == nil {
-		return
-	}
-	f(st.sync)
-	st.dirty = true
-	if w != nil && w.pass == passUnit && w.nonce != "" && st.sync.Unit != nil && st.sync.Unit.Nonce == w.nonce {
-		st.sync.Unit.Bits = setBit(st.sync.Unit.Bits, w.idx)
-	}
-}
-
-// setBit is bits with the bit at idx set; past CountedChanges, unchanged.
-func setBit(bits string, idx int) string {
-	if idx < 0 || idx >= CountedChanges {
-		return bits
-	}
-	b, _ := hex.DecodeString(bits)
-	for len(b) <= idx/8 {
-		b = append(b, 0)
-	}
-	b[idx/8] |= 1 << (idx % 8)
-	return hex.EncodeToString(b)
-}
-
-// hasBit says whether the bit at idx is set; past CountedChanges, it is
-// taken as set (a change there is counted by its own step only).
-func hasBit(bits string, idx int) bool {
-	if idx < 0 || idx >= CountedChanges {
-		return true
-	}
-	b, _ := hex.DecodeString(bits)
-	return idx/8 < len(b) && b[idx/8]&(1<<(idx%8)) != 0
-}
-
-// recount counts again, from its claim, a change of a replayed unit made
-// terminal by an earlier step whose write of the unit's entry was lost
-// (F6): too large, too complex, or history stored (its size the copy's).
-// start is the unit's start as stored, whose bits say what is counted.
-func (st *step) recount(start *UnitStart, idx int, c *mailboxes.ProviderClaim, fold *foldEntry) {
-	st.mu.Lock()
-	done := start == nil || hasBit(start.Bits, idx)
-	st.mu.Unlock()
-	if done {
-		return
-	}
-	w := &work{pass: passUnit, nonce: start.Nonce, idx: idx, fold: fold}
-	none := func(*SyncState) {}
-	switch {
-	case c.State == mailboxes.ClaimExcluded && c.ExcludedWhy == mailboxes.ExcludedTooLarge:
-		st.count(w, func(s *SyncState) { s.TooLarge++ })
-	case c.State == mailboxes.ClaimExcluded && c.ExcludedWhy == mailboxes.ExcludedTooComplex:
-		st.count(w, func(s *SyncState) { s.TooComplex++ })
-	case c.State == mailboxes.ClaimStored && st.e.cfg.Reader != nil:
-		history, err := st.e.cfg.Reader.History(st.ctx, st.box.Box, c.Message)
-		if err != nil {
-			return
-		}
-		if !history {
-			st.count(w, none)
-			return
-		}
-		m, err := st.e.cfg.Reader.Get(st.ctx, st.box.Box, c.Message)
-		if err != nil {
-			return
-		}
-		n := int64(m.Size)
-		st.count(w, func(s *SyncState) { s.Import.Stored++; s.Import.Bytes += n })
-	default:
-		st.count(w, none)
-	}
-}
-
-// note changes the sync state's counts.
-func (st *step) note(f func(*SyncState)) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.sync != nil {
-		f(st.sync)
-		st.dirty = true
-	}
 }
 
 // scopeFolder is the Evidence scope's folder of o: IMAP's own folder;
@@ -898,7 +777,7 @@ func (st *step) proofs(w *work) (checkedIn, reconciledIn string) {
 
 // commit is a check's decision on ev.
 func (st *step) commit(w *work, ev providers.Evidence) error {
-	imp := st.e.cfg.Importer
+	imp := st.imp()
 	c := w.c
 	if st.gone(ev) && ev.Proof == providers.ProofGreaterValidity {
 		switch fate, err := st.oldEpoch(c); {

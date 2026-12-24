@@ -221,8 +221,10 @@ func (c *ProviderClaim) Allows(w ClaimWrite) error {
 	if c.Deleted {
 		return ErrTransition // the person's deletion holds until the claim expires
 	}
-	if w.To == ClaimExcluded && !slices.Contains([]string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}, w.ExcludedWhy) ||
-		w.To != ClaimExcluded && w.ExcludedWhy != "" {
+	reasons := []string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}
+	if w.To == ClaimExcluded && !slices.Contains(reasons, w.ExcludedWhy) ||
+		w.To != ClaimExcluded && w.ExcludedWhy != "" ||
+		w.Refused != "" && (w.To != ClaimDeleting || c.State != ClaimImporting || !slices.Contains(reasons, w.Refused)) {
 		return ErrTransition
 	}
 	ok := false
@@ -257,6 +259,9 @@ func (c *ProviderClaim) Rejection(to ClaimState, why string) (ClaimWrite, error)
 	w := ClaimWrite{To: to, ExcludedWhy: why}
 	if c.Acquired == AcquiredStale {
 		w = ClaimWrite{To: ClaimDeleting}
+		if to == ClaimExcluded {
+			w.Refused = why
+		}
 		if to == ClaimExcluded && !slices.Contains([]string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}, why) || to == ClaimGone && why != "" {
 			return ClaimWrite{}, ErrTransition
 		}
@@ -321,12 +326,71 @@ type ProviderClaim struct {
 	// until its retention or the person's delete, checked by nothing (G2;
 	// Retain).
 	Kept bool
+	// Size is the length of the copy the import's mark stored, kept through
+	// every transition; zero before it, and for a copy marked stored by
+	// another path (Keep, a person's delete), whose size the writer does
+	// not know.
+	Size int64
+	// Refused is why an import that a stale takeover's Rejection ended
+	// (deleting, then gone) was refused, one of the Excluded reasons: what
+	// an excluded claim's ExcludedWhy says, kept through deleting and gone
+	// so the claim still counts the message not copied (Counts).
+	Refused string
 	// Acquired is what Claim found and did; empty from Read and List.
 	Acquired Acquisition
+	// Replaced is what the claim a takeover overwrote (AcquiredFresh)
+	// contributed to the totals (Counts); zero otherwise, and from Read
+	// and List.
+	Replaced ClaimCounts
 	// sealed is the claim's value as read, whose members a later release
 	// wrote are kept through the service's writes of it (inbox.SeenEntry's
 	// Kept).
 	sealed inbox.SeenEntry
+}
+
+// ClaimCounts is what claims contribute to their mailbox's totals, the
+// one durable truth of its counts (ADR 0042, the third review of #310, the
+// counts' ruling): history copied (Stored, its Bytes), and messages that
+// could not be copied (TooLarge, TooComplex).
+type ClaimCounts struct {
+	Stored     int
+	Bytes      int64
+	TooLarge   int
+	TooComplex int
+}
+
+// Add is c and d together.
+func (c ClaimCounts) Add(d ClaimCounts) ClaimCounts {
+	return ClaimCounts{c.Stored + d.Stored, c.Bytes + d.Bytes, c.TooLarge + d.TooLarge, c.TooComplex + d.TooComplex}
+}
+
+// Less is c without d.
+func (c ClaimCounts) Less(d ClaimCounts) ClaimCounts {
+	return ClaimCounts{c.Stored - d.Stored, c.Bytes - d.Bytes, c.TooLarge - d.TooLarge, c.TooComplex - d.TooComplex}
+}
+
+// Counts is what c contributes, from what its own writes hold: a history
+// copy its mark stored (whatever became of it since: checked, deleted by
+// the provider or the person), or an exclusion as too large or too
+// complex. Nothing is read but the claim.
+func (c *ProviderClaim) Counts() ClaimCounts {
+	var n ClaimCounts
+	if c.Origin == OriginHistory && c.Size > 0 {
+		n.Stored, n.Bytes = 1, c.Size
+	}
+	why := c.Refused
+	if c.State == ClaimExcluded {
+		why = c.ExcludedWhy
+	}
+	if c.State == ClaimExcluded || c.State == ClaimDeleting || c.State == ClaimGone {
+		switch why {
+		case ExcludedTooLarge:
+			n.TooLarge = 1
+		case ExcludedTooComplex:
+			n.TooComplex = 1
+		}
+	}
+	return n
 }
 
 // Terminal says the claim's effect is done (ADR 0042, "Units and
@@ -342,8 +406,11 @@ func (c *ProviderClaim) Terminal() bool {
 // checking write and its return to stored with the same message; both
 // carried by the hourly away check's; every other write clears them).
 type ClaimWrite struct {
-	To           ClaimState
-	ExcludedWhy  string
+	To          ClaimState
+	ExcludedWhy string
+	// Refused is set only by a stale takeover's Rejection, on its write
+	// to deleting: why the import was refused (ProviderClaim.Refused).
+	Refused      string
 	CheckedAt    time.Time
 	CheckedIn    string
 	ReconciledIn string

@@ -584,7 +584,7 @@ func TestF6ACountSurvivesALostSyncWrite(t *testing.T) {
 		marked := func() bool { return w.stored(a, id, o) }
 		cutAt(t, w, a, id, mailboxes.KeySync, marked)
 		w.settle(a, id, 4)
-		if s := readSync(w, a, id); s.Import.Stored != 1 || s.Import.Examined != 1 || s.Import.Bytes != int64(len(providerstest.Message(1))) {
+		if s := readSync(w, a, id); s.Import.Stored != 1 || s.Import.Bytes != int64(len(providerstest.Message(1))) {
 			t.Fatalf("history counted %+v", s.Import)
 		}
 	})
@@ -1005,6 +1005,44 @@ func TestG6ARetiredFolderKeepsItsCounts(t *testing.T) {
 	}
 }
 
+func TestReviewH4AnIMAPResetKeepsCumulativeCounts(t *testing.T) {
+	w := newWorld(t, contracts.MailboxIMAP)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().Add(-48*time.Hour))
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	if n := mailboxCounts(w, a, id).Stored; n != 1 {
+		t.Fatalf("initial count %d", n)
+	}
+	w.fake.Delete(t, o)
+	w.fake.Revalidate("INBOX")
+	w.settle(a, id, 6)
+	if n := mailboxCounts(w, a, id).Stored; n != 1 {
+		t.Fatalf("reset erased cumulative count: got %d", n)
+	}
+}
+
+func TestReviewH6FailedTerminalWriteDoesNotCountTwice(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.hooks.set(func(h *hooks) {
+		h.raw = func(providers.Source, context.Context, providers.Occurrence, []byte) (providers.Fetched, error) {
+			return providers.Fetched{}, providers.ErrTooLarge
+		}
+	})
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2})
+	done := pollIn(a, id)
+	cut.Wait(t)
+	cut.Fail(providersynctest.ErrCut)
+	<-done
+	w.clock.Advance(mailboxes.ClaimStale + time.Second)
+	w.settle(a, id, 4)
+	if n := readSync(w, a, id).TooLarge; n != 1 {
+		t.Fatalf("one oversized message counted %d times", n)
+	}
+}
+
 func TestReviewH1AResetDuringPresenceKeepsTheOnlyCopy(t *testing.T) {
 	w, a, _, id := imapWorld(t)
 	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
@@ -1059,4 +1097,46 @@ func TestReviewH9PresenceFinishesARacedPersonsDelete(t *testing.T) {
 	if n := len(w.messages(id)); !deleted || n != 0 {
 		t.Fatalf("presence advanced past person's delete, leaving %d readable copies", n)
 	}
+}
+
+// The counts' ruling: a count a step moved and its end write did not keep
+// is walked again from the claims. On another enclave, by the replay of
+// the unit over a claim an earlier step of it made terminal; on the same
+// enclave, whose cut step's unit moved in its fold# while sync's write
+// failed (no replay), by what that enclave remembers.
+func TestCountsLostWithAnEndWriteAreWalkedAgain(t *testing.T) {
+	tooLarge := func(w *world) {
+		w.hooks.set(func(h *hooks) {
+			h.raw = func(providers.Source, context.Context, providers.Occurrence, []byte) (providers.Fetched, error) {
+				return providers.Fetched{}, providers.ErrTooLarge
+			}
+		})
+	}
+	t.Run("replayed by another enclave", func(t *testing.T) {
+		w, a, b, id := gmailWorld(t)
+		o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+		tooLarge(w)
+		cutAt(t, w, a, id, mailboxes.KeySync, func() bool {
+			c := w.claim(a, id, o)
+			return c != nil && c.State == mailboxes.ClaimExcluded
+		})
+		w.settle(b, id, 3)
+		if n := readSync(w, b, id).TooLarge; n != 1 {
+			t.Fatalf("too large counted %d times", n)
+		}
+	})
+	t.Run("a folder's unit moved", func(t *testing.T) {
+		w, a, _, id := imapWorld(t)
+		big := make([]byte, providers.MaxMessageBytes+1)
+		copy(big, providerstest.Message(1))
+		o := w.fake.Add(t, big, w.clock.Now())
+		cutAt(t, w, a, id, mailboxes.KeySync, func() bool {
+			c := w.claim(a, id, o)
+			return c != nil && c.State == mailboxes.ClaimExcluded
+		})
+		w.settle(a, id, 3)
+		if n := readSync(w, a, id).TooLarge; n != 1 {
+			t.Fatalf("too large counted %d times", n)
+		}
+	})
 }

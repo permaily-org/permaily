@@ -870,7 +870,7 @@ func TestMalformedAnswersDecideNothing(t *testing.T) {
 // message whose historyId is not given is decided by its date under the
 // admission rule, as every listed message is: one from before connecting
 // is history, never left to a live stream that will not bring it; one with
-// no date either is not admitted, and counted as skipped for the person.
+// no date either is not admitted, and not counted as copied.
 func TestABackfillDecidesAnUnknownHistoryIDByDate(t *testing.T) {
 	w := newWorld(t, contracts.MailboxGmail)
 	w.history = 30
@@ -896,7 +896,7 @@ func TestABackfillDecidesAnUnknownHistoryIDByDate(t *testing.T) {
 	if w.stored(a, id, undated) {
 		t.Fatal("a message with neither a historyId nor a date was admitted")
 	}
-	if s := readSync(w, a, id); s.Import.Skipped != 1 || s.Import.Stored != 1 {
+	if s := readSync(w, a, id); s.Import.Stored != 1 {
 		t.Fatalf("counts %+v", s.Import)
 	}
 }
@@ -1223,8 +1223,9 @@ func TestAStaleImportsNotEvidence404(t *testing.T) {
 	}
 }
 
-// T43 (IMAP): a known size over 25 MiB is not fetched, no claim written,
-// counted once, decided again the same way.
+// T43 (IMAP): a known size over 25 MiB is not fetched; its claim, written
+// excluded too large, counts it once (the counts' ruling), and a slice
+// read again decides it the same way.
 func TestT43IMAPKnownSize(t *testing.T) {
 	w, a, _, id := imapWorld(t)
 	big := make([]byte, providers.MaxMessageBytes+1)
@@ -1239,7 +1240,8 @@ func TestT43IMAPKnownSize(t *testing.T) {
 		return nil
 	}
 	w.settle(a, id, 3)
-	if raws != 1 || w.claim(a, id, o) != nil || !w.stored(a, id, next) {
+	c := w.claim(a, id, o)
+	if raws != 1 || c == nil || c.State != mailboxes.ClaimExcluded || c.ExcludedWhy != mailboxes.ExcludedTooLarge || !w.stored(a, id, next) {
 		t.Fatalf("%d bodies read; claim %+v", raws, w.claim(a, id, o))
 	}
 	if c := mailboxCounts(w, a, id); c.TooLarge != 1 {

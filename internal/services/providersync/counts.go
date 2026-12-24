@@ -1,0 +1,211 @@
+package providersync
+
+import (
+	"context"
+	"time"
+
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+)
+
+// The counts (ADR 0042, the third review of #310, the counts' ruling): the
+// claims are their one durable truth. Each claim holds what it contributes
+// (mailboxes.ProviderClaim.Counts: its outcome, its size, its origin), in
+// its own writes; a total is what a walk of the claims says (Tally); what
+// sync keeps (ImportCounts) is a running estimate, moved by each step's own
+// claim writes and replaced by the walk.
+
+// TallyPages is how many pages of claims (mailboxes' List, at most
+// TallyPage each) a step's walk reads, before any other work of the step.
+const (
+	TallyPages = 20
+	TallyPage  = 100
+)
+
+// tallying is the step's importer: every claim write it makes moves the
+// running estimate by what that claim's contribution changed, once the
+// write is made (a write refused changes nothing of the claim).
+type tallying struct {
+	mailboxes.Importer
+	st *step
+}
+
+func (st *step) imp() tallying { return tallying{st.e.cfg.Importer, st} }
+
+// around runs a write of c and counts what it changed of c's contribution.
+func (t tallying) around(c *mailboxes.ProviderClaim, f func() error) error {
+	before := c.Counts()
+	err := f()
+	t.st.tally(c.Key, c.Counts().Less(before))
+	return err
+}
+
+// acquired counts a claim's acquisition: only a takeover of a gone or
+// excluded claim writes over what an earlier claim contributed.
+func (t tallying) acquired(c *mailboxes.ProviderClaim, err error) (*mailboxes.ProviderClaim, error) {
+	if err == nil && c.Acquired == mailboxes.AcquiredFresh {
+		t.st.tally(c.Key, c.Counts().Less(c.Replaced))
+	}
+	return c, err
+}
+
+func (t tallying) Claim(ctx context.Context, b mailboxes.ProviderBox, o providers.Occurrence) (*mailboxes.ProviderClaim, error) {
+	return t.acquired(t.Importer.Claim(ctx, b, o))
+}
+
+func (t tallying) ClaimAs(ctx context.Context, b mailboxes.ProviderBox, o providers.Occurrence, origin string, date time.Time) (*mailboxes.ProviderClaim, error) {
+	return t.acquired(t.Importer.ClaimAs(ctx, b, o, origin, date))
+}
+
+func (t tallying) Retain(ctx context.Context, b mailboxes.ProviderBox, c *mailboxes.ProviderClaim) error {
+	return t.around(c, func() error { return t.Importer.Retain(ctx, b, c) })
+}
+
+func (t tallying) Transit(ctx context.Context, b mailboxes.ProviderBox, c *mailboxes.ProviderClaim, w mailboxes.ClaimWrite) error {
+	return t.around(c, func() error { return t.Importer.Transit(ctx, b, c, w) })
+}
+
+func (t tallying) Import(ctx context.Context, b mailboxes.ProviderBox, c *mailboxes.ProviderClaim, m mailboxes.ImportMessage) error {
+	return t.around(c, func() error { return t.Importer.Import(ctx, b, c, m) })
+}
+
+func (t tallying) Keep(ctx context.Context, b mailboxes.ProviderBox, c *mailboxes.ProviderClaim, checkedIn string) (bool, error) {
+	var kept bool
+	err := t.around(c, func() error {
+		var err error
+		kept, err = t.Importer.Keep(ctx, b, c, checkedIn)
+		return err
+	})
+	return kept, err
+}
+
+func (t tallying) Finish(ctx context.Context, b mailboxes.ProviderBox, c *mailboxes.ProviderClaim) error {
+	return t.around(c, func() error { return t.Importer.Finish(ctx, b, c) })
+}
+
+func (t tallying) FinishIn(ctx context.Context, b mailboxes.ProviderBox, c *mailboxes.ProviderClaim, checkedIn, reconciledIn string) error {
+	return t.around(c, func() error { return t.Importer.FinishIn(ctx, b, c, checkedIn, reconciledIn) })
+}
+
+// tally moves the estimate by d, a change of the claim at key that this
+// step wrote; and a walk's sum too when the walk has read past that key
+// (ahead of it, the walk reads the claim as it is). Written by the step's
+// end write; a count never goes below zero.
+func (st *step) tally(key string, d mailboxes.ClaimCounts) {
+	if d == (mailboxes.ClaimCounts{}) {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s := st.sync
+	if s == nil {
+		return
+	}
+	s.Import.Stored, s.Import.Bytes = max(0, s.Import.Stored+d.Stored), max(0, s.Import.Bytes+d.Bytes)
+	s.TooLarge, s.TooComplex = max(0, s.TooLarge+d.TooLarge), max(0, s.TooComplex+d.TooComplex)
+	st.counted = true
+	if t := s.Tally; t != nil && key <= t.After {
+		t.add(d)
+		t.Stored, t.Bytes, t.TooLarge, t.TooComplex = max(0, t.Stored), max(0, t.Bytes), max(0, t.TooLarge), max(0, t.TooComplex)
+	}
+	st.dirty = true
+}
+
+// oweTally begins a walk of the claims, written with the step's end write,
+// unless one is under way: a count may have been lost (a unit replayed
+// over a claim an earlier step of it made terminal, whose end write may
+// have failed).
+func (st *step) oweTally() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.sync != nil && st.sync.Tally == nil {
+		st.sync.Tally = &Tally{StartedAt: st.e.now()}
+		st.dirty = true
+	}
+}
+
+// lostCounts remembers, in the enclave's memory, that this step moved a
+// count its end write did not keep: the next step walks the claims.
+func (st *step) lostCounts() {
+	st.mu.Lock()
+	counted := st.counted
+	st.mu.Unlock()
+	if !counted {
+		return
+	}
+	keepIn(st.e, &st.e.tallyOwed, st.id(), true)
+	st.e.count("tally_owed")
+}
+
+// importEnded says the history import is over: its phase left, or a
+// resync that returns to it is not owed.
+func importEnded(s *SyncState) bool {
+	return s.Phase != PhaseImporting && s.PhaseBefore != PhaseImporting
+}
+
+// walkTally moves the walk of the claims on by at most TallyPages pages,
+// before the step's other work, so no claim write of this step comes
+// between a page's read and the position the walk keeps. One begins when
+// the import has ended and its result is not counted yet. At its end, the
+// walk's sum replaces the estimate (and, once the import has ended, is its
+// result: Counted); after the import's result, it only raises the
+// estimate, since claims expire (an excluded one after SeenFor) and the
+// estimate never counts a claim twice.
+func (st *step) walkTally() error {
+	st.mu.Lock()
+	s := st.sync
+	if s == nil {
+		st.mu.Unlock()
+		return nil
+	}
+	st.e.mu.Lock()
+	owed := st.e.tallyOwed[st.id()]
+	delete(st.e.tallyOwed, st.id())
+	st.e.mu.Unlock()
+	if s.Tally == nil && (owed || importEnded(s) && !s.Import.Counted) {
+		s.Tally = &Tally{StartedAt: st.e.now()}
+		st.dirty = true
+	}
+	walking := s.Tally != nil
+	st.mu.Unlock()
+	if !walking {
+		return nil
+	}
+	for range TallyPages {
+		if err := st.alive(); err != nil {
+			return err
+		}
+		st.mu.Lock()
+		after := s.Tally.After
+		st.mu.Unlock()
+		page, err := st.e.cfg.Importer.List(st.ctx, st.box, "", after, TallyPage)
+		if err != nil {
+			return err
+		}
+		st.mu.Lock()
+		t := s.Tally
+		for i := range page {
+			t.add(page[i].Counts())
+			t.After = page[i].Key
+		}
+		st.dirty = true
+		done := len(page) < TallyPage
+		if done {
+			w := t.counts()
+			s.Tally = nil
+			if !s.Import.Counted {
+				s.Import.Stored, s.Import.Bytes, s.TooLarge, s.TooComplex = w.Stored, w.Bytes, w.TooLarge, w.TooComplex
+				s.Import.Counted = importEnded(s)
+			} else {
+				s.Import.Stored, s.Import.Bytes = max(s.Import.Stored, w.Stored), max(s.Import.Bytes, w.Bytes)
+				s.TooLarge, s.TooComplex = max(s.TooLarge, w.TooLarge), max(s.TooComplex, w.TooComplex)
+			}
+			st.e.count("tally_done")
+		}
+		st.mu.Unlock()
+		if done {
+			return nil
+		}
+	}
+	return nil
+}

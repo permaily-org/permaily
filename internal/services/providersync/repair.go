@@ -137,13 +137,10 @@ func (e *Engine) SyncView(ctx context.Context, b inbox.Box, kind contracts.Mailb
 				state = map[Phase]contracts.MailboxState{
 					PhaseImporting: contracts.MailboxImporting, PhaseSyncing: contracts.MailboxSyncing, PhaseResyncing: contracts.MailboxResyncing,
 				}[s.Phase]
-				// sync's own counts and its folders' (G6).
-				t := countsOf(s)
-				if s.FoldTotals != nil {
-					t = t.add(*s.FoldTotals)
-				}
-				out.Imported = contracts.MailboxImported{Stored: t.Stored, Bounded: s.Import.StoppedWhy != ""}
-				out.TooLarge, out.TooComplex, out.PartialFolders, out.CaughtUp = t.TooLarge, t.TooComplex, s.PartialFolders, s.CaughtUp
+				// The running estimate, or the import's result once a
+				// walk of the claims replaced it (ImportCounts).
+				out.Imported = contracts.MailboxImported{Stored: s.Import.Stored, Bounded: s.Import.StoppedWhy != ""}
+				out.TooLarge, out.TooComplex, out.PartialFolders, out.CaughtUp = s.TooLarge, s.TooComplex, s.PartialFolders, s.CaughtUp
 			}
 		}
 	}

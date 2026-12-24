@@ -27,7 +27,7 @@ func (st *step) reconcile() (bool, error) {
 	if r == nil || !st.mayStart() {
 		return false, nil
 	}
-	page, err := st.e.cfg.Importer.List(st.ctx, st.box, "", after, ReconcilePage)
+	page, err := st.imp().List(st.ctx, st.box, "", after, ReconcilePage)
 	if err != nil {
 		return false, err
 	}
@@ -81,6 +81,11 @@ func (st *step) reconcile() (bool, error) {
 		// The enumeration completed and the walk passed its last claim:
 		// one write clears it (Resets, 4).
 		st.sync.Reconcile = nil
+		if st.sync.Tally == nil {
+			// A reconciliation is followed by a walk of the claims, whose
+			// totals it may have moved (the counts' ruling).
+			st.sync.Tally = &Tally{StartedAt: st.e.now()}
+		}
 		st.dirty = true
 		st.e.count("reconciled")
 		st.reconciled, st.reconciledNonce = true, nonce

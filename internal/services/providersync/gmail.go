@@ -255,10 +255,6 @@ func (st *step) gmailList(resync bool) (bool, error) {
 	effected := false
 	for _, u := range page.Units {
 		u.ID = scopeName + ":" + u.ID
-		// A unit taken again was examined by the step that began it.
-		if start := st.sync.Unit; start == nil || start.ID != st.unitID(scopeName, u) || start.Digest != st.unitDigest(u) {
-			st.note(func(s *SyncState) { s.Import.Examined += len(u.Changes) })
-		}
 		res, err := st.runUnit(unitRun{
 			scope: scopeName, u: u, start: st.sync.Unit, write: st.writeSyncUnit,
 			items: func(ch providers.Change, c *mailboxes.ProviderClaim, _ bool) *work {

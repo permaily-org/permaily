@@ -740,22 +740,6 @@ func TestF16TheMemoriesAreBounded(t *testing.T) {
 	}
 }
 
-// F6, G7: a unit's counted bits, one per change, kept in its own start;
-// a change past CountedChanges is taken as counted.
-func TestUnitBits(t *testing.T) {
-	b := setBit("", 9)
-	if !hasBit(b, 9) || hasBit(b, 8) || hasBit(b, 100) || !hasBit(b, CountedChanges) || !hasBit(b, -1) {
-		t.Fatalf("bits %q", b)
-	}
-	if setBit(b, CountedChanges) != b || !bitsShape(b) || bitsShape("zz") || bitsShape(strings.Repeat("ff", CountedChanges/8+1)) {
-		t.Fatal("bits outside their shape")
-	}
-	u := &UnitStart{ID: strings.Repeat("a", 64), Digest: strings.Repeat("b", 64), Nonce: strings.Repeat("c", 32), StartedAt: time.Unix(1, 0), Bits: "zz"}
-	if u.check() {
-		t.Fatal("a unit whose bits are outside their shape")
-	}
-}
-
 // The composition's surface (cmd/permaily-enclave's providerSync): the
 // engine is a mailboxes.Scheduler and SyncViewer, runs, and gives the
 // bucket a connection's calls of each kind are charged to.
@@ -907,75 +891,115 @@ func TestPlaceOf(t *testing.T) {
 	}
 }
 
-// reader answers History and Get as a test sets them.
-type reader struct {
-	inbox.Reader
-	history bool
-	herr    error
-	gerr    error
-	size    int
-}
-
-func (r *reader) History(context.Context, inbox.Box, string) (bool, error) { return r.history, r.herr }
-func (r *reader) Get(context.Context, inbox.Box, string) (*contracts.Message, error) {
-	if r.gerr != nil {
-		return nil, r.gerr
-	}
-	return &contracts.Message{Size: r.size}, nil
-}
-
-// F6's recount: what a replayed change's claim says, counted once, where
-// its unit lives: sync for Gmail's, the fold# for a folder's (G6).
-func TestRecount(t *testing.T) {
-	sentinel := errors.New("the store failed")
-	for _, inFold := range []bool{false, true} {
-		for _, c := range []struct {
-			name    string
-			claim   mailboxes.ProviderClaim
-			r       *reader
-			want    FoldCounts
-			counted bool
-		}{
-			{"too large", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}, &reader{}, FoldCounts{TooLarge: 1}, true},
-			{"too complex", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooComplex}, &reader{}, FoldCounts{TooComplex: 1}, true},
-			{"history", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{history: true, size: 7}, FoldCounts{Stored: 1, Bytes: 7}, true},
-			{"live", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{}, FoldCounts{}, true},
-			{"its origin unread", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{herr: sentinel}, FoldCounts{}, false},
-			{"its size unread", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{history: true, gerr: sentinel}, FoldCounts{}, false},
-			{"gone", mailboxes.ProviderClaim{State: mailboxes.ClaimGone}, &reader{}, FoldCounts{}, true},
-		} {
-			st := stepOf(t, &stubImporter{})
-			st.e.cfg.Reader = c.r
-			start := &UnitStart{Nonce: "00112233445566778899aabbccddeeff"}
-			st.sync = &SyncState{}
-			var fe *foldEntry
-			if inFold {
-				fe = &foldEntry{c: &FolderCursor{Unit: start}}
-			} else {
-				st.sync.Unit = start
-			}
-			got := func() FoldCounts {
-				if fe != nil {
-					if fe.c.Counts == nil {
-						return FoldCounts{}
-					}
-					return *fe.c.Counts
-				}
-				return countsOf(st.sync)
-			}
-			st.recount(start, 3, &c.claim, fe)
-			if got() != c.want || hasBit(start.Bits, 3) != c.counted {
-				t.Errorf("%s (fold %v): %+v, bits %q", c.name, inFold, got(), start.Bits)
-			}
-			before := got()
-			st.recount(start, 3, &c.claim, fe)
-			if c.counted && got() != before {
-				t.Errorf("%s (fold %v): counted twice", c.name, inFold)
-			}
+// The counts' ruling: the estimate moves by what each claim write this step
+// made changed, never below zero; a walk under way gains a change only
+// behind its position; the walk's sum replaces the estimate until the
+// import's result is counted, and only raises it after.
+func TestTheCountsAreTheClaims(t *testing.T) {
+	history := mailboxes.ProviderClaim{Key: "seen#p5", Origin: mailboxes.OriginHistory, Size: 7, State: mailboxes.ClaimStored}
+	large := mailboxes.ProviderClaim{Key: "seen#p6", State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}
+	for _, c := range []struct {
+		name  string
+		claim mailboxes.ProviderClaim
+		want  mailboxes.ClaimCounts
+	}{
+		{"history stored", history, mailboxes.ClaimCounts{Stored: 1, Bytes: 7}},
+		{"history gone keeps its copy's count", mailboxes.ProviderClaim{Origin: mailboxes.OriginHistory, Size: 7, State: mailboxes.ClaimGone}, mailboxes.ClaimCounts{Stored: 1, Bytes: 7}},
+		{"live", mailboxes.ProviderClaim{Origin: mailboxes.OriginLive, Size: 7, State: mailboxes.ClaimStored}, mailboxes.ClaimCounts{}},
+		{"kept, its size unknown", mailboxes.ProviderClaim{Origin: mailboxes.OriginHistory, State: mailboxes.ClaimStored}, mailboxes.ClaimCounts{}},
+		{"too large", large, mailboxes.ClaimCounts{TooLarge: 1}},
+		{"too complex", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooComplex}, mailboxes.ClaimCounts{TooComplex: 1}},
+		{"excluded by its place", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedPlace}, mailboxes.ClaimCounts{}},
+	} {
+		if got := c.claim.Counts(); got != c.want {
+			t.Errorf("%s: %+v", c.name, got)
 		}
 	}
-	// No start, nothing to count.
-	stepOf(t, &stubImporter{}).recount(nil, 0, &mailboxes.ProviderClaim{}, nil)
+
+	st := stepOf(t, &stubImporter{})
+	st.sync = &SyncState{Phase: PhaseImporting, Tally: &Tally{After: "seen#p5", StartedAt: time.Unix(1, 0)}}
+	st.tally(history.Key, history.Counts())
+	st.tally("seen#p9", large.Counts())
+	st.tally("seen#p1", mailboxes.ClaimCounts{TooComplex: -1})
+	if s := st.sync; s.Import.Stored != 1 || s.Import.Bytes != 7 || s.TooLarge != 1 || s.TooComplex != 0 {
+		t.Fatalf("estimate %+v, %d, %d", s.Import, s.TooLarge, s.TooComplex)
+	}
+	if got := st.sync.Tally.counts(); got != (mailboxes.ClaimCounts{Stored: 1, Bytes: 7}) {
+		t.Fatalf("the walk gained %+v", got)
+	}
+	st.sync = nil
+	st.tally("seen#p1", history.Counts())
+
+	// A walk: the claims' sum replaces an estimate above it while the
+	// import runs, and is its result once it has ended.
+	claims := []mailboxes.ProviderClaim{history, large}
+	st = stepOf(t, &stubImporter{list: func() ([]mailboxes.ProviderClaim, error) { return claims, nil }})
+	st.sync = &SyncState{Phase: PhaseSyncing, Import: ImportCounts{Stored: 5, Bytes: 50}, TooComplex: 2}
+	if err := st.walkTally(); err != nil {
+		t.Fatal(err)
+	}
+	if s := st.sync; s.Tally != nil || !s.Import.Counted || s.Import.Stored != 1 || s.Import.Bytes != 7 || s.TooLarge != 1 || s.TooComplex != 0 {
+		t.Fatalf("after the import's walk: %+v, tally %+v", s.Import, s.Tally)
+	}
+	// After it, a walk raises the estimate and never lowers it.
+	st.sync.Import.Stored, st.sync.TooLarge = 0, 4
+	st.sync.Tally = &Tally{StartedAt: time.Unix(1, 0)}
+	if err := st.walkTally(); err != nil {
+		t.Fatal(err)
+	}
+	if s := st.sync; s.Import.Stored != 1 || s.TooLarge != 4 {
+		t.Fatalf("after a later walk: %+v, too large %d", s.Import, s.TooLarge)
+	}
+	// Nothing to walk while importing; a failed page is the step's error.
+	sentinel := errors.New("the store failed")
+	st = stepOf(t, &stubImporter{list: func() ([]mailboxes.ProviderClaim, error) { return nil, sentinel }})
+	st.sync = &SyncState{Phase: PhaseImporting}
+	if err := st.walkTally(); err != nil || st.sync.Tally != nil {
+		t.Fatalf("a walk while importing: %v", err)
+	}
+	st.sync.Phase = PhaseSyncing
+	if err := st.walkTally(); !errors.Is(err, sentinel) {
+		t.Fatalf("a failed page: %v", err)
+	}
+	st.sync = nil
+	if err := st.walkTally(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A takeover from gone or excluded takes away what the claim it wrote
+	// over counted; any other acquisition writes nothing that counts.
+	fresh := mailboxes.ProviderClaim{Key: "seen#p7", State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredFresh, Replaced: mailboxes.ClaimCounts{TooLarge: 1}}
+	held := history
+	held.Acquired = mailboxes.HeldStored
+	imp := &stubImporter{claim: []func() (*mailboxes.ProviderClaim, error){
+		func() (*mailboxes.ProviderClaim, error) { c := fresh; return &c, nil },
+		func() (*mailboxes.ProviderClaim, error) { c := held; return &c, nil },
+	}}
+	st = stepOf(t, imp)
+	st.sync = &SyncState{TooLarge: 3}
+	for range 2 {
+		if _, err := st.imp().Claim(context.Background(), st.box, providers.Occurrence{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := st.sync; s.TooLarge != 2 || s.Import.Stored != 0 {
+		t.Fatalf("after the takeovers: %+v, too large %d", s.Import, s.TooLarge)
+	}
+}
+
+// H9's reread: a claim gone meanwhile is nothing to finish; a read that
+// fails holds the pass.
+func TestTheRereadOfARacedClaim(t *testing.T) {
+	sentinel := errors.New("the store failed")
+	for _, c := range []struct {
+		err  error
+		want error
+	}{{store.ErrNotFound, nil}, {sentinel, sentinel}} {
+		st := stepOf(t, &stubImporter{read: func() (*mailboxes.ProviderClaim, error) { return nil, c.err }})
+		if err := st.rereadPersons(providers.Occurrence{}); !errors.Is(err, c.want) {
+			t.Errorf("%v: %v", c.err, err)
+		}
+	}
 }
 
 // G10: the kept walks stay within WalkBytes: past it, the walks of the

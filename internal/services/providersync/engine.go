@@ -122,7 +122,11 @@ type Engine struct {
 	keptPages   map[string]keptPage
 	keptPlaces  map[string]keptPlace
 	keptParents map[string]keptPlace
-	work        sync.WaitGroup
+	// tallyOwed are the mailboxes a step of which moved a count it could
+	// not write (its end write of sync failed): the next step walks the
+	// claims (walkTally).
+	tallyOwed map[string]bool
+	work      sync.WaitGroup
 }
 
 // heldToken is an access token held in memory, never written anywhere.
@@ -516,6 +520,7 @@ func (e *Engine) forget(mailbox string) {
 			delete(e.keptPages, k)
 		}
 	}
+	delete(e.tallyOwed, mailbox)
 	e.counts["mailbox_forgotten"]++
 	e.mu.Unlock()
 	e.budgets.forget(mailbox)

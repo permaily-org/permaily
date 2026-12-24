@@ -524,7 +524,7 @@ func (s *Service) claimKey(b ProviderBox, o providers.Occurrence) (string, error
 
 func seenProvider(c *ProviderClaim) *inbox.SeenProvider {
 	o := c.Occurrence
-	return &inbox.SeenProvider{Kind: string(o.Kind), ID: o.ID, Folder: o.Folder, UIDValidity: o.UIDValidity, UID: o.UID, Origin: c.Origin, Date: c.Date, Kept: c.Kept}
+	return &inbox.SeenProvider{Kind: string(o.Kind), ID: o.ID, Folder: o.Folder, UIDValidity: o.UIDValidity, UID: o.UID, Origin: c.Origin, Date: c.Date, Kept: c.Kept, Size: c.Size, Refused: c.Refused}
 }
 
 func occurrenceOf(p *inbox.SeenProvider) providers.Occurrence {
@@ -544,7 +544,7 @@ func claimOf(e *store.Entry, seen *inbox.SeenEntry) (*ProviderClaim, error) {
 		Occurrence: o, Key: e.Key, Message: seen.Message, ReceivedAt: seen.ReceivedAt, ExpiresAt: seen.ExpiresAt,
 		RetentionDays: seen.RetentionDays, ClaimedAt: seen.ClaimedAt, State: ClaimState(seen.State), ExcludedWhy: seen.ExcludedWhy,
 		CheckedAt: seen.CheckedAt, CheckedIn: seen.CheckedIn, ReconciledIn: seen.ReconciledIn, Deleted: seen.Deleted, Version: e.Version,
-		Origin: seen.Provider.Origin, Date: seen.Provider.Date, Kept: seen.Provider.Kept,
+		Origin: seen.Provider.Origin, Date: seen.Provider.Date, Kept: seen.Provider.Kept, Size: seen.Provider.Size, Refused: seen.Provider.Refused,
 		sealed: *seen,
 	}, nil
 }
@@ -672,8 +672,11 @@ func (s importer) ClaimAs(ctx context.Context, b ProviderBox, o providers.Occurr
 			}
 			// A fresh identifier and received time (I6): no deletion mark or
 			// sweep pass an earlier copy left names the new one.
+			// What the claim taken over contributed goes with it.
+			replaced := c.Counts()
 			c.State = ClaimImporting
 			fresh(c, now, b.RetentionDays)
+			c.Replaced = replaced
 			c.Origin, c.Date, c.Kept = origin, date, false
 			c.Acquired = AcquiredFresh
 		case ClaimImporting:
@@ -747,6 +750,7 @@ func fresh(c *ProviderClaim, now time.Time, retentionDays int) {
 	c.Message, c.ReceivedAt, c.ClaimedAt = inbox.NewMessageID(now), now, now
 	c.ExpiresAt, c.RetentionDays = now.AddDate(0, 0, retentionDays), retentionDays
 	c.ExcludedWhy, c.CheckedAt, c.CheckedIn, c.ReconciledIn = "", time.Time{}, "", ""
+	c.Size, c.Refused = 0, ""
 }
 
 // Read implements Importer.
@@ -814,6 +818,9 @@ func (s importer) Transit(ctx context.Context, b ProviderBox, c *ProviderClaim, 
 	}
 	next := *c
 	next.State, next.ExcludedWhy, next.CheckedAt, next.CheckedIn, next.ReconciledIn = w.To, w.ExcludedWhy, w.CheckedAt, w.CheckedIn, w.ReconciledIn
+	if w.Refused != "" {
+		next.Refused = w.Refused
+	}
 	if w.To == ClaimChecking || w.To == ClaimDeleting {
 		next.ClaimedAt = s.now()
 	}
@@ -895,7 +902,7 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 	}
 	next := *c
 	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimStored, "", m.CheckedIn, ""
-	next.Origin = m.Origin
+	next.Origin, next.Size = m.Origin, int64(len(m.Raw))
 	if !m.Date.IsZero() {
 		next.Date = m.Date
 	}
