@@ -1,0 +1,98 @@
+package providersync_test
+
+import (
+	"testing"
+
+	"github.com/permaily-org/permaily/internal/envelope"
+	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/providersync"
+	"github.com/permaily-org/permaily/internal/store"
+)
+
+// readSync opens a mailbox's sync entry: nil when there is none.
+func readSync(w *world, e *enclave, id string) *providersync.SyncState {
+	w.t.Helper()
+	b := w.box(e, id)
+	ent, err := w.st.Memory.GetEntry(bg, inbox.Partition(id), mailboxes.KeySync)
+	if err != nil {
+		return nil
+	}
+	plain, err := envelope.OpenText(b.Box.Key, ent.Value, envelope.AAD(providersync.PurposeSync, id, mailboxes.KeySync))
+	if err != nil {
+		w.t.Fatalf("sync does not open: %v", err)
+	}
+	s, err := providersync.UnmarshalSync(plain)
+	if err != nil {
+		w.t.Fatalf("sync does not read: %v", err)
+	}
+	return s
+}
+
+// readFolds opens every fold# entry of a mailbox, by key.
+func readFolds(w *world, e *enclave, id string) map[string]*providersync.FolderCursor {
+	w.t.Helper()
+	b := w.box(e, id)
+	out := map[string]*providersync.FolderCursor{}
+	page, err := w.st.Memory.ListEntries(bg, inbox.Partition(id), mailboxes.KeyFold, "", 1000)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, ent := range page {
+		plain, err := envelope.OpenText(b.Box.Key, ent.Value, envelope.AAD(providersync.PurposeFold, id, ent.Key))
+		if err != nil {
+			w.t.Fatalf("fold does not open: %v", err)
+		}
+		c, err := providersync.UnmarshalFold(plain)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		out[ent.Key] = c
+	}
+	return out
+}
+
+// entries are a mailbox's partition's entries whose key starts with prefix.
+func entries(w *world, id, prefix string) []store.Entry {
+	w.t.Helper()
+	page, err := w.st.Memory.ListEntries(bg, inbox.Partition(id), prefix, "", 10000)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return page
+}
+
+// claims are a mailbox's provider claims.
+func claims(w *world, e *enclave, id string) []mailboxes.ProviderClaim {
+	w.t.Helper()
+	var out []mailboxes.ProviderClaim
+	after := ""
+	for {
+		page, err := e.mb.Importer().List(bg, w.box(e, id), "", after, 100)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		out = append(out, page...)
+		if len(page) < 100 {
+			return out
+		}
+		after = page[len(page)-1].Key
+	}
+}
+
+func countState(cs []mailboxes.ProviderClaim, s mailboxes.ClaimState) int {
+	n := 0
+	for _, c := range cs {
+		if c.State == s {
+			n++
+		}
+	}
+	return n
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
