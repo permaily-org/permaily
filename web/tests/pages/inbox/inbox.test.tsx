@@ -332,7 +332,11 @@ describe('W4: one message', () => {
       auth: [
         { method: 'dkim', domain: 'example.com', result: 'pass' },
         { method: 'dkim', domain: 'mailer.example', result: 'fail: body hash' },
-        { method: 'dkim', domain: '', result: 'fail: not checked: the message is too complex to verify' },
+        {
+          method: 'dkim',
+          domain: '',
+          result: 'fail: not checked: the message is too complex to verify',
+        },
       ],
       text: `Line one\n${'https://example.com/'.repeat(40)}\nEnd`,
     })
@@ -353,9 +357,10 @@ describe('W4: one message', () => {
     expect(within(details).getByText('Sat, 11 Oct 2025 11:30:00 +0200')).toBeTruthy()
     expect(within(details).getByText(': fail: body hash', { exact: false })).toBeTruthy()
     // A result without a domain is shown alone, and is never a signature.
-    expect(within(details).getByText('fail: not checked: the message is too complex to verify').textContent).toBe(
-      'fail: not checked: the message is too complex to verify',
-    )
+    expect(
+      within(details).getByText('fail: not checked: the message is too complex to verify')
+        .textContent,
+    ).toBe('fail: not checked: the message is too complex to verify')
     expect(screen.getByText(/^Signed by/).textContent).toBe('Signed by example.com')
     expect(within(details).getByText('18 KB')).toBeTruthy()
     const attachments = within(screen.getByRole('region', { name: '2 attachments' }))
