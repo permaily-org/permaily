@@ -28,7 +28,14 @@ const (
 // half while it is due (K4, N2). perItem is what one of live's items asks.
 func (st *step) graphShares(perItem int, passDue bool) (live, pass int) {
 	tokens, rate := st.e.budgets.mailboxBucket(st.id(), contracts.MailboxOutlook).available()
-	r := int(tokens+rate*max(0, (st.ctx.left()-StepCutoff).Seconds())) - (1 + len(providers.GraphExcludedWellKnown))
+	left := max(0, st.ctx.left()-StepCutoff)
+	r := int(tokens+rate*left.Seconds()) - (1 + len(providers.GraphExcludedWellKnown))
+	if per := st.budget.perCall(); per > 0 {
+		// And what its time can finish at the pace its calls have taken:
+		// a slow Graph must not be asked for more than the step can wait
+		// for (found by T187's horizon at 2 seconds a request).
+		r = min(r, int(left/per)-(1+len(providers.GraphExcludedWellKnown)))
+	}
 	r = max(r, 2)
 	if passDue {
 		pass = (r + 1) / 2
@@ -80,11 +87,8 @@ func (st *step) runGraph() (bool, error) {
 		return false, err
 	}
 	if !effected {
-		if st.list == nil {
-			if err := st.listFolders(); err != nil {
-				return false, err
-			}
-		}
+		// graphTurns lists the folders after its claim writes (G6): one
+		// listing a step, not one before them too (T187's horizon).
 		p, err := st.graphTurns(nil)
 		if err != nil {
 			return false, err

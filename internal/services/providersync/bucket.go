@@ -178,9 +178,23 @@ type stepBudget struct {
 
 	mu        sync.Mutex
 	importing bool
-	// spent counts what was charged: the number of calls and their cost.
+	// spent counts what was charged: the number of calls and their cost;
+	// first is when the first was.
 	calls int
 	cost  int
+	first time.Time
+}
+
+// perCall is the time a call of this step has taken on average, from its
+// first charge to now (its latency and the step's own work between): zero
+// before two calls.
+func (b *stepBudget) perCall() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.calls < 2 {
+		return 0
+	}
+	return b.e.now().Sub(b.first) / time.Duration(b.calls-1)
 }
 
 // importMode charges the calls that follow to the import bucket too.
@@ -212,6 +226,9 @@ func (b *stepBudget) Charge(ctx context.Context, cost int) error {
 		return err
 	}
 	b.mu.Lock()
+	if b.calls == 0 {
+		b.first = b.e.now()
+	}
 	b.calls++
 	b.cost += cost
 	b.mu.Unlock()

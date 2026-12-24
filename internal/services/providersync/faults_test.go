@@ -15,6 +15,7 @@ import (
 	"github.com/permaily-org/permaily/internal/providers/providerstest"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/services/providersync"
+	"github.com/permaily-org/permaily/internal/services/providersync/providersynctest"
 	"github.com/permaily-org/permaily/internal/store"
 )
 
@@ -101,6 +102,10 @@ type faults struct {
 	// of the call failing.
 	late  bool
 	clock *playClock
+	// landed: the n-th entry write (a checkpoint, a claim, a schedule) is
+	// made and then answered with an error, as a write whose answer is
+	// lost: the step that made it dies after it (the review of #310).
+	landed int
 }
 
 func (f *faults) storeCall() error {
@@ -163,14 +168,19 @@ func (w *world) arm(f *faults) {
 }
 
 // sweepRun plays the scenario in a fresh world with f armed after the
-// connect, then disarmed, then settles; it answers what is held.
-func sweepRun(t *testing.T, kind contracts.MailboxKind, f *faults) ([]bool, bool, *world, int, int) {
+// connect, then disarmed, then settles; it answers what is held, and how
+// many store calls, provider calls and entry writes the armed part made.
+// history is how many messages the mailbox holds before connecting: past
+// 100 its claims fill more than a page (ClaimPage), Gmail's backfill and
+// a Graph round take two pages, IMAP's history three slices, and a Graph
+// step's requests pass 50.
+func sweepRun(t *testing.T, kind contracts.MailboxKind, f *faults, history int) ([]bool, bool, *world, int, int, int) {
 	w := newWorld(t, kind)
 	w.history = 30
 	a := w.enclave()
 	w.fill()
 	var old []providers.Occurrence
-	for i := range 3 {
+	for i := range history {
 		old = append(old, w.fake.Add(t, providerstest.Message(100+i), w.clock.Now().AddDate(0, 0, -2)))
 	}
 	if kind == contracts.MailboxIMAP {
@@ -179,6 +189,22 @@ func sweepRun(t *testing.T, kind contracts.MailboxKind, f *faults) ([]bool, bool
 	}
 	id := w.connect(a)
 	w.arm(f)
+	writes := len(w.st.Ops())
+	if f.landed > 0 {
+		cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, Nth: f.landed})
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			select {
+			case <-cut.Reached():
+				f.mu.Lock()
+				f.fired = true
+				f.mu.Unlock()
+				cut.Ambiguous(providersynctest.ErrCut)
+			case <-stop:
+			}
+		}()
+	}
 	w.settle(a, id, 3)
 	w.arm(f)
 	os := append(old, scenarioOf(kind)(w, a, id)...)
@@ -193,6 +219,12 @@ func sweepRun(t *testing.T, kind contracts.MailboxKind, f *faults) ([]bool, bool
 	f.store, f.provider = 0, 0
 	sn, pn := f.storeN, f.providerN
 	f.mu.Unlock()
+	wn := 0
+	for _, o := range w.st.Ops()[writes:] {
+		if o.Step == store.StepEntry {
+			wn++
+		}
+	}
 	w.clock.Advance(mailboxes.ClaimStale + time.Second)
 	switch kind {
 	case contracts.MailboxOutlook:
@@ -202,52 +234,67 @@ func sweepRun(t *testing.T, kind contracts.MailboxKind, f *faults) ([]bool, bool
 	}
 	w.settle(a, id, 6)
 	held, twice := w.held(a, id, os)
-	return held, twice, w, sn, pn
+	return held, twice, w, sn, pn, wn
 }
 
 func TestFaultSweeps(t *testing.T) {
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxIMAP, contracts.MailboxOutlook} {
-		t.Run(string(kind), func(t *testing.T) {
-			t.Parallel()
-			began := time.Now()
-			golden, twice, _, storeCalls, providerCalls := sweepRun(t, kind, &faults{})
-			t.Logf("%d store calls, %d provider calls, a run takes %v", storeCalls, providerCalls, time.Since(began))
-			if twice {
-				t.Fatal("the fault-free run holds a copy twice")
-			}
-			// Without -short and the race detector every store call has a
-			// deadline passed at it, and every one in 200 fails.
-			stride, lstride, pstride := max(1, storeCalls/200), 1, 1
-			if testing.Short() || raceOn {
-				stride, lstride, pstride = max(1, storeCalls/20), max(1, storeCalls/20), max(1, providerCalls/10)
-			}
-			check := func(what string, f *faults) {
-				t.Helper()
-				held, twice, w, _, _ := sweepRun(t, kind, f)
-				if twice {
-					t.Fatalf("%s: a copy held twice", what)
-				}
-				if !slices.Equal(held, golden) {
-					t.Fatalf("%s: held %v, want %v", what, held, golden)
-				}
-				if n := w.st.Late(); n != 0 {
-					t.Fatalf("%s: %d store calls after a deadline", what, n)
-				}
-			}
-			for n := 1; n <= storeCalls; n += stride {
-				for _, err := range []error{errors.New("the store failed"), store.ErrConflict} {
-					check(fmt.Sprintf("store call %d (%v)", n, err), &faults{store: n, err: err})
-				}
-			}
-			for n := 1; n <= storeCalls; n += lstride {
-				check(fmt.Sprintf("deadline at store call %d", n), &faults{store: n, late: true})
-			}
-			for n := 1; n <= providerCalls; n += pstride {
-				for _, err := range []error{providers.ErrUnavailable, providers.Throttled(time.Minute), providers.ErrTimeout, providers.ErrInvalid} {
-					check(fmt.Sprintf("provider call %d (%v)", n, err), &faults{provider: n, perr: err})
-				}
-				check(fmt.Sprintf("deadline at provider call %d", n), &faults{provider: n, late: true})
-			}
-		})
+		for _, history := range []int{3, 101} {
+			t.Run(fmt.Sprintf("%s/%d", kind, history), func(t *testing.T) {
+				t.Parallel()
+				sweep(t, kind, history)
+			})
+		}
+	}
+}
+
+// sweep is one kind's and size's sweep. The large size is swept coarser:
+// its point is the page boundaries, not every call.
+func sweep(t *testing.T, kind contracts.MailboxKind, history int) {
+	began := time.Now()
+	golden, twice, _, storeCalls, providerCalls, writes := sweepRun(t, kind, &faults{}, history)
+	t.Logf("%d store calls, %d provider calls, %d entry writes, a run takes %v", storeCalls, providerCalls, writes, time.Since(began))
+	if twice {
+		t.Fatal("the fault-free run holds a copy twice")
+	}
+	// Without -short and the race detector every store call has a
+	// deadline passed at it, every entry write is answered lost after it
+	// landed, and every one in 200 store calls fails.
+	points := func(n, all, some int) int {
+		if testing.Short() || raceOn || history > 100 {
+			return max(1, n/some)
+		}
+		return max(1, n/all)
+	}
+	stride, lstride, wstride, pstride := points(storeCalls, 200, 20), points(storeCalls, storeCalls, 20), points(writes, writes, 20), points(providerCalls, providerCalls, 10)
+	check := func(what string, f *faults) {
+		t.Helper()
+		held, twice, w, _, _, _ := sweepRun(t, kind, f, history)
+		if twice {
+			t.Fatalf("%s: a copy held twice", what)
+		}
+		if !slices.Equal(held, golden) {
+			t.Fatalf("%s: held %v, want %v", what, held, golden)
+		}
+		if n := w.st.Late(); n != 0 {
+			t.Fatalf("%s: %d store calls after a deadline", what, n)
+		}
+	}
+	for n := 1; n <= storeCalls; n += stride {
+		for _, err := range []error{errors.New("the store failed"), store.ErrConflict} {
+			check(fmt.Sprintf("store call %d (%v)", n, err), &faults{store: n, err: err})
+		}
+	}
+	for n := 1; n <= storeCalls; n += lstride {
+		check(fmt.Sprintf("deadline at store call %d", n), &faults{store: n, late: true})
+	}
+	for n := 1; n <= writes; n += wstride {
+		check(fmt.Sprintf("entry write %d landed, its answer lost", n), &faults{landed: n})
+	}
+	for n := 1; n <= providerCalls; n += pstride {
+		for _, err := range []error{providers.ErrUnavailable, providers.Throttled(time.Minute), providers.ErrTimeout, providers.ErrInvalid} {
+			check(fmt.Sprintf("provider call %d (%v)", n, err), &faults{provider: n, perr: err})
+		}
+		check(fmt.Sprintf("deadline at provider call %d", n), &faults{provider: n, late: true})
 	}
 }

@@ -319,8 +319,9 @@ func TestT93AResyncResumes(t *testing.T) {
 		case "enumerate":
 			order = append(order, "enumerate:"+c.From.PageToken)
 			if len(order) == 2 {
-				// The step's end: its deadline passes.
-				w.clock.Advance(mailboxes.IngestDeadline)
+				// The step's end: its deadline passes, and the poll's
+				// budget with it (a step out of time lets the poll go on).
+				w.clock.Advance(providersync.PollBudget)
 			}
 		case "evidence":
 			order = append(order, "evidence")

@@ -627,3 +627,37 @@ func TestF10AGraphRoundDoesNotHoldTheOtherFolders(t *testing.T) {
 		t.Fatalf("new mail waited behind another folder's round (%d copies so far)", len(w.messages(id)))
 	}
 }
+
+// Found by T187's horizon: a Graph that answers every request, slowly (2
+// seconds each), under live load, never backs the mailbox off. A step sizes
+// what it opens by the time its requests take, not only by its bucket, and
+// a step whose own deadline cuts a request is a step out of time, not a
+// provider that did not answer.
+func TestASlowGraphIsNoFailure(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	w.fake.Before = func(providerstest.Call) error {
+		w.clock.Advance(2 * time.Second)
+		return nil
+	}
+	var live []providers.Occurrence
+	for range 4 {
+		for range 60 {
+			live = append(live, w.fake.Add(t, providerstest.Message(len(live)+1), w.clock.Now()))
+		}
+		if got := w.poll(a, id); got != providers.OutcomeOK {
+			s, _ := a.ScheduleOf(bg, id)
+			t.Fatalf("a slow Graph: %q, schedule %+v", got, s)
+		}
+		w.clock.Advance(providersync.PollEvery)
+	}
+	copied := 0
+	for _, o := range live {
+		if w.stored(a, id, o) {
+			copied++
+		}
+	}
+	if copied == 0 {
+		t.Fatal("nothing copied")
+	}
+	t.Logf("%d of %d copied, %d steps out of time", copied, len(live), a.Counts()["step_out_of_time"])
+}
