@@ -1,9 +1,12 @@
 package providersync
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -801,5 +804,178 @@ func TestTheCompositionsSurface(t *testing.T) {
 	}
 	if e.Budget(contracts.MailboxGmail) == nil {
 		t.Fatal("no project bucket")
+	}
+}
+
+// keeper answers Keep as a test sets it.
+type keeper struct {
+	stubImporter
+	kept bool
+	err  error
+}
+
+func (k *keeper) Keep(context.Context, mailboxes.ProviderBox, *mailboxes.ProviderClaim, string) (bool, error) {
+	return k.kept, k.err
+}
+
+// F1's refuse: a stale takeover kept stored; a mark lost waits; another
+// failure of Keep is a refused write; nothing kept is rejected.
+func TestRefuseAnswers(t *testing.T) {
+	stale := func() *mailboxes.ProviderClaim {
+		return &mailboxes.ProviderClaim{State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredStale}
+	}
+	sentinel := errors.New("the store failed")
+	for _, c := range []struct {
+		name     string
+		k        *keeper
+		err      error
+		terminal bool
+	}{
+		{"kept", &keeper{kept: true}, nil, true},
+		{"a mark lost", &keeper{err: mailboxes.ErrMarkLost}, errWait, false},
+		{"Keep failed", &keeper{err: sentinel}, sentinel, false},
+	} {
+		st := stepOf(t, c.k)
+		w := &work{o: providers.Occurrence{Kind: contracts.MailboxGmail, ID: "m1"}, op: opImport, c: stale()}
+		if err := st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge); !errors.Is(err, c.err) || w.terminal != c.terminal {
+			t.Fatalf("%s: %v %v", c.name, err, w.terminal)
+		}
+	}
+	// Nothing kept: the claim's Rejection, deleting then finished.
+	k := &keeper{}
+	st := stepOf(t, k)
+	w := &work{o: providers.Occurrence{Kind: contracts.MailboxGmail, ID: "m1"}, op: opImport, c: stale()}
+	if err := st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge); err != nil || !w.terminal || k.finished != 1 {
+		t.Fatalf("nothing kept: %v %v %d", err, w.terminal, k.finished)
+	}
+}
+
+// F12's pollDone: a panic outside a step is recovered, counted, and the
+// poll's admission given back.
+func TestPollDoneRecovers(t *testing.T) {
+	var logged bytes.Buffer
+	e := &Engine{counts: map[string]int64{}, ready: newAdmission(), log: slog.New(slog.NewJSONHandler(&logged, nil))}
+	q := queued{mailbox: "mbx", account: "acc", kind: contracts.MailboxGmail}
+	e.ready.admit(q)
+	q, _ = e.ready.pick()
+	func() {
+		domain := ""
+		defer e.pollDone(q, &domain)
+		panic("a value the log must not hold")
+	}()
+	if e.counts["step_panic"] != 1 || strings.Contains(logged.String(), "value") {
+		t.Fatalf("counts %v, log %s", e.counts, logged.String())
+	}
+}
+
+// walkerSource answers Parent from a map, and a turn's source without one.
+type walkerSource struct {
+	providers.Source
+	parents map[string]string
+	err     error
+	asked   int
+}
+
+func (s *walkerSource) Parent(_ context.Context, id string) (string, error) {
+	s.asked++
+	if s.err != nil {
+		return "", s.err
+	}
+	p, ok := s.parents[id]
+	if !ok {
+		return "", providers.ErrNotFound
+	}
+	return p, nil
+}
+
+// F11's placeOf: each ancestor read again, once a step a folder: up to an
+// excluded well-known folder (excluded) or the root (included); a folder
+// gone, the root itself, a chain past MaxFolderDepth or a listing without a
+// root unknown; a failed read the step's error.
+func TestPlaceOf(t *testing.T) {
+	list := &providers.FolderList{Folders: []providers.Folder{
+		{ID: "inbox", Parent: "root", Top: true, Class: providers.ClassIncluded},
+		{ID: "junk", Parent: "root", Top: true, WellKnown: "junkemail", Class: providers.ClassExcluded},
+	}}
+	parents := map[string]string{"inbox": "root", "a": "inbox", "b": "a", "rules": "junk", "loop": "loop"}
+	src := &walkerSource{parents: parents}
+	st := stepOf(t, &stubImporter{})
+	st.src, st.list, st.places = src, list, map[string]providers.Class{}
+	for folder, want := range map[string]providers.Class{
+		"inbox": providers.ClassIncluded, "b": providers.ClassIncluded, "rules": providers.ClassExcluded, "junk": providers.ClassExcluded,
+		"root": providers.ClassUnknown, "gone": providers.ClassUnknown, "loop": providers.ClassUnknown,
+	} {
+		if got, err := st.placeOf(nil, folder); err != nil || got != want {
+			t.Errorf("%s: %d %v, want %d", folder, got, err, want)
+		}
+	}
+	asked := src.asked
+	if got, _ := st.placeOf(nil, "b"); got != providers.ClassIncluded || src.asked != asked {
+		t.Fatal("a folder placed twice in one step")
+	}
+	src.err = providers.ErrThrottled
+	if _, err := st.placeOf(nil, "c"); !errors.Is(err, providers.ErrThrottled) {
+		t.Fatalf("a failed read: %v", err)
+	}
+	st.list = &providers.FolderList{}
+	if got, _ := st.placeOf(nil, "d"); got != providers.ClassUnknown {
+		t.Fatal("no root, but placed")
+	}
+	// A turn's source without Parent.
+	ts := &turnSource{Source: stubSource{}, t: newTurns(true, true), side: sidePass}
+	if _, err := ts.Parent(context.Background(), "x"); !errors.Is(err, providers.ErrInvalid) {
+		t.Fatalf("a turn without a walker: %v", err)
+	}
+}
+
+// reader answers History and Get as a test sets them.
+type reader struct {
+	inbox.Reader
+	history bool
+	herr    error
+	gerr    error
+	size    int
+}
+
+func (r *reader) History(context.Context, inbox.Box, string) (bool, error) { return r.history, r.herr }
+func (r *reader) Get(context.Context, inbox.Box, string) (*contracts.Message, error) {
+	if r.gerr != nil {
+		return nil, r.gerr
+	}
+	return &contracts.Message{Size: r.size}, nil
+}
+
+// F6's recount: what a replayed change's claim says, counted once.
+func TestRecount(t *testing.T) {
+	nonce := "00112233445566778899aabbccddeeff"
+	sentinel := errors.New("the store failed")
+	for _, c := range []struct {
+		name    string
+		claim   mailboxes.ProviderClaim
+		r       *reader
+		want    SyncState
+		counted bool
+	}{
+		{"too large", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}, &reader{}, SyncState{TooLarge: 1}, true},
+		{"too complex", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooComplex}, &reader{}, SyncState{TooComplex: 1}, true},
+		{"history", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{history: true, size: 7}, SyncState{Import: ImportCounts{Stored: 1, Bytes: 7}}, true},
+		{"live", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{}, SyncState{}, true},
+		{"its origin unread", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{herr: sentinel}, SyncState{}, false},
+		{"its size unread", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{history: true, gerr: sentinel}, SyncState{}, false},
+		{"gone", mailboxes.ProviderClaim{State: mailboxes.ClaimGone}, &reader{}, SyncState{}, true},
+	} {
+		st := stepOf(t, &stubImporter{})
+		st.e.cfg.Reader = c.r
+		st.sync = &SyncState{}
+		st.recount(nonce, 3, &c.claim)
+		if st.sync.TooLarge != c.want.TooLarge || st.sync.TooComplex != c.want.TooComplex || st.sync.Import != c.want.Import || counted(st.sync, nonce, 3) != c.counted {
+			t.Errorf("%s: %+v", c.name, st.sync)
+		}
+		// Once only.
+		before := *st.sync
+		st.recount(nonce, 3, &c.claim)
+		if c.counted && (st.sync.TooLarge != before.TooLarge || st.sync.Import != before.Import) {
+			t.Errorf("%s: counted twice", c.name)
+		}
 	}
 }

@@ -661,3 +661,30 @@ func TestASlowGraphIsNoFailure(t *testing.T) {
 	}
 	t.Logf("%d of %d copied, %d steps out of time", copied, len(live), a.Counts()["step_out_of_time"])
 }
+
+// F8 in IMAP's folder passes: the presence pass meets a person's half-done
+// delete whose finish fails: the pass ends with the failure, and the next
+// one finishes it.
+func TestF8AFolderPassKeepsAnOwedFinish(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	box, err := a.mb.Open(bg, caller(), id, mailboxes.AccessDeleteMessages)
+	must(t, err)
+	reader := inbox.NewReaderAt(w.st, w.clock.Now)
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider})
+	go func() { cut.Wait(t); cut.Ambiguous(providersynctest.ErrCut) }()
+	if _, err := reader.Delete(bg, box, []string{w.claim(a, id, o).Message}); err == nil {
+		t.Fatal("the delete's lost answer was not an error")
+	}
+	fail := w.st.Cut(providersynctest.Match{Step: store.StepDeleteItem})
+	w.clock.Advance(providersync.PresenceEvery)
+	done := pollIn(a, id)
+	fail.Wait(t)
+	fail.Fail(providersynctest.ErrCut)
+	<-done
+	w.presence(a, id)
+	if n := len(w.messages(id)); n != 0 {
+		t.Fatalf("%d copies: the owed finish was dropped", n)
+	}
+}
