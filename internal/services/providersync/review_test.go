@@ -547,7 +547,8 @@ func TestF15ADueEntryIsKeptUntilItsReplacementIsWritten(t *testing.T) {
 	// The release's due write is the first write to another due minute.
 	var mu sync.Mutex
 	failed := false
-	w.st.Memory.Interrupt = func(ctx context.Context, step store.Step, partition, key string) error {
+	prev := w.st.Interrupt
+	w.st.Interrupt = func(ctx context.Context, step store.Step, partition, key string) error {
 		mu.Lock()
 		defer mu.Unlock()
 		if step == store.StepEntry && strings.HasPrefix(partition, providersync.PartitionDue) && partition != found && !failed {
@@ -557,7 +558,7 @@ func TestF15ADueEntryIsKeptUntilItsReplacementIsWritten(t *testing.T) {
 		return nil
 	}
 	a.PollNow(bg, id)
-	w.st.Memory.Interrupt = nil
+	w.st.Interrupt = prev
 	if !failed {
 		t.Fatal("no due write")
 	}
