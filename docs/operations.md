@@ -550,7 +550,7 @@ scripts/provider.sh remove google-mail                     # no mailbox of any k
 
 ### The poller
 
-In an image whose providers are open, every enclave runs the poller (`internal/services/providersync`, composed in `cmd/permaily-enclave/providers.go`); a dormant image composes none. Its log says only counts by fixed kind once an hour (`"msg":"providersync"`), never a mailbox, an address or a folder; a stop that waited fifteen seconds for its steps logs `providers_stop`. The person sees a broken grant in the app and by mail once a break ("Permaily can't read one of your mailboxes"); nothing about it is the operator's to do.
+In an image whose providers are open, every enclave runs the poller (`internal/services/providersync`, composed in `cmd/permaily-enclave/providers.go`); a dormant image composes none, and only deletes an ended mailbox's schedule entry when the mailboxes' sweep ends it. After a rollback, a broken grant's notice queued by the open image waits in the dormant one: its attempts fail (`notices.failed` on `/status` rises by about thirty a day for each such notice) and it is sent once an open image's engine checks it, or dropped unsent after 24 hours, when the person still sees the mailbox needing its connection again in the app. Its log says only counts by fixed kind once an hour (`"msg":"providersync"`), never a mailbox, an address or a folder; a stop that waited fifteen seconds for its steps logs `providers_stop`. The person sees a broken grant in the app and by mail once a break ("Permaily can't read one of your mailboxes"); nothing about it is the operator's to do.
 
 ### Google's test users (testing mode)
 
