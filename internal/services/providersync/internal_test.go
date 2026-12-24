@@ -339,12 +339,27 @@ func TestTheHistoryBounds(t *testing.T) {
 	for want, s := range map[string]SyncState{
 		StoppedMessages: {Import: ImportCounts{Stored: HistoryMessagesMax, StartedAt: clock.Now()}},
 		StoppedBytes:    {Import: ImportCounts{Bytes: HistoryBytesMax, StartedAt: clock.Now()}},
-		StoppedTime:     {Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}},
+		StoppedTime:     {Phase: PhaseImporting, Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}},
 	} {
 		st := &step{e: e, sync: &s}
 		if st.historyOpen() || s.Import.StoppedWhy != want || st.historyOpen() {
 			t.Fatalf("%s: %+v", want, s.Import)
 		}
+	}
+	// The time bound is the import's: once it ended (or during a resync
+	// after it), the time since it began stops nothing.
+	for _, s := range []SyncState{
+		{Phase: PhaseSyncing, Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}},
+		{Phase: PhaseResyncing, PhaseBefore: PhaseSyncing, Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}},
+	} {
+		st := &step{e: e, sync: &s}
+		if !st.historyOpen() || s.Import.StoppedWhy != "" {
+			t.Fatalf("%s: %+v", s.Phase, s.Import)
+		}
+	}
+	s := SyncState{Phase: PhaseResyncing, PhaseBefore: PhaseImporting, Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}}
+	if st := (&step{e: e, sync: &s}); st.historyOpen() {
+		t.Fatal("a resync during the import stops the time bound")
 	}
 }
 
