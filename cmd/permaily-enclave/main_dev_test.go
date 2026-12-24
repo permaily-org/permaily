@@ -627,6 +627,18 @@ func TestAccountsEndToEnd(t *testing.T) {
 	if code, body := call("GET", app+"/api/v1/auth/providers", "", ""); code != 200 || !strings.Contains(body, `{"providers":["google","github","meta","microsoft"]}`) {
 		t.Fatalf("the providers that are on: %d %s", code, body)
 	}
+	// The mail applications (ADR 0042): the operator's alone; this dormant
+	// image compiles no client identifier, so no secret is taken.
+	const googleMail = "https://api.permaily.test/v1/admin/providers/google-mail"
+	if code, _ := call("PUT", googleMail, "", `{"client_id":"x","client_secret":"y"}`); code != 401 {
+		t.Fatalf("a mail application without the operator's token: %d", code)
+	}
+	if code, body := call("PUT", googleMail, admin, `{"client_id":"x","client_secret":"mail-secret-1"}`); code != 400 || strings.Contains(body, "mail-secret-1") {
+		t.Fatalf("a mail application for an image without its client identifier: %d %s", code, body)
+	}
+	if code, _ := call("GET", googleMail, admin, ""); code != 404 {
+		t.Fatalf("a mail application never set: %d", code)
+	}
 	providers := devProviders.Load()
 	// trip starts a trip the way the page does, has the person agree at the
 	// provider, and returns the address the provider sends the browser to.

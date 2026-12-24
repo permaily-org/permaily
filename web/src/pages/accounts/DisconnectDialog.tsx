@@ -1,6 +1,7 @@
 import { Button, Dialog } from '../../components/ui/index.ts'
 import type * as api from '../../lib/api.ts'
 import { cx } from '../../lib/styles.ts'
+import { providerDisconnectWords, providerKind } from '../mailboxes/words.ts'
 
 /**
  * What disconnecting does, in words that say what the server does and nothing stronger (ADR 0026, "What
@@ -16,16 +17,19 @@ export const disconnectWords = [
 
 /**
  * Asks before a mailbox is disconnected. Both actions have the same weight, and the question takes focus, so
- * Enter disconnects nothing unread.
+ * Enter disconnects nothing unread. A mailbox read from a provider has its own words (ADR 0042, "Disconnecting"):
+ * `host` names an IMAP mailbox's provider when the screen knows it.
  */
 export function DisconnectDialog({
   mailbox,
+  host = null,
   pending,
   error,
   onCancel,
   onConfirm,
 }: {
   mailbox: api.Mailbox | null
+  host?: api.IMAPProvider | null
   pending: boolean
   error: string | null
   onCancel: () => void
@@ -39,46 +43,76 @@ export function DisconnectDialog({
       labelledBy="disconnect-title"
     >
       {mailbox && (
-        <>
-          <h2
-            id="disconnect-title"
-            tabIndex={-1}
-            data-dialog-focus
-            className="text-heading font-medium outline-none"
-          >
-            Disconnect this mailbox?
-          </h2>
-          {(mailbox.label || mailbox.address) && (
-            <p className="mt-2 text-small">
-              {mailbox.label && <span className="font-medium">{mailbox.label} </span>}
-              <span className="font-mono wrap-anywhere text-ink-2">{mailbox.address}</span>
-            </p>
-          )}
-          <div className="mt-5 flex flex-col gap-3 text-body">
-            {disconnectWords.map((words, i) => (
-              <p key={words} className={cx(i > 0 && 'text-ink-2')}>
-                {words}
-              </p>
-            ))}
-          </div>
-          <p role="alert" className="mt-4 text-small text-danger empty:hidden">
-            {error}
-          </p>
-          <div className="mt-6 flex flex-wrap gap-3">
-            {/* Never `disabled`: focus comes back here after confirming it's you (web/AGENTS.md). */}
-            <Button
-              variant="secondary"
-              aria-disabled={pending}
-              onClick={() => !pending && onConfirm(mailbox)}
-            >
-              Disconnect and delete mail
-            </Button>
-            <Button variant="secondary" disabled={pending} onClick={onCancel}>
-              Keep it
-            </Button>
-          </div>
-        </>
+        <Asking
+          mailbox={mailbox}
+          host={host}
+          pending={pending}
+          error={error}
+          onCancel={onCancel}
+          onConfirm={onConfirm}
+        />
       )}
     </Dialog>
+  )
+}
+
+function Asking({
+  mailbox,
+  host,
+  pending,
+  error,
+  onCancel,
+  onConfirm,
+}: {
+  mailbox: api.Mailbox
+  host: api.IMAPProvider | null
+  pending: boolean
+  error: string | null
+  onCancel: () => void
+  onConfirm: (mailbox: api.Mailbox) => void
+}) {
+  const kind = providerKind(mailbox)
+  const words = kind ? providerDisconnectWords(kind, host) : disconnectWords
+  const address = kind ? (mailbox.sync?.display ?? '') : mailbox.address
+  return (
+    <>
+      <h2
+        id="disconnect-title"
+        tabIndex={-1}
+        data-dialog-focus
+        className="text-heading font-medium outline-none"
+      >
+        Disconnect this mailbox?
+      </h2>
+      {(mailbox.label || address) && (
+        <p className="mt-2 text-small">
+          {mailbox.label && <span className="font-medium">{mailbox.label} </span>}
+          <bdi className="font-mono wrap-anywhere text-ink-2">{address}</bdi>
+        </p>
+      )}
+      <div className="mt-5 flex flex-col gap-3 text-body">
+        {words.map((said, i) => (
+          <p key={said} className={cx(i > 0 && 'text-ink-2')}>
+            {said}
+          </p>
+        ))}
+      </div>
+      <p role="alert" className="mt-4 text-small text-danger empty:hidden">
+        {error}
+      </p>
+      <div className="mt-6 flex flex-wrap gap-3">
+        {/* Never `disabled`: focus comes back here after confirming it's you (web/AGENTS.md). */}
+        <Button
+          variant="secondary"
+          aria-disabled={pending}
+          onClick={() => !pending && onConfirm(mailbox)}
+        >
+          {kind ? "Disconnect and delete Permaily's copy" : 'Disconnect and delete mail'}
+        </Button>
+        <Button variant="secondary" disabled={pending} onClick={onCancel}>
+          Keep it
+        </Button>
+      </div>
+    </>
   )
 }

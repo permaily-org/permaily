@@ -49,6 +49,14 @@ redact    ./internal/redact  FuzzCheck           1000000  22
 redact    ./internal/redact  FuzzJoin            1000000  20
 redact    ./internal/msgauth FuzzPreflight       60000    34
 redact    ./internal/msgauth FuzzDoHReply        1000000  29
+imap      ./internal/providers/imap FuzzScanner  600000   30
+imap      ./internal/providers/imap FuzzWire     150000   30
+imap      ./internal/providers/imap FuzzList     150000   30
+imap      ./internal/providers/imap FuzzFolderName 500000 30
+imap      ./internal/providers/imap FuzzFetch    80000    30
+imap      ./internal/providers/imap FuzzSearch   20000    30
+imap      ./internal/providers/gmail FuzzDecoders 200000  30
+imap      ./internal/providers/graph FuzzBindDelta 500000 30
 '
 
 groups() { awk 'NF && !seen[$1]++ { print $1 }' <<<"$targets"; }

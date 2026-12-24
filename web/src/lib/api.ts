@@ -313,10 +313,10 @@ export const CONNECT_REASONS = [
 export type ConnectReason = (typeof CONNECT_REASONS)[number]
 
 /**
- * The refusals of connecting a mailbox and of a provider mailbox's uses that are not `ApiErrorCode`s yet
- * (`internal/contracts/mailboxes.go`): the connect routes' and `source_closed`. Until the screens that show them give
- * each its words (ADR 0042, pull request 8, which adds them to `ApiErrorCode` with their words in
- * `pages/auth/messages.ts`), a request refused with one fails as `other`.
+ * The refusals of connecting a mailbox and of a provider mailbox's uses (`internal/contracts/mailboxes.go`): the
+ * connect routes' and `source_closed`. Each is an `ApiErrorCode`, with its words in `pages/auth/messages.ts` (ADR 0042,
+ * pull request 8); `provider_failed`, the generic failure of connecting, has its own words on the screens that connect
+ * (`pages/mailboxes/words.ts`).
  */
 export const CONNECT_ERROR_CODES = [
   'cancelled',
@@ -1042,6 +1042,7 @@ export type ApiErrorCode =
   | 'too_many_rules'
   | 'rules_notice_needed'
   | 'rule_words_unusable'
+  | ConnectErrorCode
   | 'network'
   | 'other'
 
@@ -1105,6 +1106,7 @@ const known: ReadonlySet<string> = new Set([
   'too_many_rules',
   'rules_notice_needed',
   'rule_words_unusable',
+  ...CONNECT_ERROR_CODES,
 ])
 
 export class ApiError extends Error {
@@ -1613,12 +1615,35 @@ function mailboxOf(answer: Partial<Mailbox> | null): Mailbox {
   if (typeof answer?.id !== 'string' || !mailboxStates.has(answer.state as string)) {
     throw new ApiError('other')
   }
+  const { sync, ...rest } = answer as Mailbox
   return {
-    ...(answer as Mailbox),
+    ...rest,
     address: typeof answer.address === 'string' ? answer.address : '',
     label: typeof answer.label === 'string' ? answer.label : '',
     retention_options: Array.isArray(answer.retention_options) ? answer.retention_options : [],
     confirmations: Array.isArray(answer.confirmations) ? answer.confirmations : [],
+    ...syncOf(sync),
+  }
+}
+
+/** A provider mailbox's reading with every count there, or nothing when the answer has none. */
+function syncOf(sync: Partial<MailboxSync> | undefined): { sync?: MailboxSync } {
+  if (typeof sync !== 'object' || sync === null || typeof sync.connected_at !== 'string') return {}
+  const count = (n: unknown) => (typeof n === 'number' && n > 0 ? n : 0)
+  return {
+    sync: {
+      ...sync,
+      connected_at: sync.connected_at,
+      history_days: count(sync.history_days),
+      imported: {
+        stored: count(sync.imported?.stored),
+        bounded: sync.imported?.bounded === true,
+      },
+      too_large: count(sync.too_large),
+      too_complex: count(sync.too_complex),
+      partial_folders: sync.partial_folders === true,
+      caught_up: sync.caught_up === true,
+    },
   }
 }
 
@@ -1663,6 +1688,84 @@ export async function updateMailbox(
  */
 export function disconnectMailbox(id: string): Promise<void> {
   return request('DELETE', mailboxPath(id))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Mailboxes from a provider: what adding offers, and connecting (ADR 0042, "The trip", "The connection").
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * How long a new mailbox keeps mail (`contracts.MailboxRetentionDefault`): a provider mailbox's history goes back at
+ * most that far (ADR 0042, choice 5), and the person changes it once the mailbox is there.
+ */
+export const MAILBOX_RETENTION_DEFAULT = 90
+
+const nothingOffered: MailboxProviders = {
+  kinds: [],
+  imap: [],
+  history_days: [],
+  history_default: PROVIDER_HISTORY_DEFAULT,
+  gmail_weekly: false,
+}
+
+function isIMAPProvider(value: unknown): value is IMAPProvider {
+  if (typeof value !== 'object' || value === null) return false
+  const { id, brand, host, app_passwords } = value as Record<string, unknown>
+  return [id, brand, host, app_passwords].every((part) => typeof part === 'string' && part !== '')
+}
+
+/**
+ * What adding a mailbox offers. Only what the server answered and the app knows: a kind of `PROVIDER_KINDS`, a host
+ * of the list with every part, a history of `PROVIDER_HISTORY_DAYS`. An answer that is not one offers nothing.
+ */
+export async function mailboxProviders(): Promise<MailboxProviders> {
+  const answer = await request<Partial<MailboxProviders> | null>(
+    'GET',
+    '/api/v1/mailboxes/providers',
+  )
+  if (!Array.isArray(answer?.kinds)) return nothingOffered
+  const kinds: unknown[] = answer.kinds
+  const days: unknown[] = Array.isArray(answer.history_days) ? answer.history_days : []
+  return {
+    kinds: PROVIDER_KINDS.filter((kind) => kinds.includes(kind)),
+    imap: Array.isArray(answer.imap) ? answer.imap.filter(isIMAPProvider) : [],
+    history_days: PROVIDER_HISTORY_DAYS.filter((d) => days.includes(d)),
+    history_default:
+      typeof answer.history_default === 'number'
+        ? answer.history_default
+        : PROVIDER_HISTORY_DEFAULT,
+    gmail_weekly: answer.gmail_weekly === true,
+  }
+}
+
+/**
+ * Starts connecting a Gmail or Outlook mailbox, new or again (`mailbox`), and answers where the browser goes: the
+ * provider's address, which only `leaveFor` follows.
+ */
+export async function startConnect(start: ConnectStart): Promise<ConnectStarted> {
+  const answer = await request<Partial<ConnectStarted> | null>(
+    'POST',
+    '/api/v1/mailboxes/connect/start',
+    start,
+  )
+  if (typeof answer?.url !== 'string' || answer.url === '') throw new ApiError('other')
+  return {
+    url: answer.url,
+    expires_in: typeof answer.expires_in === 'number' ? answer.expires_in : 0,
+  }
+}
+
+/**
+ * Connects an IMAP mailbox and answers the mailbox made. The app password goes in this request's body and nowhere
+ * else: the caller empties its field at once, whatever the answer.
+ */
+export async function connectIMAP(connect: ConnectIMAP): Promise<Mailbox> {
+  return mailboxOf(await request('POST', '/api/v1/mailboxes/connect/imap', connect))
+}
+
+/** Gives an IMAP mailbox a new app password: the same host and username. Answers the mailbox. */
+export async function reconnectIMAP(id: string, reconnect: ReconnectIMAP): Promise<Mailbox> {
+  return mailboxOf(await request('POST', `${mailboxPath(id)}/reconnect/imap`, reconnect))
 }
 
 /** How many messages a page asks for. */

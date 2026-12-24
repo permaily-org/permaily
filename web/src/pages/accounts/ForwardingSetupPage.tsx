@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
-import { useParams } from 'react-router'
+import { Navigate, useParams } from 'react-router'
 import {
   Headline,
   StepMarker,
@@ -11,6 +11,7 @@ import * as api from '../../lib/api.ts'
 import { useSession } from '../../lib/session.tsx'
 import { cx } from '../../lib/styles.ts'
 import { messageFor } from '../auth/messages.ts'
+import { providerKind } from '../mailboxes/words.ts'
 import { formatDay } from '../settings/signin/shared.ts'
 import { Confirmations } from './Confirmations.tsx'
 import { FlowFrame } from './MailboxLayout.tsx'
@@ -103,6 +104,11 @@ export function ForwardingSetupPage() {
         </div>
       </FlowFrame>
     )
+  }
+
+  // A mailbox read from a provider has no forwarding: its own page says how it is read (ADR 0042).
+  if (providerKind(mailbox)) {
+    return <Navigate to={`/accounts/${encodeURIComponent(mailbox.id)}`} replace />
   }
 
   if (mailbox.state === 'unreadable') {

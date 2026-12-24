@@ -172,6 +172,10 @@ type MailboxesConfig struct {
 	Renders     int
 	RenderQueue int
 	RenderWait  time.Duration
+	// Connect is connecting mailboxes to providers (ADR 0042,
+	// mailboxes_connect.go). Without one every connect route answers
+	// providers_closed and nothing is offered: a dormant image's.
+	Connect *ConnectConfig
 }
 
 // MailboxesAPI returns every route of the person's table under
@@ -245,6 +249,9 @@ func newMailboxesAPI(cfg MailboxesConfig) (*mailboxesAPI, http.Handler) {
 		mux.HandleFunc("POST "+base+"/{id}/matches", signedIn(a.matches))
 		mux.HandleFunc(base+"/{id}/matches", refuse(http.MethodPost))
 	}
+	// Connecting to providers (ADR 0042): mounted always, closed while the
+	// image is dormant or not ready.
+	mountConnect(mux, base, &connector{cfg: cfg.Connect, svc: cfg.Service, log: cfg.Log}, in, signedIn)
 	mux.HandleFunc("GET "+base+"/{id}/messages/{message}/html", a.frame)            // mailboxes_html.go
 	mux.HandleFunc("GET "+base+"/{id}/messages/{message}/links/{link}", in(a.link)) // mailboxes_html.go
 	mux.HandleFunc(base+"/", noSuchEndpoint)
