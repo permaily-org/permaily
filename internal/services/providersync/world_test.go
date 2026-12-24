@@ -277,6 +277,85 @@ type world struct {
 	ready    func(contracts.MailboxKind) bool
 	// history is how many days back a mailbox made by connect reads.
 	history int
+	// hooks change what the played provider answers, per method.
+	hooks hooks
+}
+
+// hooks are a test's changes to the played provider's answers: each, when
+// set, answers in place of the fake (which it may call through src).
+type hooks struct {
+	mu        sync.Mutex
+	live      func(src providers.Source, ctx context.Context, r providers.LiveRequest) (providers.Page, error)
+	enumerate func(src providers.Source, ctx context.Context, r providers.EnumerateRequest) (providers.Page, error)
+	raw       func(src providers.Source, ctx context.Context, o providers.Occurrence, buf []byte) (providers.Fetched, error)
+	evidence  func(src providers.Source, ctx context.Context, s providers.Scope, os []providers.Occurrence) ([]providers.Evidence, error)
+	folders   func(src providers.Source, ctx context.Context) (providers.FolderList, error)
+}
+
+func (h *hooks) set(f func(h *hooks)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f(h)
+}
+
+func (h *hooks) get() hooks {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return hooks{live: h.live, enumerate: h.enumerate, raw: h.raw, evidence: h.evidence, folders: h.folders}
+}
+
+// hookedAdapter is the fake's adapter with the world's hooks.
+type hookedAdapter struct {
+	providers.Adapter
+	h *hooks
+}
+
+func (a hookedAdapter) Open(ctx context.Context, c providers.Credential, b providers.Budget) (providers.Source, error) {
+	src, err := a.Adapter.Open(ctx, c, b)
+	if err != nil {
+		return nil, err
+	}
+	return hookedSource{Source: src, h: a.h}, nil
+}
+
+type hookedSource struct {
+	providers.Source
+	h *hooks
+}
+
+func (s hookedSource) Live(ctx context.Context, r providers.LiveRequest) (providers.Page, error) {
+	if f := s.h.get().live; f != nil {
+		return f(s.Source, ctx, r)
+	}
+	return s.Source.Live(ctx, r)
+}
+
+func (s hookedSource) Enumerate(ctx context.Context, r providers.EnumerateRequest) (providers.Page, error) {
+	if f := s.h.get().enumerate; f != nil {
+		return f(s.Source, ctx, r)
+	}
+	return s.Source.Enumerate(ctx, r)
+}
+
+func (s hookedSource) Raw(ctx context.Context, o providers.Occurrence, buf []byte) (providers.Fetched, error) {
+	if f := s.h.get().raw; f != nil {
+		return f(s.Source, ctx, o, buf)
+	}
+	return s.Source.Raw(ctx, o, buf)
+}
+
+func (s hookedSource) Evidence(ctx context.Context, sc providers.Scope, os []providers.Occurrence) ([]providers.Evidence, error) {
+	if f := s.h.get().evidence; f != nil {
+		return f(s.Source, ctx, sc, os)
+	}
+	return s.Source.Evidence(ctx, sc, os)
+}
+
+func (s hookedSource) Folders(ctx context.Context) (providers.FolderList, error) {
+	if f := s.h.get().folders; f != nil {
+		return f(s.Source, ctx)
+	}
+	return s.Source.Folders(ctx)
 }
 
 func newWorld(t *testing.T, kind contracts.MailboxKind) *world {
@@ -329,7 +408,7 @@ func (w *world) enclaveWith(change func(*providersync.Config)) *enclave {
 	}
 	cfg := providersync.Config{
 		Entries: w.st, Keys: w.keys, Importer: mb.Importer(), Grants: mb,
-		Adapters:  map[contracts.MailboxKind]providers.Adapter{w.kind: w.fake.Adapter()},
+		Adapters:  map[contracts.MailboxKind]providers.Adapter{w.kind: hookedAdapter{Adapter: w.fake.Adapter(), h: &w.hooks}},
 		Tokens:    w.tokens, Notices: w.queue, Clock: w.clock, Ready: w.ready,
 		IMAPHosts: []providers.IMAPHost{{ID: providerstest.FakeIMAPHost, Brand: "Fastmail", Host: "imap.fastmail.com", FailureDomain: "fastmail"}},
 		Index:     w.index,
@@ -442,11 +521,19 @@ func (w *world) settle(e *enclave, id string, n int) {
 // messages are the copies a mailbox holds.
 func (w *world) messages(id string) []store.Message {
 	w.t.Helper()
-	msgs, err := w.st.Memory.ListMessages(bg, id, 1000, "")
-	if err != nil {
-		w.t.Fatal(err)
+	var out []store.Message
+	before := ""
+	for {
+		msgs, err := w.st.Memory.ListMessages(bg, id, 1000, before)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		out = append(out, msgs...)
+		if len(msgs) < 1000 {
+			return out
+		}
+		before = msgs[len(msgs)-1].ID
 	}
-	return msgs
 }
 
 // box opens the mailbox as a step does.
@@ -500,12 +587,8 @@ func (w *world) stored(e *enclave, id string, o providers.Occurrence) bool {
 	if c == nil || c.State != mailboxes.ClaimStored {
 		return false
 	}
-	for _, m := range w.messages(id) {
-		if m.ID == c.Message {
-			return true
-		}
-	}
-	return false
+	_, err := w.st.Memory.Item(bg, id, c.Message)
+	return err == nil
 }
 
 // body reads a copy's raw bytes.
