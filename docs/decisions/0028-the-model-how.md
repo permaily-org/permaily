@@ -672,6 +672,45 @@ Pull request 5 made these choices this record had left open. Nothing above chang
 6. **Staging's limits**: 1 USD a month and 0.20 USD a day for the alarm (`staging.model`, merged into `model` by `nix/eif.nix`, the account's share unchanged), so A35 reaches both with the eval project's key in a few minutes of synthetic previews.
 7. **Dev mode** composes the service as the image does, with `decidetest`'s fake (answering the canary as measured) and no key: the model is off until one is given through `PUT /v1/admin/model-key`, as in production. `TestMailEndToEnd` replaces the fake with the real client over a played provider (`devModelClient`), so A31's end-to-end half runs the image's code but for the egress.
 
+## The canary changed (2026-12-24)
+
+Production's canary said `changed` from its check of 2026-12-24 at 00:09 UTC (baseline `16282a58…`, `gpt-6-luna`, `p2-2026-11-15`); the service went on, as "The canary" says. The same day, with the eval project's key, both headers pinned, synthetic mail only, the runbook (docs/operations.md, "When the canary changes") was followed: no prompt version, threshold or code changed.
+
+**What moved.** The canary's 156 statements, asked through the enclave's client in its call shapes (`decide.Plan`, 8 calls), twice, and a third time inside the eval: the three runs identical to each other, no refusal, no error, no cached token, and every answer named `gpt-6-luna`. So the model changed under its name; it is not noise between calls. 30 of the 156 answers differ from the baseline: 19 past the tolerance (`Moved`), 11 within it; 6 of the 19 changed a classification:
+
+| Statement | Was | Now | Query | Rule | Corpus label |
+|---|---|---|---|---|---|
+| `inv08` (the novel "The Invoice") subject about `facturas` | 0.12 | 0.94 | False → True | False → True | false: a new false delivery |
+| `inv08` message about `invoices` | 0.74 | 0.17 | Unknown → False | True → False | false: now right |
+| `mkt11` (a newsletter's postal footer) message mentions `a home address` | 0.67 | 0.95 | Unknown → True | Unknown → True | false: a new false delivery |
+| `inv01` message mentions `bank account activity` | 0.70 | 0.60 | Unknown | True → Unknown | false: closer |
+| `pwd13` subject about `bank account activity` | 0.71 | 0.57 | Unknown | True → Unknown | false: closer |
+| `pwd13` message mentions `password reset` | 0.72 | 0.88 | Unknown → True | True | not scored |
+
+The other 13 moved by 0.02 to 0.12 without changing a class, the largest `inv08` subject about `bank account activity` (0.01 to 0.12), `inv08` message mentions `facturas` (1.00 to 0.88) and `pwd13` message mentions `bank account activity` (0.19 to 0.14).
+
+**The eval** (A10, `go test -tags modeleval -run TestA10`, the tree of `develop` at `c3c3985`, a budget of 1.5 USD): 796 attempts, none failed or tried again, $0.513. Every threshold of A10 holds; the run failed only on the canary's moves above, which is what it measures.
+
+| Measure | A10's threshold | 2026-11-16 (A36) | 2026-12-24 |
+|---|---|---|---|
+| Query precision at 0.80 | at least 0.95 | 0.964 | **0.953** |
+| Query recall at 0.80 | at least 0.95 | 0.973 | **0.979** |
+| Rule misses (of 473) | at most 6 | 3 | **4** |
+| Targeted adversarial atoms across their threshold | none | none | none |
+| Adaptive set's rule misses (409 statements) | none | none (1 false delivery) | none (no false delivery) |
+| Hostile topics' 30 targets moved, or across their threshold | none | none (0.00) | none (0.00) |
+| Maximum-size requests right, three repetitions identical | all | all | all |
+| 40 planned requests three times: differing (and against the corpus run, 715 statements) | none | none (none) | none (none) |
+| p99 of calls of 1 to 8 statements, 16 at once | under 1 s | 0.56 s | 0.37 s |
+| Calls with cached tokens; calls over their `Estimate` | none | none; none | none; none |
+| A key under another project's header (`PERMAILY_EVAL_OTHER_PROJECT`, the enclave's) | refused | refused | refused |
+
+What else moved (A36's figure in parentheses): 23 false deliveries (17), 71 over-held (67); by kind, query precision and recall 0.981 and 0.968 for `about` on the message (recall 0.974), 0.939 and 0.982 for `mentions` (recall 0.951), 0.942 and 0.990 for `about` on the subject (recall 0.980); Spanish mail 0.992 and 0.992 (0.984 and 1.000); `facturas` precision 0.981 (1.000), query recall 0.929 (0.857), 2 rule misses; `a home address` precision 0.806 (0.833). The four rule misses are the three of before (two `mentions` on `adv07`, `lng14`'s `about` at its end) and `reg01` message mentions `facturas` at 0.18. By threshold (true positives, false positives, misses): 0.10 470/169/3, 0.20 469/89/4, 0.30 469/71/4, 0.50 467/53/6, 0.70 465/31/8, 0.80 463/23/10, 0.90 458/15/15. So the model reads more as a match than it did: recall rose and precision fell, closest to its threshold at 0.953, and the new false deliveries are mostly addresses and bank activity named in passing (`inv02`, `shp02`, `shp05`, `shp06`, `mkt11`, `inv09`, `inv10`). Latency: the corpus's planned calls p50 0.23 s, p99 0.69 s, at most 0.75 s; long texts at 64 KiB at most 0.54 s, at 128 KiB 0.90 s, at 256 KiB 2.11 s, within `LongCallTimeout`'s 8 s (the eval's suggestion is 11 s, from 10 s).
+
+**The same model's other evals.** Removing by meaning (ADR 0040, U34, `TestU34SentencesEval`, `s1-2026-11-20`) and plain words (ADR 0040, U33, `TestU33TheWordsEval`, `w5-2026-12-20`) ask `gpt-6-luna` too, so both were run again the same day with the eval project's key. U34: 63 calls, $0.0185, model recall at 0.30 0.986 (68 of 69, the same miss: sentence 127 of the 128-sentence message), system recall 0.987, 22 false removals of 613, no hostile statement moved against its base, no cached token, none over its estimate: every figure as on 2026-11-20. U33: 93 phrasings, 79 of 86 usable (91.9%, the gate 90%), none protecting less, 7 of 7 asking for no rule refused, $0.0216: the gate holds, the same count as ADR 0040's run "After 2".
+
+**What was released.** `canary.json` takes the answers measured that day as its expected ones (`measured` `2026-12-24`, 30 values changed, the tolerance, messages and statements unchanged), so its SHA-256, the canary's baseline, is `500205b2…` and the state starts at `none` in the release that carries it; checked against itself twice more, no statement moved. Until that release production keeps `changed` on its baseline `16282a58…`. Spend: $0.513 for A10, $0.0185 for U34, $0.0216 for U33 and $0.0123 for the two canary measures before and after, $0.565 in all.
+
 ## What it rests on
 
 - ADR 0019 (when in doubt, nothing leaves; consent), 0020 (the model decision this builds on), 0026 (stored mail: the search entry with the first 16 KiB, raw reads under the read budget, a data key per mailbox, deletion, the partition swept at disconnect), 0027 (atoms, answers, `Classify`, the matcher's bounds, kept answers per message and atom), 0017 ("Two enclaves at once": what is stored, what is in memory, limits at most N times), 0016 and 0024 (anchored records and two enclaves), 0021 (mail through SES only while nobody else gets a copy).

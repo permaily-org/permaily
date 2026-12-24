@@ -128,8 +128,9 @@ type Fake struct {
 	calls    []Call
 	requests int
 	sessions int
-	seq      uint64 // every change's sequence number (Gmail's historyId)
-	next     int    // message and token numbers
+	active   *source // the IMAP session open now
+	seq      uint64  // every change's sequence number (Gmail's historyId)
+	next     int     // message and token numbers
 
 	msgs     map[string]*message // Gmail and Graph, by id
 	history  []gmailRecord
@@ -454,6 +455,14 @@ func (a adapter) Open(ctx context.Context, c providers.Credential, b providers.B
 		return nil, providers.ErrInvalid
 	}
 	if f.kind == contracts.MailboxIMAP {
+		// A session whose opening context ended is closed, whether or not
+		// its AfterFunc has run yet.
+		f.mu.Lock()
+		prev := f.active
+		f.mu.Unlock()
+		if prev != nil && prev.ctx.Err() != nil {
+			_ = prev.Close()
+		}
 		if err := b.Charge(ctx, 1); err != nil {
 			return nil, err
 		}
@@ -470,12 +479,23 @@ func (a adapter) Open(ctx context.Context, c providers.Credential, b providers.B
 		}
 		f.sessions++
 		f.calls = append(f.calls, Call{Method: "open"})
+		s := &source{f: f, budget: b, ctx: ctx}
+		f.active = s
 		f.mu.Unlock()
+		return opened(s), nil
 	} else if c.AccessToken.Reveal() != FakeAccessToken {
 		// Nothing is sent at Open; the first request is refused.
-		return &source{f: f, budget: b, ctx: ctx, refused: true}, nil
+		return opened(&source{f: f, budget: b, ctx: ctx, refused: true}), nil
 	}
-	return &source{f: f, budget: b, ctx: ctx}, nil
+	return opened(&source{f: f, budget: b, ctx: ctx}), nil
+}
+
+// opened ties a session to the context it was opened with: once that
+// context ends the session is closed (once; Close after it does nothing),
+// as an adapter's is, so the next step can open another.
+func opened(s *source) *source {
+	s.stop = context.AfterFunc(s.ctx, func() { _ = s.Close() })
+	return s
 }
 
 type source struct {
@@ -483,6 +503,8 @@ type source struct {
 	budget  providers.Budget
 	ctx     context.Context
 	refused bool
+
+	stop func() bool
 
 	mu     sync.Mutex
 	busy   bool
@@ -542,11 +564,17 @@ func (s *source) begin(ctx context.Context, cost int, c Call) (func(), error) {
 }
 
 func (s *source) Close() error {
+	if s.stop != nil {
+		s.stop()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.closed && s.f.kind == contracts.MailboxIMAP {
 		s.f.mu.Lock()
 		s.f.sessions--
+		if s.f.active == s {
+			s.f.active = nil
+		}
 		s.f.mu.Unlock()
 	}
 	s.closed = true
