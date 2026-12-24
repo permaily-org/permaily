@@ -1,6 +1,7 @@
 package imap
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -245,5 +246,81 @@ func TestReview2NonexistentAskedTwice(t *testing.T) {
 			}
 			noDeletion(t, ev, err)
 		})
+	}
+}
+
+// The owner's decision (second review): a body sent as a quoted string, ""
+// included, is legal (RFC 9051's nstring), and is handed to go-imap's
+// client as the literal it is equivalent to, within the same bounds; NIL
+// stays ErrInvalid. BODY[] is the only nstring the adapter asks for.
+func TestReview2QuotedBodyIsItsLiteral(t *testing.T) {
+	raw := func(t *testing.T, answer string, buf int) (providers.Fetched, error) {
+		s := mustOpen(t, answering(map[string]string{"UID FETCH": answer}))
+		return s.Raw(bg, occ(15), make([]byte, buf))
+	}
+	for name, tc := range map[string]struct {
+		quoted, literal string
+		buf             int
+	}{
+		"a short body":     {`"hello"`, "{5}\r\nhello", 9},
+		"escapes":          {`"a\"b\\c"`, "{5}\r\na\"b\\c", 9},
+		"empty":            {`""`, "{0}\r\n", 9},
+		"eight-bit":        {"\"caf\xc3\xa9\"", "{5}\r\ncaf\xc3\xa9", 9},
+		"too large":        {`"hello"`, "{5}\r\nhello", 4},
+		"exactly its room": {`"hello"`, "{5}\r\nhello", 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q, qerr := raw(t, "* 1 FETCH (UID 15 BODY[] "+tc.quoted+" "+answerDate+")\r\n", tc.buf)
+			l, lerr := raw(t, "* 1 FETCH (UID 15 BODY[] "+tc.literal+" "+answerDate+")\r\n", tc.buf)
+			if !errors.Is(qerr, lerr) && (qerr != nil || lerr != nil) || string(q.Body) != string(l.Body) || !q.Date.Equal(l.Date) {
+				t.Fatalf("quoted %q %+v %v; literal %+v %v", tc.quoted, q, qerr, l, lerr)
+			}
+			if name == "a short body" && (qerr != nil || string(q.Body) != "hello" || q.Date.IsZero()) {
+				t.Fatalf("%+v %v", q, qerr)
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		answer string
+		want   error
+	}{
+		"NIL":                          {"* 1 FETCH (UID 15 BODY[] NIL)\r\n", providers.ErrInvalid},
+		"a quoted body before its UID": {"* 1 FETCH (BODY[] \"hello\" UID 15)\r\n", providers.ErrInvalid},
+		"an escape of another byte":    {"* 1 FETCH (UID 15 BODY[] \"a\\nb\")\r\n", providers.ErrInvalid},
+		"a NUL":                        {"* 1 FETCH (UID 15 BODY[] \"a\x00b\")\r\n", providers.ErrInvalid},
+		"two bodies, one quoted":       {"* 1 FETCH (UID 15 BODY[] \"a\" BODY[] {1}\r\nb)\r\n", providers.ErrInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := raw(t, tc.answer, 9); !errors.Is(err, tc.want) {
+				t.Fatalf("%v, want %v", err, tc.want)
+			}
+		})
+	}
+	t.Run("not in a size fetch", func(t *testing.T) {
+		s := mustOpen(t, answering(map[string]string{"UID FETCH": "* 1 FETCH (UID 15 " + answerDate + " RFC822.SIZE 5 BODY[] \"hello\")\r\n"}))
+		if p, err := s.Live(bg, providers.LiveRequest{Scope: inbox, From: providers.Position{UIDValidity: 9, UIDNext: 15}, Limit: 5}); err == nil {
+			t.Fatalf("%+v", p)
+		}
+	})
+	// What go-imap's decoder is handed, the answer cut at every byte: the
+	// literal, byte for byte, and nothing of the quoted form.
+	const in = "* 1 FETCH (UID 15 BODY[] \"a\\\"b\") x\r\n"
+	const want = "* 1 FETCH (UID 15 BODY[] {3}\r\na\"b) x\r\n"
+	for size := 1; size <= len(in); size++ {
+		w, _ := newRecorded()
+		w.commands = []string{"UID FETCH"}
+		w.begin(pending{tag: "T1", name: "UID FETCH", body: true, uids: "15"})
+		var got []byte
+		for b := []byte(in); len(b) > 0; {
+			n := min(size, len(b))
+			if err := w.scan.feed(b[:n]); err != nil {
+				t.Fatalf("cut every %d: %v", size, err)
+			}
+			got = append(got, w.scan.out...)
+			b = b[n:]
+		}
+		if string(got) != want {
+			t.Fatalf("cut every %d: %q", size, got)
+		}
 	}
 }

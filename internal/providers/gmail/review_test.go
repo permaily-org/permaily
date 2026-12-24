@@ -42,8 +42,10 @@ func TestARemovedLabelNeverSaysExcluded(t *testing.T) {
 		{"INBOX removed, TRASH added", []string{rem("INBOX"), add("TRASH")}, []providers.Class{e, u}},
 		{"TRASH added and removed", []string{add("TRASH"), rem("TRASH")}, []providers.Class{u, u}},
 		{"TRASH removed and added", []string{rem("TRASH"), add("TRASH")}, []providers.Class{u, u}},
-		{"TRASH added, SPAM removed", []string{add("TRASH"), rem("SPAM")}, []providers.Class{e, u}},
-		{"SPAM and TRASH added, SPAM removed", []string{`"labelsAdded":[{"message":{"id":"m1"},"labelIds":["SPAM"]},{"message":{"id":"m1"},"labelIds":["TRASH"]}]`, rem("SPAM")}, []providers.Class{e, e, u}},
+		// The owner's decision (second review): an excluding label said and
+		// one removed in the same record, whichever, is unknown.
+		{"TRASH added, SPAM removed", []string{add("TRASH"), rem("SPAM")}, []providers.Class{u, u}},
+		{"SPAM and TRASH added, SPAM removed", []string{`"labelsAdded":[{"message":{"id":"m1"},"labelIds":["SPAM"]},{"message":{"id":"m1"},"labelIds":["TRASH"]}]`, rem("SPAM")}, []providers.Class{u, u, u}},
 		{"SPAM and TRASH added, both removed", []string{`"labelsAdded":[{"message":{"id":"m1"},"labelIds":["SPAM","TRASH"]}]`, `"labelsRemoved":[{"message":{"id":"m1"},"labelIds":["TRASH"]},{"message":{"id":"m1"},"labelIds":["SPAM"]}]`}, []providers.Class{u, u, u}},
 		{"added, then TRASH removed", []string{added, rem("TRASH")}, []providers.Class{u, u}},
 		{"TRASH removed, then added", []string{rem("TRASH"), added}, []providers.Class{u, u}},
@@ -52,7 +54,14 @@ func TestARemovedLabelNeverSaysExcluded(t *testing.T) {
 		{"SENT added", []string{add("SENT")}, []providers.Class{u}},
 		{"labels given decide", []string{`"labelsRemoved":[{"message":{"id":"m1","labelIds":["TRASH"]},"labelIds":["INBOX"]}]`}, []providers.Class{e}},
 		{"labels given disagree", []string{`"labelsAdded":[{"message":{"id":"m1","labelIds":["TRASH"]},"labelIds":["TRASH"]}]`, `"labelsRemoved":[{"message":{"id":"m1","labelIds":["INBOX"]},"labelIds":["TRASH"]}]`}, []providers.Class{u, u}},
-		{"labels given beside an addition", []string{add("TRASH"), `"labelsRemoved":[{"message":{"id":"m1","labelIds":["INBOX"]},"labelIds":["TRASH"]}]`}, []providers.Class{u, i}},
+		{"labels given beside an addition", []string{add("TRASH"), `"labelsRemoved":[{"message":{"id":"m1","labelIds":["INBOX"]},"labelIds":["TRASH"]}]`}, []providers.Class{u, u}},
+		{"labels given beside a removal of INBOX", []string{`"labelsRemoved":[{"message":{"id":"m1","labelIds":["INBOX"]},"labelIds":["SENT"]}]`}, []providers.Class{i}},
+		{"labels given SPAM on an addition, SPAM removed", []string{`"messagesAdded":[{"message":{"id":"m1","labelIds":["SPAM"]}}]`, rem("SPAM")}, []providers.Class{u, u}},
+		{"SPAM removed, labels given SPAM on an addition", []string{rem("SPAM"), `"messagesAdded":[{"message":{"id":"m1","labelIds":["SPAM"]}}]`}, []providers.Class{u, u}},
+		{"labels given TRASH on an addition, SPAM removed", []string{`"messagesAdded":[{"message":{"id":"m1","labelIds":["TRASH"]}}]`, rem("SPAM")}, []providers.Class{u, u}},
+		{"labels given TRASH on the removal of TRASH", []string{`"labelsRemoved":[{"message":{"id":"m1","labelIds":["TRASH"]},"labelIds":["TRASH"]}]`}, []providers.Class{u}},
+		{"labels given SPAM, INBOX removed", []string{`"messagesAdded":[{"message":{"id":"m1","labelIds":["SPAM"]}}]`, rem("INBOX")}, []providers.Class{e, u}},
+		{"another message's removal", []string{`"messagesAdded":[{"message":{"id":"m1","labelIds":["SPAM"]}}]`, `"labelsRemoved":[{"message":{"id":"m2"},"labelIds":["SPAM"]}]`}, []providers.Class{e, u}},
 		{"deleted after TRASH added", []string{add("TRASH"), `"messagesDeleted":[{"message":{"id":"m1"}}]`}, []providers.Class{e, u}},
 	} {
 		in := `{"history":[{"id":"2",` + strings.Join(c.members, ",") + `}],"historyId":"3"}`

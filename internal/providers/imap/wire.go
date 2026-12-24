@@ -244,7 +244,9 @@ func (w *wire) SetWriteDeadline(time.Time) error { return nil }
 
 // Read hands go-imap's decoder only bytes the preflight has checked: a
 // chunk is scanned whole before any of it is handed over, so a bound is
-// met before the decoder holds what passes it.
+// met before the decoder holds what passes it. What it hands over is the
+// chunk as read, but a body sent as a quoted string, held until it ends and
+// handed over as the literal it is equivalent to (scanner.out).
 func (w *wire) Read(p []byte) (int, error) {
 	for len(w.ready) == 0 {
 		if w.rerr != nil {
@@ -258,7 +260,7 @@ func (w *wire) Read(p []byte) (int, error) {
 			if serr := w.scan.feed(w.raw[:n]); serr != nil {
 				return 0, w.fail(serr)
 			}
-			w.ready = w.raw[:n]
+			w.ready = w.scan.out
 		}
 		if err != nil {
 			w.rerr = w.readError(err)
@@ -592,6 +594,13 @@ func (w *wire) untagged(kind string) error {
 type scanner struct {
 	w *wire
 
+	// out is what the last chunk hands go-imap's decoder: its bytes, but a
+	// body's quoted string, held in qbody (decoded, within MaxLine) until
+	// its closing quote and then handed over as "{n}\r\n" and its bytes.
+	out   []byte
+	qbody []byte
+	hold  bool // the byte just read is held, not handed over
+
 	st     int
 	line   int   // non-literal bytes of this physical line
 	lit    int64 // bytes of the literal being passed
@@ -656,21 +665,26 @@ const (
 	stMarkerCR
 	stMarkerLF
 	stLiteral
+	stBodyQuoted // a body's quoted string
+	stBodyEscape // after a backslash in it
 )
 
 // maxTok is as much of a token as the scanner keeps: enough for a
 // response's type, a code's name and "BODY[]".
 const maxTok = 32
 
-// feed scans one chunk of the server's bytes.
+// feed scans one chunk of the server's bytes, and leaves in out what of
+// it go-imap's decoder is handed.
 func (s *scanner) feed(b []byte) error {
 	s.n = 0
+	s.out = s.out[:0]
 	for i := 0; i < len(b); i++ {
 		if s.st == stLiteral {
 			n := min(int64(len(b)-i), s.lit)
 			if !s.body {
 				s.n += n
 			}
+			s.out = append(s.out, b[i:i+int(n)]...)
 			s.lit -= n
 			i += int(n) - 1
 			if s.lit == 0 {
@@ -682,8 +696,40 @@ func (s *scanner) feed(b []byte) error {
 		if err := s.byte(b[i]); err != nil {
 			return err
 		}
+		if !s.hold {
+			s.out = append(s.out, b[i])
+		}
+		s.hold = false
 	}
 	return s.w.count(s.n)
+}
+
+// bodyQuoted reads a byte of a body's quoted string, held: its escapes
+// (only \" and \\, RFC 9051's quoted-specials) decoded into qbody, no CR,
+// LF or NUL; at its closing quote, the literal it is equivalent to is
+// handed over in its place. MaxLine bounds it, as every byte of a line.
+func (s *scanner) bodyQuoted(c byte) error {
+	s.hold = true
+	switch {
+	case c == '\r' || c == '\n' || c == 0:
+		return providers.ErrInvalid
+	case s.st == stBodyEscape:
+		if c != '"' && c != '\\' {
+			return providers.ErrInvalid
+		}
+		s.st = stBodyQuoted
+	case c == '\\':
+		s.st = stBodyEscape
+		return nil
+	case c == '"':
+		s.st = stLine
+		s.out = strconv.AppendInt(append(s.out, '{'), int64(len(s.qbody)), 10)
+		s.out = append(append(s.out, '}', '\r', '\n'), s.qbody...)
+		s.qbody = s.qbody[:0]
+		return nil
+	}
+	s.qbody = append(s.qbody, c)
+	return nil
 }
 
 func (s *scanner) byte(c byte) error {
@@ -695,6 +741,8 @@ func (s *scanner) byte(c byte) error {
 		return providers.ErrBounds
 	}
 	switch s.st {
+	case stBodyQuoted, stBodyEscape:
+		return s.bodyQuoted(c)
 	case stCR:
 		if c != '\n' {
 			// A CR alone, or an LF alone below, is a line's end to go-imap's
@@ -805,9 +853,17 @@ func (s *scanner) plain(c byte) error {
 		return nil
 	case '"':
 		if s.afterBody {
-			// A body as a quoted string wedges go-imap's client: a body is
-			// a literal, or NIL.
-			return providers.ErrInvalid
+			// A body as a quoted string (RFC 9051's nstring) wedges
+			// go-imap's client: it is held and handed over as the literal
+			// it is equivalent to (bodyQuoted), ahead of its UID refused
+			// as a literal is (startLiteral).
+			if s.uid == 0 {
+				return providers.ErrInvalid
+			}
+			s.afterBody = false
+			s.st, s.hold = stBodyQuoted, true
+			s.qbody = s.qbody[:0]
+			return s.count()
 		}
 		s.afterStatus = false
 		s.st = stQuoted

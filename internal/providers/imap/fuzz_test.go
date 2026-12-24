@@ -30,6 +30,7 @@ var seedAnswers = []string{
 	"* ESEARCH (TAG \"T6\") UID ALL 15:17,19\r\nT6 OK\r\n",
 	"* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\" BODY[] {5}\r\nhello)\r\nT7 OK\r\n",
 	"* NO [ALERT] text ( with [ odd \" marks\r\n+ go on\r\n* BYE bye\r\nT8 NO [NONEXISTENT] gone\r\n",
+	"* 1 FETCH (UID 15 BODY[] \"a\\\"b\")\r\nT9 OK\r\n",
 }
 
 // fixed is a connection that answers what it is given, then the end, and
@@ -42,8 +43,9 @@ type fixed struct {
 func (f *fixed) Read(p []byte) (int, error) { return f.r.Read(p) }
 
 // FuzzScanner (T39): the preflight over any bytes, cut anywhere, under any
-// command: it never panics, and whether it refuses does not depend on how
-// the bytes were cut into reads.
+// command: it never panics, and neither whether it refuses nor what it
+// hands go-imap's decoder (a quoted body as its literal) depends on how the
+// bytes were cut into reads.
 func FuzzScanner(f *testing.F) {
 	for i, s := range seedAnswers {
 		f.Add([]byte(s), uint16(i+1), byte(i))
@@ -55,26 +57,33 @@ func FuzzScanner(f *testing.F) {
 	f.Add([]byte("* SEARCH 16\r\n* SEARCH\r\n* 1 SEARCH 4294967295\r\nT1 OK\r\n"), uint16(7), byte(4))
 	f.Add([]byte("* 1 FETCH (UID 15 FLAGS (\\Seen))\r\n* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\" RFC822.SIZE 12)\r\n* 1 FETCH (UID 15 RFC822.SIZE 13)\r\n"), uint16(9), byte(3))
 	f.Add([]byte("* OK [UIDVALIDITY 9] v\r\n* OK [UIDVALIDITY 10] v\r\n* OK [UIDNEXT 99] n\r\n"), uint16(4), byte(2))
+	// The second review: quoted bodies, empty, escaped, cut, before their
+	// UID, with a bad escape.
+	f.Add([]byte("* 1 FETCH (UID 15 BODY[] \"a\\\"b\\\\c\" INTERNALDATE \"24-Dec-2026 10:00:00 +0000\")\r\nT1 OK\r\n"), uint16(2), byte(6))
+	f.Add([]byte("* 1 FETCH (UID 15 BODY[] \"\")\r\n* 2 FETCH (BODY[] \"x\" UID 16)\r\n"), uint16(1), byte(6))
+	f.Add([]byte("* 1 FETCH (UID 15 BODY[] \"a\\nb\")\r\n"), uint16(3), byte(6))
 	f.Fuzz(func(t *testing.T, data []byte, cut uint16, which byte) {
 		names := []string{"CAPABILITY", "LIST", "EXAMINE", "UID FETCH", "UID SEARCH", "LOGOUT", "UID FETCH", "NOOP"}
-		run := func(size int) error {
+		run := func(size int) ([]byte, error) {
 			w, _ := newRecorded()
 			name := names[int(which)%len(names)]
 			w.pending = []pending{{tag: "T1", name: name, body: which%2 == 0, uids: "1:100"}}
 			w.commands = []string{name}
-			for len(data) > 0 {
-				n := min(size, len(data))
-				if err := w.scan.feed(data[:n]); err != nil {
-					return err
+			var out []byte
+			for b := data; len(b) > 0; {
+				n := min(size, len(b))
+				if err := w.scan.feed(b[:n]); err != nil {
+					return nil, err
 				}
-				data = data[n:]
+				out = append(out, w.scan.out...)
+				b = b[n:]
 			}
-			return nil
+			return out, nil
 		}
-		whole := run(len(data) + 1)
-		parts := run(int(cut)%64 + 1)
-		if (whole == nil) != (parts == nil) {
-			t.Fatalf("whole: %v; cut every %d: %v", whole, int(cut)%64+1, parts)
+		whole, werr := run(len(data) + 1)
+		parts, perr := run(int(cut)%64 + 1)
+		if (werr == nil) != (perr == nil) || !bytes.Equal(whole, parts) {
+			t.Fatalf("whole: %q %v; cut every %d: %q %v", whole, werr, int(cut)%64+1, parts, perr)
 		}
 	})
 }
@@ -199,6 +208,10 @@ func FuzzFetch(f *testing.F) {
 	f.Add("* 1 FETCH (UID 15 RFC822.SIZE 12)\r\n* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\")\r\n* 2 FETCH (UID 16 FLAGS ())\r\n")
 	f.Add("* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\" RFC822.SIZE 12)\r\n* 1 FETCH (UID 15 RFC822.SIZE 13)\r\n")
 	f.Add("* 1 FETCH (UID 15 FLAGS ())\r\n* 1 FETCH (UID 15 BODY[] {5}\r\nhello)\r\n")
+	// The second review: a body as a quoted string, empty or escaped; NIL.
+	f.Add("* 1 FETCH (UID 15 BODY[] \"he\\\"llo\" INTERNALDATE \"24-Dec-2026 10:00:00 +0000\")\r\n")
+	f.Add("* 1 FETCH (UID 15 BODY[] \"\")\r\n")
+	f.Add("* 1 FETCH (UID 15 BODY[] NIL)\r\n")
 	f.Fuzz(func(t *testing.T, answer string) {
 		s := fuzzSession(t, func(tag, line string) string {
 			switch {

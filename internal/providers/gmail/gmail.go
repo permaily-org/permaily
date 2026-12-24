@@ -79,6 +79,11 @@
 //	C14 a 200 answers Content-Type application/json, an      2, 3  a 200 of another type is ErrInvalid; an error body of
 //	    error the same with errors[].reason                       another type, or none, gives no reason: a 403 without
 //	                                                              one is ErrForbidden, never throttling or the daily limit
+//	C15 a history entry's labelIds are the message's labels  2     a record that says the message has an excluding
+//	    at its record (or now), and one record never both         label (labelIds, a label added) and removes an
+//	    adds and removes an excluding label of one message        excluding label from it, in any order, is
+//	                                                              ClassUnknown for every entry of that message: the
+//	                                                              engine reads it (the owner's decision, 2026-12-24)
 package gmail
 
 import (
