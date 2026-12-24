@@ -21,8 +21,8 @@ func unit() *UnitStart {
 
 func goodSync() *SyncState {
 	return &SyncState{
-		V: 1, Phase: PhaseResyncing, PhaseBefore: PhaseSyncing, GmailHistory: 99, Unit: unit(),
-		Resync:     &Resync{Baseline: providers.Position{HistoryID: 7}, StartedAt: at},
+		V: 1, Kind: contracts.MailboxOutlook, Phase: PhaseResyncing, PhaseBefore: PhaseSyncing, Unit: unit(),
+		Resync:     &Resync{StartedAt: at},
 		Reconcile:  &Reconcile{StartedAt: at, Nonce: h('d', 16), After: "seen#p" + h('e', 32)},
 		Away:       &AwayPass{StartedAt: at},
 		Folders:    []FolderState{{Folder: h('1', FolderHMACBytes), Included: true, Cursor: true, Live: true}, {Folder: h('2', FolderHMACBytes)}},
@@ -168,10 +168,10 @@ func TestTheFolderCursorsCodec(t *testing.T) {
 			t.Errorf("imap, %s: %v", name, err)
 		}
 	}
-	// Each field within its bound, the whole past 8 KiB: JSON writes "<"
-	// as six bytes.
+	// Each field within its bound, the whole past 8 KiB: JSON writes a
+	// quote as two bytes.
 	angled := "https://graph.microsoft.com/v1.0/me/mailFolders('AQMkInbox')/messages/delta?$deltatoken="
-	angled += strings.Repeat("<", providers.MaxLinkBytes-len(angled))
+	angled += strings.Repeat(`"`, providers.MaxLinkBytes-len(angled))
 	past := graphCursor()
 	past.Delta, past.Backfill = angled, angled
 	if _, err := MarshalFold(past); !errors.Is(err, ErrCodec) {

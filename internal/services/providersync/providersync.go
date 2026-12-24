@@ -212,6 +212,26 @@ type Resync struct {
 	StartedAt time.Time          `json:"started_at"`
 }
 
+// Backfill is Gmail's history import (ADR 0042, "Bootstrap": messages.list
+// with q=after: of connected_at less the history and a day): the window's
+// start it asks, fixed when it began, the page it resumes from, and whether
+// it ended (listed to its last page, or stopped by a bound, which
+// Import.StoppedWhy names). It is apart from the live position
+// (GmailHistory) and from a reset's enumeration (Resync, which asks
+// q=after: of now less the retention): a reset neither moves nor ends it,
+// and a step that is cut resumes it at Page. Graph's and IMAP's backfills
+// are per folder, in fold# (FolderCursor).
+type Backfill struct {
+	After     time.Time          `json:"after"`
+	Page      providers.Position `json:"page"`
+	StartedAt time.Time          `json:"started_at"`
+	Done      bool               `json:"done,omitempty"`
+}
+
+// MaxKeyBytes bounds a key sync resumes after (Reconcile.After, a claim's
+// key; AwayPass.After, an away# key): printable ASCII without a space.
+const MaxKeyBytes = 256
+
 // Reconcile is a reconciliation in progress (G4), cleared only by the write
 // that completes it: its start, its nonce (each check's reconciled_in), and
 // the claim key it resumes after.
@@ -298,17 +318,24 @@ const (
 // written at the version read, never with an expiry, deleted only by ADR
 // 0026's sweep of an ended mailbox. Nothing in it authorises a deletion.
 type SyncState struct {
-	V     int   `json:"v"`
-	Phase Phase `json:"phase"`
+	V int `json:"v"`
+	// Kind is the mailbox's, which every position in the state is checked
+	// against, written and read (UnmarshalSyncOf).
+	Kind  contracts.MailboxKind `json:"kind"`
+	Phase Phase                 `json:"phase"`
 	// PhaseBefore is the phase a resync returns to.
 	PhaseBefore Phase `json:"phase_before,omitempty"`
 	// GmailHistory is Gmail's live position.
-	GmailHistory uint64        `json:"gmail_history,omitempty"`
-	Unit         *UnitStart    `json:"unit,omitempty"`
-	Resync       *Resync       `json:"resync,omitempty"`
-	Reconcile    *Reconcile    `json:"reconcile,omitempty"`
-	Away         *AwayPass     `json:"away,omitempty"`
-	Folders      []FolderState `json:"folders,omitempty"`
+	GmailHistory uint64     `json:"gmail_history,omitempty"`
+	Unit         *UnitStart `json:"unit,omitempty"`
+	// Resync is a reset's own enumeration: Gmail's positions; for Graph and
+	// IMAP, whose resets are per folder in fold#, only when it began.
+	Resync *Resync `json:"resync,omitempty"`
+	// Backfill is Gmail's history import; nil for Graph and IMAP.
+	Backfill  *Backfill     `json:"backfill,omitempty"`
+	Reconcile *Reconcile    `json:"reconcile,omitempty"`
+	Away      *AwayPass     `json:"away,omitempty"`
+	Folders   []FolderState `json:"folders,omitempty"`
 	// NextFolder is where an IMAP poll's rotation of FoldersPerPoll
 	// folders resumes.
 	NextFolder int          `json:"next_folder,omitempty"`
@@ -327,7 +354,9 @@ type FolderCursor struct {
 	V int `json:"v"`
 	// Graph: the folder's id and role, its live delta link, and the round
 	// in progress (its backfill link): a completed round is a delta link
-	// and no backfill link (L1, O1).
+	// and no backfill link (L1, O1). The first round is the folder's
+	// backfill; a reset's round replaces it and lists the folder whole
+	// under the same admission rule, so nothing of the window is lost.
 	FolderID string `json:"folder_id,omitempty"`
 	Role     string `json:"role,omitempty"`
 	Delta    string `json:"delta,omitempty"`
@@ -344,9 +373,15 @@ type FolderCursor struct {
 	MissingSince      time.Time `json:"missing_since,omitzero"`
 	PresenceCheckedAt time.Time `json:"presence_checked_at,omitzero"`
 	// Backlog is where an IMAP backfill resumes (the next UID below the
-	// baseline to enumerate); zero before it starts.
-	Backlog uint32     `json:"backlog,omitempty"`
-	Unit    *UnitStart `json:"unit,omitempty"`
+	// baseline to enumerate); zero before it starts. BackfillDone says it
+	// reached the baseline, or a bound stopped it. A reset of the folder (a
+	// new UIDVALIDITY) starts a new cursor whose enumeration lists the new
+	// epoch whole under the same admission rule, which an unfinished
+	// backfill of the old epoch is part of. Graph's backfill is the
+	// folder's first round (Backfill below), done once Complete.
+	Backlog      uint32     `json:"backlog,omitempty"`
+	BackfillDone bool       `json:"backfill_done,omitempty"`
+	Unit         *UnitStart `json:"unit,omitempty"`
 }
 
 // Complete says a Graph cursor holds a completed round of folder: a delta
@@ -396,15 +431,49 @@ func (u *UnitStart) check() bool {
 	return u == nil || (hexOf(u.ID, 32) && hexOf(u.Digest, 32) && hexOf(u.Nonce, 16) && !u.StartedAt.IsZero())
 }
 
-// Check says whether s is a sync state its codec writes.
+// keyShape is a key sync resumes after: empty, or printable ASCII without a
+// space, at most MaxKeyBytes.
+func keyShape(v string) bool {
+	if len(v) > MaxKeyBytes {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x21 || v[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// positionsOf checks the positions of a sync state by its kind: Gmail's
+// within Gmail's bounds; Graph's and IMAP's none (theirs are per folder).
+func (s *SyncState) positionsOf() bool {
+	zero := providers.Position{}
+	switch s.Kind {
+	case contracts.MailboxGmail:
+		if s.Resync != nil && (s.Resync.Baseline.Check(s.Kind) != nil || s.Resync.Page.Check(s.Kind) != nil) {
+			return false
+		}
+		return s.Backfill == nil || (s.Backfill.Page.Check(s.Kind) == nil && !s.Backfill.After.IsZero() && !s.Backfill.StartedAt.IsZero())
+	case contracts.MailboxOutlook, contracts.MailboxIMAP:
+		return s.GmailHistory == 0 && s.Backfill == nil && (s.Resync == nil || (s.Resync.Baseline == zero && s.Resync.Page == zero))
+	}
+	return false
+}
+
+// Check says whether s is a sync state its codec writes: every field within
+// its shape, and every position its kind's (positionsOf).
 func (s *SyncState) Check() error {
-	ok := s.V == 1 && slices.Contains([]Phase{PhaseImporting, PhaseSyncing, PhaseResyncing}, s.Phase) &&
+	ok := s.V == 1 && s.positionsOf() && (s.Kind != contracts.MailboxGmail || len(s.Folders) == 0) && slices.Contains([]Phase{PhaseImporting, PhaseSyncing, PhaseResyncing}, s.Phase) &&
 		(s.PhaseBefore == "" || s.PhaseBefore == PhaseImporting || s.PhaseBefore == PhaseSyncing) &&
 		s.Unit.check() && len(s.Folders) <= providers.MaxFolders && s.NextFolder >= 0 && s.NextFolder <= len(s.Folders) &&
 		s.Import.Examined >= 0 && s.Import.Stored >= 0 && s.Import.Skipped >= 0 && s.Import.Bytes >= 0 &&
 		slices.Contains([]string{"", StoppedMessages, StoppedBytes, StoppedTime}, s.Import.StoppedWhy) && s.TooLarge >= 0 && s.TooComplex >= 0
 	if s.Reconcile != nil {
-		ok = ok && hexOf(s.Reconcile.Nonce, 16) && !s.Reconcile.StartedAt.IsZero()
+		ok = ok && hexOf(s.Reconcile.Nonce, 16) && !s.Reconcile.StartedAt.IsZero() && keyShape(s.Reconcile.After)
+	}
+	if s.Away != nil {
+		ok = ok && !s.Away.StartedAt.IsZero() && keyShape(s.Away.After)
 	}
 	if s.Resync != nil {
 		ok = ok && !s.Resync.StartedAt.IsZero()
@@ -430,7 +499,7 @@ func (c *FolderCursor) Check() error {
 	if graph {
 		ok = ok && (providers.Position{Link: c.Delta}).Check(contracts.MailboxOutlook) == nil &&
 			(providers.Position{Link: c.Backfill}).Check(contracts.MailboxOutlook) == nil &&
-			(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: c.FolderID}).Check() == nil
+			(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: c.FolderID}).Check() == nil && !c.BackfillDone
 	} else {
 		ok = ok && (providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: c.Name, UIDValidity: c.UIDValidity, UID: 1}).Check() == nil &&
 			c.UIDNext >= c.BaselineUIDNext && c.Backlog <= c.BaselineUIDNext
@@ -469,22 +538,23 @@ func encode(v checker, max int) ([]byte, error) {
 	if err := v.Check(); err != nil {
 		return nil, err
 	}
-	out, err := json.Marshal(v)
+	// Written as it is: HTML's characters are not escaped, so no byte of a
+	// bounded field takes more than two (a quote or a backslash).
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(v)
+	out := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	if err != nil || len(out) > max {
 		return nil, errors.Join(fmt.Errorf("%w: %d bytes, past %d", ErrCodec, len(out), max), err)
 	}
 	return out, nil
 }
 
-// decode reads data into v strictly (no unknown field, nothing after it,
-// within max), then checks it.
+// decode reads exactly one value from data into v (no unknown field,
+// nothing after it but white space, within max), then checks it.
 func decode(data []byte, v checker, max int) error {
-	if len(data) > max {
-		return ErrCodec
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil || dec.More() {
+	if len(data) > max || providers.UnmarshalStrict(data, v) != nil {
 		return ErrCodec
 	}
 	return v.Check()
@@ -502,6 +572,16 @@ func MarshalSchedule(s *Schedule) ([]byte, error) { return encode(s, MaxSchedule
 func UnmarshalSync(data []byte) (*SyncState, error) {
 	s := new(SyncState)
 	return s, decode(data, s, MaxSyncBytes)
+}
+
+// UnmarshalSyncOf reads a sync state that must be of kind: the mailbox's
+// signed kind, which the step read from its record.
+func UnmarshalSyncOf(data []byte, kind contracts.MailboxKind) (*SyncState, error) {
+	s, err := UnmarshalSync(data)
+	if err == nil && s.Kind != kind {
+		err = ErrCodec
+	}
+	return s, err
 }
 
 func UnmarshalFold(data []byte) (*FolderCursor, error) {
