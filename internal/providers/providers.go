@@ -277,8 +277,10 @@ type FolderWalker interface {
 // read; State the adapter's own, opaque.
 type FolderWalk struct {
 	Done, Complete bool
-	// Requests is how many requests the walk has sent.
+	// Requests is how many requests the walk has sent; Folders how many
+	// folders it has found (what keeping it costs).
 	Requests int
+	Folders  int
 	State    any
 }
 

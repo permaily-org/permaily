@@ -938,3 +938,36 @@ func TestG7ACountIsNeverTakenForAnEvictedOne(t *testing.T) {
 		t.Fatalf("%d copies, counted %+v", len(w.messages(id)), c)
 	}
 }
+
+// G10: what an enclave keeps of a mailbox in its memory is forgotten when
+// the enclave has not polled it for ForgetAfter (another enclave polls it,
+// say), and when a poll finds the mailbox ended; both counted.
+func TestG10EndedAndIdleMailboxesAreForgotten(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook, contracts.MailboxIMAP} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			w.history = 0
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 2)
+			if !a.Remembered(id) {
+				t.Fatal("nothing remembered")
+			}
+			w.clock.Advance(providersync.ForgetAfter)
+			a.Prune()
+			if a.Remembered(id) {
+				t.Fatal("an idle mailbox is still remembered")
+			}
+			w.settle(a, id, 2)
+			if !a.Remembered(id) {
+				t.Fatal("nothing remembered again")
+			}
+			must(t, a.mb.Disconnect(bg, caller(), id))
+			w.poll(a, id)
+			if a.Remembered(id) || a.Counts()["mailbox_forgotten"] != 2 {
+				t.Fatalf("an ended mailbox is still remembered: counts %v", a.Counts())
+			}
+		})
+	}
+}

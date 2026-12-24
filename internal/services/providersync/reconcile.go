@@ -242,14 +242,16 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 	gw := st.e.walks[id]
 	if gw == nil {
 		if len(st.e.walks) >= memoMax {
-			st.e.walks = map[string]*graphWalks{}
+			st.e.walks, st.e.walkBytes = map[string]*graphWalks{}, 0
 			st.e.counts["memo_forgotten"]++
 		}
 		gw = &graphWalks{}
 		st.e.walks[id] = gw
 	}
 	cur, last := gw.cur, gw.last
+	before := walkBytesOf(gw)
 	st.e.mu.Unlock()
+	defer st.e.keptWalk(id, before)
 	if !st.walked && last == nil {
 		// No walk done yet: this one has the step (G3); a refresh walk, once
 		// one is done, has only what the step's work leaves (refreshWalk).
@@ -333,7 +335,9 @@ func (st *step) refreshWalk() error {
 		gw.cur = &providers.FolderWalk{}
 	}
 	cur := gw.cur
+	before := walkBytesOf(gw)
 	st.e.mu.Unlock()
+	defer st.e.keptWalk(st.id(), before)
 	for sent := 0; !cur.Done && st.mayStart() && sent < WalkShare; {
 		n := 1
 		if per := st.budget.perCall(); per > 0 {

@@ -156,6 +156,7 @@ func (e *Engine) release(ctx context.Context, q queued, se *schedEntry, ps *poll
 	s := *se.s
 	s.Lease = nil
 	if ps.ended {
+		e.forget(q.mailbox)
 		_ = e.Unschedule(ctx, q.mailbox)
 		_ = e.cfg.Entries.DeleteEntryAt(ctx, &q.due)
 		e.count("ended")
@@ -278,6 +279,7 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 	}
 	e.mu.Lock()
 	e.accounts[box.Box.MailboxID] = box.Account
+	e.seen[box.Box.MailboxID] = e.now()
 	e.mu.Unlock()
 	if !e.kindReady(box.Kind) {
 		ps.outcome = providers.OutcomeOff

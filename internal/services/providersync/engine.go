@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -109,6 +110,12 @@ type Engine struct {
 	personDone map[string]bool
 	// walks are the Graph mailboxes' walks of their folders (F11).
 	walks map[string]*graphWalks
+	// seen is when this enclave last polled each mailbox: one it has not
+	// polled for ForgetAfter is forgotten (G10).
+	seen map[string]time.Time
+	// walkBytes is what the kept walks are estimated to hold, at most
+	// WalkBytes (G10).
+	walkBytes int64
 	work  sync.WaitGroup
 }
 
@@ -141,7 +148,7 @@ func New(cfg Config) (*Engine, error) {
 	return &Engine{
 		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
 		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
-		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{},
+		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{},
 	}, nil
 }
 
@@ -361,6 +368,7 @@ func (e *Engine) Run(ctx context.Context) {
 		if now.Sub(lastRepair) >= RepairEvery {
 			lastRepair = now
 			e.Repair(ctx)
+			e.pruneIdle(now)
 			e.logCounts()
 		}
 		if e.clock.Sleep(ctx, passEvery) != nil {
@@ -420,6 +428,108 @@ func (e *Engine) readOK(mailbox string, o providers.Occurrence) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.unreadable, k)
+}
+
+// ForgetAfter is how long an enclave keeps what it holds of a mailbox it
+// does not poll (G10): its account, access token, page sizes, walks of its
+// folders, buckets and memos of single messages.
+const ForgetAfter = 24 * time.Hour
+
+// forget drops everything this enclave holds of a mailbox (G10).
+func (e *Engine) forget(mailbox string) {
+	e.mu.Lock()
+	delete(e.accounts, mailbox)
+	delete(e.tokens, mailbox)
+	delete(e.seen, mailbox)
+	if gw := e.walks[mailbox]; gw != nil {
+		e.walkBytes -= walkBytesOf(gw)
+		delete(e.walks, mailbox)
+	}
+	for k := range e.limits {
+		if strings.HasPrefix(k, mailbox) {
+			delete(e.limits, k)
+		}
+	}
+	for k := range e.unreadable {
+		if strings.HasPrefix(k, mailbox+"\x00") {
+			delete(e.unreadable, k)
+		}
+	}
+	for k := range e.personDone {
+		if strings.HasPrefix(k, mailbox+"\x00") {
+			delete(e.personDone, k)
+		}
+	}
+	e.counts["mailbox_forgotten"]++
+	e.mu.Unlock()
+	e.budgets.forget(mailbox)
+}
+
+// WalkBytes bounds the walks of Graph folders an enclave keeps, inside its
+// providers' memory beside the pool's classes (MemoryBytes, G10); a walk is
+// estimated at walkFolderBytes a folder found.
+const (
+	WalkBytes       = 4 << 20
+	walkFolderBytes = 1 << 10
+)
+
+// MemoryBytes is the providers' memory an enclave accounts for: the pool's
+// classes and the kept walks; inside ProviderBytes.
+func MemoryBytes() int64 { return PoolBytes() + WalkBytes }
+
+func walkBytesOf(gw *graphWalks) int64 {
+	n := int64(0)
+	for _, w := range []*providers.FolderWalk{gw.cur, gw.last} {
+		if w != nil {
+			n += int64(w.Folders+1) * walkFolderBytes
+		}
+	}
+	return n
+}
+
+// keptWalk accounts a mailbox's walks after they changed, before (its
+// estimate then): past WalkBytes, the walks of the mailboxes polled
+// longest ago are forgotten, counted, and walked again when needed.
+func (e *Engine) keptWalk(mailbox string, before int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	gw := e.walks[mailbox]
+	if gw == nil {
+		return
+	}
+	e.walkBytes += walkBytesOf(gw) - before
+	for e.walkBytes > WalkBytes {
+		oldest, at := "", time.Time{}
+		for m := range e.walks {
+			if m != mailbox && (oldest == "" || e.seen[m].Before(at)) {
+				oldest, at = m, e.seen[m]
+			}
+		}
+		if oldest == "" {
+			// Its own walks alone past the bound: kept, since a walk is at
+			// most MaxFolders folders.
+			return
+		}
+		e.walkBytes -= walkBytesOf(e.walks[oldest])
+		delete(e.walks, oldest)
+		e.counts["walk_forgotten"]++
+	}
+}
+
+// pruneIdle forgets every mailbox this enclave has not polled for
+// ForgetAfter (hourly, with the repair).
+func (e *Engine) pruneIdle(now time.Time) {
+	e.mu.Lock()
+	var idle []string
+	for m, at := range e.seen {
+		if now.Sub(at) >= ForgetAfter {
+			idle = append(idle, m)
+		}
+	}
+	e.mu.Unlock()
+	for _, m := range idle {
+		e.forget(m)
+	}
 }
 
 // Wait waits for every poll this engine started.

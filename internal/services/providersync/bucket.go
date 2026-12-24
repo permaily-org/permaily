@@ -130,6 +130,15 @@ func (b *budgets) mailboxBucket(id string, kind contracts.MailboxKind) *bucket {
 	return mb
 }
 
+// forget drops a mailbox's buckets (G10): one made again starts full, as
+// one idle that long would be.
+func (b *budgets) forget(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.mailbox, id)
+	delete(b.imports, id)
+}
+
 func (b *budgets) importBucket(id string) *bucket {
 	b.mu.Lock()
 	defer b.mu.Unlock()

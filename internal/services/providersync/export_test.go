@@ -1,6 +1,7 @@
 package providersync
 
 import (
+	"strings"
 	"context"
 	"errors"
 	"time"
@@ -162,3 +163,28 @@ func (e *Engine) HistoryOpen(s *SyncState) bool {
 	st := &step{e: e, sync: s}
 	return st.historyOpen()
 }
+
+// Remembered says whether this enclave keeps anything of a mailbox in its
+// memory: its account, token, page sizes, walks, buckets or memos (tests
+// only, G10).
+func (e *Engine) Remembered(mailbox string) bool {
+	e.mu.Lock()
+	_, a := e.accounts[mailbox]
+	_, tk := e.tokens[mailbox]
+	_, wk := e.walks[mailbox]
+	_, sn := e.seen[mailbox]
+	l := false
+	for k := range e.limits {
+		l = l || strings.HasPrefix(k, mailbox)
+	}
+	e.mu.Unlock()
+	e.budgets.mu.Lock()
+	_, b := e.budgets.mailbox[mailbox]
+	_, i := e.budgets.imports[mailbox]
+	e.budgets.mu.Unlock()
+	return a || tk || wk || sn || l || b || i
+}
+
+// Prune forgets the mailboxes this enclave has not polled for ForgetAfter
+// (tests only).
+func (e *Engine) Prune() { e.pruneIdle(e.now()) }

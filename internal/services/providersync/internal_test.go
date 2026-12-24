@@ -977,3 +977,39 @@ func TestRecount(t *testing.T) {
 	// No start, nothing to count.
 	stepOf(t, &stubImporter{}).recount(nil, 0, &mailboxes.ProviderClaim{}, nil)
 }
+
+// G10: the kept walks stay within WalkBytes: past it, the walks of the
+// mailboxes polled longest ago are forgotten, counted; a mailbox's own walks
+// alone are kept. The walks are inside the providers' memory.
+func TestTheKeptWalksAreBounded(t *testing.T) {
+	if MemoryBytes() > ProviderBytes {
+		t.Fatalf("%d bytes of providers' memory, past %d", MemoryBytes(), ProviderBytes)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	e := &Engine{counts: map[string]int64{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{}}
+	big := WalkBytes/walkFolderBytes/3 - 1
+	for i, m := range []string{"old", "mid", "new"} {
+		e.seen[m] = now.Add(time.Duration(i) * time.Hour)
+		e.walks[m] = &graphWalks{}
+		before := walkBytesOf(e.walks[m])
+		e.walks[m].last = &providers.FolderWalk{Folders: big}
+		e.keptWalk(m, before)
+	}
+	if len(e.walks) != 3 || e.counts["walk_forgotten"] != 0 {
+		t.Fatalf("%d walks within the bound", len(e.walks))
+	}
+	before := walkBytesOf(e.walks["new"])
+	e.walks["new"].cur = &providers.FolderWalk{Folders: big}
+	e.keptWalk("new", before)
+	if _, ok := e.walks["old"]; ok || e.counts["walk_forgotten"] != 1 || e.walkBytes > WalkBytes {
+		t.Fatalf("walks %d, bytes %d, counts %v", len(e.walks), e.walkBytes, e.counts)
+	}
+	// One mailbox's own walks past the bound: kept.
+	e2 := &Engine{counts: map[string]int64{}, walks: map[string]*graphWalks{"m": {}}, seen: map[string]time.Time{}}
+	e2.walks["m"].last = &providers.FolderWalk{Folders: 2 * WalkBytes / walkFolderBytes}
+	e2.keptWalk("m", 0)
+	if len(e2.walks) != 1 {
+		t.Fatal("a mailbox's own walks forgotten")
+	}
+	e2.keptWalk("gone", 0)
+}

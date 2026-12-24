@@ -160,7 +160,9 @@ func (s *source) walk(ctx context.Context, w *providers.FolderWalk, max int) err
 			st.end()
 			continue
 		}
-		if !st.take(page) || !page.whole {
+		ok := st.take(page)
+		w.Folders = len(st.found)
+		if !ok || !page.whole {
 			st.complete = false
 			st.end()
 			continue
