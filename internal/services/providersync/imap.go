@@ -375,7 +375,7 @@ func (st *step) imapPresence(fe *foldEntry) (done, effected bool, err error) {
 		}
 		var stored []mailboxes.ProviderClaim
 		for _, c := range page {
-			if c.State == mailboxes.ClaimStored {
+			if c.State == mailboxes.ClaimStored && !c.Deleted {
 				stored = append(stored, c)
 			}
 		}
@@ -444,7 +444,9 @@ func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int
 		}
 		c := claims[i]
 		err := st.e.cfg.Importer.Transit(st.ctx, st.box, &c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting, CheckedAt: st.e.now()})
-		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) || errors.Is(err, mailboxes.ErrClaimTooOld) {
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) || errors.Is(err, mailboxes.ErrClaimTooOld) || errors.Is(err, mailboxes.ErrTransition) {
+			// Another write came first, or the person deleted the copy:
+			// read afresh by the next pass.
 			continue
 		}
 		if err != nil {
@@ -506,7 +508,7 @@ func (st *step) imapMissing(fe *foldEntry, f FolderState) (done, effected bool, 
 	}
 	var stored []mailboxes.ProviderClaim
 	for _, c := range held {
-		if c.State == mailboxes.ClaimStored {
+		if c.State == mailboxes.ClaimStored && !c.Deleted {
 			stored = append(stored, c)
 		}
 	}

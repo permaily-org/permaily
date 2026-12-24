@@ -627,7 +627,7 @@ func (st *step) openAway(a *awayItem) error {
 		return nil
 	}
 	a.w = &work{o: c.Occurrence, op: opAway, pass: passAway}
-	if c.State == mailboxes.ClaimGone || c.State == mailboxes.ClaimExcluded {
+	if !claimHeld(c) {
 		ent, v, err := st.readAway(a.key)
 		if err != nil {
 			return err

@@ -283,6 +283,11 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 		} else if err != nil {
 			return unitResult{}, err
 		}
+		if c != nil && c.Deleted {
+			// The person deleted the copy: done, whatever the provider
+			// does, until the claim expires (choice 11).
+			continue
+		}
 		if resumed && c != nil && c.Terminal() && c.CheckedIn == nonce {
 			continue
 		}

@@ -920,7 +920,7 @@ What building the sync engine (`internal/services/providersync`) settled, each r
 - `mailboxes`' provider mark that meets another version (`errMarkLost`) is unexported: the engine recognises it by its text, as not terminal.
 - `Importer.Finish` cannot carry a unit's nonce: a stale import ended by a rejection (deleting, then gone) holds no proof, so the next retry of its unit fetches that body once more. Bounded: once a stale takeover, never a loop.
 - No claim can be read by its key: the away pass finds an entry's claim by listing from just before its key.
-- The person's delete is not yet recorded on the claim (choice 11's durable record lands on `feat/provider-floor`): until it does, a message the person deleted here and that the provider then deletes and restores is copied again; the engine will skip the check of a person-deleted claim and never import it once the field exists.
+- **The person's delete (choice 11)** is now recorded on the claim by the floor (`ProviderClaim.Deleted`, `HeldDeleted`): the engine skips such a claim in every pass (no evidence, fetch, import or write; `Terminal`, so cursors move past it) and reads a refused or raced write again, stopping when it finds the person's delete (`TestThePersonsDeleteHolds`: a Gmail message trashed, restored, relabelled and deleted, across a resync and a backfill; a Graph message moved, kept away and deleted; an IMAP message expunged). An IMAP move is a new occurrence (choice 20), so a message the person deleted here and then moved there is copied as a new message: nothing compares content.
 
 ### What bounds a lying or broken provider (for the owner)
 

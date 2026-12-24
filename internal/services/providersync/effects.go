@@ -119,6 +119,10 @@ func (st *step) open(w *work) error {
 		return err
 	}
 	w.c = c
+	if c.Deleted {
+		w.terminal = true
+		return nil
+	}
 	switch c.State {
 	case mailboxes.ClaimStored:
 		return st.checking(w)
@@ -152,7 +156,7 @@ func (st *step) acquire(w *work) error {
 		st.effects++
 		st.mu.Unlock()
 		switch c.Acquired {
-		case mailboxes.HeldStored:
+		case mailboxes.HeldStored, mailboxes.HeldDeleted:
 			w.terminal = true
 			return nil
 		case mailboxes.HeldDeleting:
@@ -193,14 +197,11 @@ func (st *step) checking(w *work) error {
 		cw.CheckedIn, cw.ReconciledIn = c.CheckedIn, c.ReconciledIn
 	}
 	if err := st.e.cfg.Importer.Transit(st.ctx, st.box, c, cw); err != nil {
-		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
-			return errWait
-		}
 		if errors.Is(err, mailboxes.ErrClaimTooOld) {
 			w.terminal = true
 			return nil
 		}
-		return err
+		return st.refused(w, err)
 	}
 	st.mu.Lock()
 	st.effects++
@@ -235,10 +236,7 @@ func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
 		cw.CheckedIn = w.nonce
 	}
 	if err := imp.Transit(st.ctx, st.box, w.c, cw); err != nil {
-		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
-			return errWait
-		}
-		return err
+		return st.refused(w, err)
 	}
 	if cw.To == mailboxes.ClaimDeleting {
 		if err := imp.Finish(st.ctx, st.box, w.c); err != nil {
@@ -381,10 +379,30 @@ func (st *step) fetch(w *work) error {
 		return nil
 	case errors.Is(err, mailboxes.ErrImportBusy):
 		return providers.ErrBusy
-	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrExists), isMarkLost(err):
+	case isMarkLost(err):
 		return errWait
 	}
-	return err
+	return st.refused(w, err)
+}
+
+// refused answers a write of w's claim the service refused: another write
+// came first (ErrConflict, the person's delete among them), or the claim
+// allows no write (ErrTransition: the person deleted the copy). The claim
+// is read again: one the person deleted is done; another conflict waits
+// for the next step, which reads it afresh.
+func (st *step) refused(w *work, err error) error {
+	if !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrExists) && !errors.Is(err, mailboxes.ErrTransition) {
+		return err
+	}
+	c, rerr := st.e.cfg.Importer.Read(st.ctx, st.box, w.o)
+	if rerr == nil && c.Deleted {
+		w.c, w.terminal = c, true
+		return nil
+	}
+	if errors.Is(err, mailboxes.ErrTransition) {
+		return err
+	}
+	return errWait
 }
 
 // isMarkLost is a provider mark that met another version (no fallback,
@@ -530,10 +548,7 @@ func (st *step) commit(w *work, ev providers.Evidence) error {
 	c := w.c
 	if st.gone(ev) {
 		if err := imp.Transit(st.ctx, st.box, c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting, CheckedAt: st.e.now()}); err != nil {
-			if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
-				return errWait
-			}
-			return err
+			return st.refused(w, err)
 		}
 		if err := imp.Finish(st.ctx, st.box, c); err != nil {
 			return err
@@ -584,10 +599,7 @@ func (st *step) commit(w *work, ev providers.Evidence) error {
 		}
 	}
 	if err := imp.Transit(st.ctx, st.box, c, back); err != nil {
-		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
-			return errWait
-		}
-		return err
+		return st.refused(w, err)
 	}
 	w.terminal = true
 	if wrote != nil && handoff {

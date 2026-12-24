@@ -226,5 +226,5 @@ func (st *step) removeFolder(h string) {
 
 // claimHeld says whether a claim holds a copy or an effect in flight.
 func claimHeld(c *mailboxes.ProviderClaim) bool {
-	return c != nil && c.State != mailboxes.ClaimExcluded && c.State != mailboxes.ClaimGone
+	return c != nil && !c.Deleted && c.State != mailboxes.ClaimExcluded && c.State != mailboxes.ClaimGone
 }

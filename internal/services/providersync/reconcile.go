@@ -34,8 +34,8 @@ func (st *step) reconcile() (bool, error) {
 	for i := range page {
 		c := &page[i]
 		switch {
-		case c.State == mailboxes.ClaimExcluded || c.State == mailboxes.ClaimGone:
-			// Nothing held.
+		case !claimHeld(c):
+			// Nothing held: excluded, gone, or the person deleted the copy.
 		case c.State == mailboxes.ClaimStored && c.ReconciledIn == nonce:
 			// Checked by this reconciliation already, unchanged since.
 		default:
