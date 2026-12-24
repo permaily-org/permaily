@@ -688,3 +688,95 @@ func TestF8AFolderPassKeepsAnOwedFinish(t *testing.T) {
 		t.Fatalf("%d copies: the owed finish was dropped", n)
 	}
 }
+
+// The interleaving of TestT155T174TheReviewsTakeover made its own (the
+// flake's): a stale takeover reads TRASH and finishes the deletion, and the
+// step is cut, or not, between the claim's gone and the unit's end write;
+// then the message is restored. Both endings: nothing held while it is in
+// the trash, the restore copied again; and the replay after the cut asks
+// the provider nothing more for the message it already decided.
+func TestACutBetweenADeletionAndItsUnitsEnd(t *testing.T) {
+	for _, cut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cut %v", cut), func(t *testing.T) {
+			w, a, b, id := gmailWorld(t)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+			// A publishes the copy and stops before its mark, for good.
+			mark := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2})
+			done := pollIn(a, id)
+			mark.Wait(t)
+			w.fake.Relabel(o, "TRASH")
+			w.clock.Advance(mailboxes.ClaimStale + time.Second)
+			raws := 0
+			w.fake.Before = func(c providerstest.Call) error {
+				if c.Method == "raw" {
+					raws++
+				}
+				return nil
+			}
+			if cut {
+				gone := func() bool { c := w.claim(b, id, o); return c != nil && c.State == mailboxes.ClaimGone }
+				cutAt(t, w, b, id, mailboxes.KeySync, gone)
+			}
+			w.settle(b, id, 3)
+			if c := w.claim(b, id, o); len(w.messages(id)) != 0 || c.State != mailboxes.ClaimGone && c.State != mailboxes.ClaimExcluded {
+				t.Fatalf("in the trash: %d copies, claim %s", len(w.messages(id)), c.State)
+			}
+			if raws != 1 {
+				t.Errorf("the body was read %d times", raws)
+			}
+			mark.Release()
+			<-done
+			w.fake.Relabel(o, "INBOX")
+			w.settle(b, id, 3)
+			if !w.stored(b, id, o) || len(w.messages(id)) != 1 {
+				t.Fatalf("the restore: stored %v, %d copies", w.stored(b, id, o), len(w.messages(id)))
+			}
+		})
+	}
+}
+
+// G5: a person's delete whose answer is lost, landing while the engine
+// reads a held copy's evidence: the check's write is refused, the claim
+// is read again and found Deleted, and the person's delete is finished
+// before the unit moves on; never a unit that ends with the copy readable.
+func TestG5APersonsDeleteDuringACheckIsFinished(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	box, err := a.mb.Open(bg, caller(), id, mailboxes.AccessDeleteMessages)
+	must(t, err)
+	reader := inbox.NewReaderAt(w.st, w.clock.Now)
+	msg := w.claim(a, id, o).Message
+	// A change of unknown labels: the held copy is checked.
+	w.hooks.set(func(h *hooks) {
+		h.live = func(src providers.Source, ctx context.Context, r providers.LiveRequest) (providers.Page, error) {
+			p, err := src.Live(ctx, r)
+			for i := range p.Units {
+				for j := range p.Units[i].Changes {
+					p.Units[i].Changes[j].Class, p.Units[i].Changes[j].Labels = providers.ClassUnknown, nil
+				}
+			}
+			return p, err
+		}
+	})
+	w.fake.Relabel(o, "INBOX", "STARRED")
+	deleted := false
+	w.fake.Before = func(c providerstest.Call) error {
+		if c.Method == "evidence" && !deleted {
+			deleted = true
+			cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider})
+			go func() { cut.Wait(t); cut.Ambiguous(providersynctest.ErrCut) }()
+			if _, err := reader.Delete(bg, box, []string{msg}); err == nil {
+				t.Error("the delete's lost answer was not an error")
+			}
+		}
+		return nil
+	}
+	w.poll(a, id)
+	if !deleted {
+		t.Fatal("no check")
+	}
+	if n := len(w.messages(id)); n != 0 {
+		t.Fatalf("%d copies readable after the unit that met the person's delete", n)
+	}
+}

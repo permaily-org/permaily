@@ -430,6 +430,10 @@ func (s *stubImporter) Finish(context.Context, mailboxes.ProviderBox, *mailboxes
 	return s.finish
 }
 
+func (s *stubImporter) FinishIn(ctx context.Context, b mailboxes.ProviderBox, c *mailboxes.ProviderClaim, _, _ string) error {
+	return s.Finish(ctx, b, c)
+}
+
 // stepOf is a step of a Gmail mailbox over imp, its deadline a minute away.
 func stepOf(t *testing.T, imp mailboxes.Importer) *step {
 	clock := &manualClock{now: time.Unix(1_800_000_000, 0)}

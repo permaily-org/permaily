@@ -2678,3 +2678,30 @@ func TestImportsKeep(t *testing.T) {
 		t.Fatalf("kept: %+v", st)
 	}
 }
+
+// TestImportsFinishIn: a deletion's gone write carries the proof of the pass
+// that decided it; Finish carries none.
+func TestImportsFinishIn(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	for i, proof := range [][2]string{{"u1", ""}, {"", "r1"}, {"", ""}} {
+		o := gmailMsg(fmt.Sprintf("18e%d", i))
+		c.e.imported(t, b, o, message("one"))
+		read, err := c.e.Importer().Read(ctx, b, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.e.Importer().Transit(ctx, b, read, mailboxes.ClaimWrite{To: mailboxes.ClaimChecking}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.e.Importer().Transit(ctx, b, read, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.e.Importer().FinishIn(ctx, b, read, proof[0], proof[1]); err != nil {
+			t.Fatal(err)
+		}
+		if st := c.claimState(t, o); st.State != mailboxes.ClaimGone || st.CheckedIn != proof[0] || st.ReconciledIn != proof[1] {
+			t.Fatalf("%v: %+v", proof, st)
+		}
+	}
+}

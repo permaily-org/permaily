@@ -427,6 +427,12 @@ type Importer interface {
 	// dec#), then the claim written ClaimGone at its deleting version,
 	// never deleted (H2). Asked again, it finishes what a stopped one left.
 	Finish(ctx context.Context, b ProviderBox, c *ProviderClaim) error
+	// FinishIn is Finish whose gone write carries the proof of the pass
+	// that decided the deletion: checkedIn a unit's nonce, reconciledIn a
+	// reconciliation's, so that pass's replay after a cut asks nothing more
+	// about the message (the review of #310's flake, T155). Empty slots are
+	// Finish's.
+	FinishIn(ctx context.Context, b ProviderBox, c *ProviderClaim, checkedIn, reconciledIn string) error
 }
 
 // GrantState is a grant's state.

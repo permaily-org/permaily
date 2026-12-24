@@ -1006,6 +1006,11 @@ func (s importer) Keep(ctx context.Context, b ProviderBox, c *ProviderClaim, che
 
 // Finish implements Importer.
 func (s importer) Finish(ctx context.Context, b ProviderBox, c *ProviderClaim) error {
+	return s.FinishIn(ctx, b, c, "", "")
+}
+
+// FinishIn implements Importer.
+func (s importer) FinishIn(ctx context.Context, b ProviderBox, c *ProviderClaim, checkedIn, reconciledIn string) error {
 	if c.State == ClaimGone {
 		return nil
 	}
@@ -1022,7 +1027,7 @@ func (s importer) Finish(ctx context.Context, b ProviderBox, c *ProviderClaim) e
 		return err
 	}
 	next := *c
-	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimGone, "", "", ""
+	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimGone, "", checkedIn, reconciledIn
 	err := s.putClaim(ctx, b, &next, c.Version, time.Time{})
 	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
 		// Another finisher wrote it first: done when it is gone for this

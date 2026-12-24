@@ -170,7 +170,14 @@ func (st *step) acquire(w *work) error {
 		st.effects++
 		st.mu.Unlock()
 		switch c.Acquired {
-		case mailboxes.HeldStored, mailboxes.HeldDeleted:
+		case mailboxes.HeldDeleted:
+			// The person's delete: finished before it is done with (G5).
+			if err := st.finishPersons(c); err != nil {
+				return errWait
+			}
+			w.terminal = true
+			return nil
+		case mailboxes.HeldStored:
 			w.terminal = true
 			return nil
 		case mailboxes.HeldDeleting:
@@ -255,7 +262,8 @@ func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
 		return st.refused(w, err)
 	}
 	if cw.To == mailboxes.ClaimDeleting {
-		if err := imp.Finish(st.ctx, st.box, w.c); err != nil {
+		checked, reconciled := st.proofs(w)
+		if err := imp.FinishIn(st.ctx, st.box, w.c, checked, reconciled); err != nil {
 			return err
 		}
 	}
@@ -557,6 +565,11 @@ func (st *step) refused(w *work, err error) error {
 	}
 	c, rerr := st.e.cfg.Importer.Read(st.ctx, st.box, w.o)
 	if rerr == nil && c.Deleted {
+		// The person's delete landed meanwhile: finished before the work
+		// is done with, kept waiting while it fails (G5).
+		if err := st.finishPersons(c); err != nil {
+			return errWait
+		}
 		w.c, w.terminal = c, true
 		return nil
 	}
@@ -792,6 +805,18 @@ func (st *step) decide(w *work) error {
 	return st.commit(w, ev)
 }
 
+// proofs are the slots a deletion's gone write carries: the nonce of the
+// pass that decided it, so its replay after a cut skips the message.
+func (st *step) proofs(w *work) (checkedIn, reconciledIn string) {
+	switch w.pass {
+	case passUnit:
+		return w.nonce, ""
+	case passReconcile:
+		return "", w.nonce
+	}
+	return "", ""
+}
+
 // commit is a check's decision on ev.
 func (st *step) commit(w *work, ev providers.Evidence) error {
 	imp := st.e.cfg.Importer
@@ -800,7 +825,8 @@ func (st *step) commit(w *work, ev providers.Evidence) error {
 		if err := imp.Transit(st.ctx, st.box, c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting, CheckedAt: st.e.now()}); err != nil {
 			return st.refused(w, err)
 		}
-		if err := imp.Finish(st.ctx, st.box, c); err != nil {
+		checked, reconciled := st.proofs(w)
+		if err := imp.FinishIn(st.ctx, st.box, c, checked, reconciled); err != nil {
 			return err
 		}
 		st.e.count("deleted")
