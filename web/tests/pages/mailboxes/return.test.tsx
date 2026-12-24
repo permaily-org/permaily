@@ -52,8 +52,16 @@ describe('T52: the callback’s fixed reasons, each in its words', () => {
       .signedIn()
       .on(list, ok({ mailboxes: [], limit: 5 }))
       .on(providersRoute, ok(openProviders()))
-    for (const value of ['', 'Cancelled', 'access_denied', '<b>x</b>', 'AADSTS65001:%20needs%20admin']) {
-      await open(`/mailboxes#connect_error=${value}&error_description=Sign%20in%20at%20evil.example`)
+    for (const value of [
+      '',
+      'Cancelled',
+      'access_denied',
+      '<b>x</b>',
+      'AADSTS65001:%20needs%20admin',
+    ]) {
+      await open(
+        `/mailboxes#connect_error=${value}&error_description=Sign%20in%20at%20evil.example`,
+      )
       await said(words.provider_failed)
       expect(current()).toBe('/accounts')
       expect(document.body.textContent).not.toContain('evil.example')

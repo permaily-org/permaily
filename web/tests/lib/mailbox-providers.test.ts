@@ -308,7 +308,9 @@ describe('the calls of connecting a mailbox (pull request 8)', () => {
     )
     expect(await api.mailboxProviders()).toEqual({
       kinds: ['gmail', 'imap'],
-      imap: [{ id: 'yahoo', brand: 'Yahoo', host: 'imap.mail.yahoo.com', app_passwords: 'https://y' }],
+      imap: [
+        { id: 'yahoo', brand: 'Yahoo', host: 'imap.mail.yahoo.com', app_passwords: 'https://y' },
+      ],
       history_days: [0, 90],
       history_default: 90,
       gmail_weekly: false,
@@ -374,7 +376,10 @@ describe('the calls of connecting a mailbox (pull request 8)', () => {
     })
     expect(got.label).toBe('')
     // A reading without its time is no reading.
-    server.on('POST /api/v1/mailboxes/mbx_i/reconnect/imap', ok({ ...made, sync: { too_large: 1 } }))
+    server.on(
+      'POST /api/v1/mailboxes/mbx_i/reconnect/imap',
+      ok({ ...made, sync: { too_large: 1 } }),
+    )
     expect((await api.reconnectIMAP('mbx_i', { app_password: 'q' })).sync).toBeUndefined()
     expect(server.asked('POST /api/v1/mailboxes/mbx_i/reconnect/imap')[0].body).toEqual({
       app_password: 'q',

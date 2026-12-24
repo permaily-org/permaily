@@ -157,7 +157,10 @@ export function syncOf(overrides: Record<string, unknown> = {}) {
 }
 
 /** A Gmail mailbox, up to date. A test changes its state and its reading. */
-export function gmailOf(overrides: Record<string, unknown> = {}, sync: Record<string, unknown> = {}) {
+export function gmailOf(
+  overrides: Record<string, unknown> = {},
+  sync: Record<string, unknown> = {},
+) {
   return {
     id: 'mbx_gmail',
     kind: 'gmail',

@@ -56,12 +56,32 @@ describe('T51: a provider mailbox’s page in every state', () => {
   it('says each state in its sentence', async () => {
     at(now)
     const cases: [Record<string, unknown>, Record<string, unknown>, string][] = [
-      [{ state: 'importing' }, { checked_at: undefined }, 'Importing: 1,240 messages so far from the last 30 days'],
-      [{ state: 'importing' }, { history_days: 0, imported: { stored: 1, bounded: false } }, 'Importing: 1 message so far'],
+      [
+        { state: 'importing' },
+        { checked_at: undefined },
+        'Importing: 1,240 messages so far from the last 30 days',
+      ],
+      [
+        { state: 'importing' },
+        { history_days: 0, imported: { stored: 1, bounded: false } },
+        'Importing: 1 message so far',
+      ],
       [{ state: 'syncing' }, {}, 'Up to date, checked 3 minutes ago'],
-      [{ state: 'syncing' }, { checked_at: '2026-12-24T09:59:40Z' }, 'Up to date, checked just now'],
-      [{ state: 'syncing' }, { checked_at: '2026-12-24T07:00:00Z' }, 'Up to date, checked 3 hours ago'],
-      [{ state: 'syncing' }, { checked_at: '2026-12-22T10:00:00Z' }, 'Up to date, checked 2 days ago'],
+      [
+        { state: 'syncing' },
+        { checked_at: '2026-12-24T09:59:40Z' },
+        'Up to date, checked just now',
+      ],
+      [
+        { state: 'syncing' },
+        { checked_at: '2026-12-24T07:00:00Z' },
+        'Up to date, checked 3 hours ago',
+      ],
+      [
+        { state: 'syncing' },
+        { checked_at: '2026-12-22T10:00:00Z' },
+        'Up to date, checked 2 days ago',
+      ],
       [{ state: 'syncing' }, { checked_at: undefined }, 'Up to date, not checked yet'],
       [
         { state: 'backoff' },
@@ -73,9 +93,17 @@ describe('T51: a provider mailbox’s page in every state', () => {
         { backoff_until: '2026-12-24T11:00:00Z' },
         "Checking again in 1 hour: Gmail asked us to slow down, or didn't answer",
       ],
-      [{ state: 'backoff' }, {}, "Checking again soon: Gmail asked us to slow down, or didn't answer"],
+      [
+        { state: 'backoff' },
+        {},
+        "Checking again soon: Gmail asked us to slow down, or didn't answer",
+      ],
       [{ state: 'resyncing' }, {}, 'Catching up after Gmail lost our place'],
-      [{ state: 'needs_reauth' }, { reauth_why: 'broken' }, "Permaily can't read this mailbox any more. Connect it again"],
+      [
+        { state: 'needs_reauth' },
+        { reauth_why: 'broken' },
+        "Permaily can't read this mailbox any more. Connect it again",
+      ],
       [{ state: 'provider_off' }, {}, "Gmail isn't available right now"],
       [{ state: 'paused', paused_at: now }, {}, 'Paused by Permaily'],
     ]
@@ -145,7 +173,12 @@ describe('T51: a provider mailbox’s page in every state', () => {
     ])
     // While importing, the state says how far it got; the facts add nothing.
     await openPage(gmailOf({ state: 'importing' }))
-    expect(facts().map(([label]) => label)).toEqual(['Connected', 'Older mail', 'Keeps mail', 'Added'])
+    expect(facts().map(([label]) => label)).toEqual([
+      'Connected',
+      'Older mail',
+      'Keeps mail',
+      'Added',
+    ])
   })
 
   it('names an IMAP mailbox by its host, without a label by its account, and says why it needs connecting again', async () => {
@@ -164,7 +197,10 @@ describe('T51: a provider mailbox’s page in every state', () => {
     ).toBeTruthy()
 
     for (const [why, words] of [
-      ['imap_disabled', 'Yahoo says IMAP is off for this account. Turn it on in its settings, then connect again.'],
+      [
+        'imap_disabled',
+        'Yahoo says IMAP is off for this account. Turn it on in its settings, then connect again.',
+      ],
       ['missing', "Connecting it didn't finish, so Permaily has no access to it."],
       ['broken', "Yahoo stopped accepting Permaily's access."],
       ['something_new', "Yahoo stopped accepting Permaily's access."],
@@ -179,7 +215,9 @@ describe('T51: a provider mailbox’s page in every state', () => {
     await openPage({ ...imap, state: 'provider_off' }, { ...openProviders(), kinds: [], imap: [] })
     expect(state().getByText("Your provider isn't available right now")).toBeTruthy()
     expect(
-      state().getByText("Permaily isn't reading it now. What it copied stays, and you can still read it."),
+      state().getByText(
+        "Permaily isn't reading it now. What it copied stays, and you can still read it.",
+      ),
     ).toBeTruthy()
     await expectAccessible()
   })
@@ -195,7 +233,9 @@ describe('T51: a provider mailbox’s page in every state', () => {
       gmailOf({ state: 'needs_reauth' }, { reauth_why: 'broken' }),
       openProviders({ gmail_weekly: false }),
     )
-    expect(state().getByText("Gmail stopped accepting Permaily's access. What it copied stays.")).toBeTruthy()
+    expect(
+      state().getByText("Gmail stopped accepting Permaily's access. What it copied stays."),
+    ).toBeTruthy()
   })
 
   it('says a pause is Permaily’s, and leads a forwarding mailbox to its set-up', async () => {
@@ -205,7 +245,10 @@ describe('T51: a provider mailbox’s page in every state', () => {
     ).toBeTruthy()
     expect(state().getByRole('link', { name: 'support@permaily.com' })).toBeTruthy()
 
-    server.signedIn().on('GET /api/v1/mailboxes/mbx_personal', ok(personal)).on(providersRoute, ok(openProviders()))
+    server
+      .signedIn()
+      .on('GET /api/v1/mailboxes/mbx_personal', ok(personal))
+      .on(providersRoute, ok(openProviders()))
     await open('/accounts/mbx_personal')
     await screen.findByRole('heading', { level: 1, name: 'Forward your Gmail here' })
     expect(current()).toBe('/accounts/mbx_personal/forwarding')
@@ -253,7 +296,9 @@ describe('a provider mailbox’s retention', () => {
     const { user } = await openPage(gmailOf())
     await user.selectOptions(screen.getByLabelText('Keep mail for'), '30')
     await screen.findByText('Saved. It applies to mail from now on.')
-    expect(server.asked('PATCH /api/v1/mailboxes/mbx_gmail')[0].body).toEqual({ retention_days: 30 })
+    expect(server.asked('PATCH /api/v1/mailboxes/mbx_gmail')[0].body).toEqual({
+      retention_days: 30,
+    })
     expect(
       screen.getByText(
         'It keeps a sealed copy in its enclave, each message for 30 days from when it copied it, and deletes the copy when you disconnect.',
@@ -270,11 +315,16 @@ describe('a provider mailbox’s retention', () => {
 describe('T51: connecting again', () => {
   it('starts the trip again for the mailbox, to the same account', async () => {
     const leaving = watchLeaving()
-    server.on('POST /api/v1/mailboxes/connect/start', ok({ url: 'https://accounts.google.com/x', expires_in: 600 }))
+    server.on(
+      'POST /api/v1/mailboxes/connect/start',
+      ok({ url: 'https://accounts.google.com/x', expires_in: 600 }),
+    )
     const { user } = await openPage(gmailOf({ state: 'needs_reauth' }, { reauth_why: 'broken' }))
     const again = within(screen.getByRole('region', { name: 'Connect it again' }))
     expect(
-      again.getByText('Sign in to the same Google account, and allow Permaily to read your mail again.'),
+      again.getByText(
+        'Sign in to the same Google account, and allow Permaily to read your mail again.',
+      ),
     ).toBeTruthy()
     await user.click(again.getByRole('button', { name: 'Connect again' }))
     await waitFor(() => expect(leaving).toHaveBeenCalledWith('https://accounts.google.com/x'))
@@ -356,12 +406,16 @@ describe('T51: disconnecting, in each kind’s words', () => {
     'Permaily stops reading it now, and nobody can open its mail in Permaily any more.',
     "Permaily deletes the copies it holds, usually within minutes. Mail it was copying at that moment can't be opened and expires on its own.",
     `Your mail stays ${kind}: Permaily never changed it. So does anything you downloaded.`,
-    expect.stringMatching(/^Permaily's code never opens this mailbox's key again, nor .+, but the key isn't destroyed/),
+    expect.stringMatching(
+      /^Permaily's code never opens this mailbox's key again, nor .+, but the key isn't destroyed/,
+    ),
     last,
   ]
 
   function words(): string[] {
-    return [...screen.getByRole('dialog', { name: 'Disconnect this mailbox?' }).querySelectorAll('p')]
+    return [
+      ...screen.getByRole('dialog', { name: 'Disconnect this mailbox?' }).querySelectorAll('p'),
+    ]
       .map((p) => p.textContent ?? '')
       .filter((text) => text !== '')
       .slice(1)
@@ -435,12 +489,18 @@ describe('T51: disconnecting, in each kind’s words', () => {
   })
 
   it('says where an IMAP host’s app password is deleted, or that it is the account’s to delete', async () => {
-    const imap = gmailOf({ kind: 'imap', label: 'Yahoo' }, { display: 'ana@yahoo.com', imap_host: 'yahoo' })
+    const imap = gmailOf(
+      { kind: 'imap', label: 'Yahoo' },
+      { display: 'ana@yahoo.com', imap_host: 'yahoo' },
+    )
     const { user } = await openPage(imap)
     await user.click(screen.getByRole('button', { name: named('Disconnect Yahoo') }))
     await screen.findByRole('dialog', { name: 'Disconnect this mailbox?' })
     expect(words()).toEqual(
-      dialogWords('at your provider', `The app password still works at Yahoo until you delete it at ${yahoo.app_passwords}.`),
+      dialogWords(
+        'at your provider',
+        `The app password still works at Yahoo until you delete it at ${yahoo.app_passwords}.`,
+      ),
     )
     server.on('DELETE /api/v1/mailboxes/mbx_gmail', refused(409, 'mailbox_unreadable'))
     await user.click(screen.getByRole('button', { name: "Disconnect and delete Permaily's copy" }))
@@ -485,15 +545,19 @@ describe('the list of mailboxes and a provider mailbox', () => {
     expect(gmail.getByText('Up to date, checked 3 minutes ago')).toBeTruthy()
     expect(gmail.queryByText(/Forwarding set-up|Verified by Google|Not verified/)).toBeNull()
     expect(gmail.queryByRole('button', { name: /^Copy/ })).toBeNull()
-    expect(gmail.getByRole('link', { name: named('Details of Personal') }).getAttribute('href')).toBe(
-      '/accounts/mbx_gmail',
-    )
+    expect(
+      gmail.getByRole('link', { name: named('Details of Personal') }).getAttribute('href'),
+    ).toBe('/accounts/mbx_gmail')
     const yahooRow = within(screen.getByRole('listitem', { name: 'No label' }))
     // The host's brand comes from the list adding a mailbox offers, asked because the list has an IMAP mailbox.
     expect(await yahooRow.findByText('IMAP: Yahoo')).toBeTruthy()
-    expect(yahooRow.getByText("Permaily can't read this mailbox any more. Connect it again")).toBeTruthy()
     expect(
-      yahooRow.getByRole('link', { name: named('Connect again of ana@yahoo.com') }).getAttribute('href'),
+      yahooRow.getByText("Permaily can't read this mailbox any more. Connect it again"),
+    ).toBeTruthy()
+    expect(
+      yahooRow
+        .getByRole('link', { name: named('Connect again of ana@yahoo.com') })
+        .getAttribute('href'),
     ).toBe('/accounts/mbx_imap')
     await expectAccessible()
 
@@ -513,7 +577,9 @@ describe('the list of mailboxes and a provider mailbox', () => {
       .on('DELETE /api/v1/mailboxes/mbx_gmail', ok())
     const { user } = await open('/accounts')
     await user.click(await screen.findByRole('button', { name: named('Disconnect Personal') }))
-    await user.click(await screen.findByRole('button', { name: "Disconnect and delete Permaily's copy" }))
+    await user.click(
+      await screen.findByRole('button', { name: "Disconnect and delete Permaily's copy" }),
+    )
     await screen.findByText(
       'Mailbox disconnected. Its mail is being deleted. Permaily deleted its access. To remove Permaily from your Google account too, open myaccount.google.com/permissions.',
     )
@@ -574,7 +640,9 @@ describe('the inbox of a provider mailbox', () => {
       .on(inbox, ok({ messages: [] }))
     await open('/inbox/mbx_gmail')
     await screen.findByText(/Permaily can't read this mailbox any more: no new mail comes in\./)
-    expect(screen.getByRole('link', { name: 'See why' }).getAttribute('href')).toBe('/accounts/mbx_gmail')
+    expect(screen.getByRole('link', { name: 'See why' }).getAttribute('href')).toBe(
+      '/accounts/mbx_gmail',
+    )
     server.on(list, ok({ mailboxes: [gmailOf({ state: 'paused' })], limit: 5 }))
     await open('/inbox/mbx_gmail')
     await screen.findByText(/Paused by Permaily: it isn't read until Permaily resumes it\./)
@@ -588,7 +656,10 @@ describe('the inbox of a provider mailbox', () => {
     server
       .signedIn()
       .on(page, ok(gmailOf()))
-      .on(`GET /api/v1/mailboxes/mbx_gmail/messages/${id}`, ok({ ...summaryOf(1), to: [], cc: [], reply_to: [], text: 'Hi', auth: [] }))
+      .on(
+        `GET /api/v1/mailboxes/mbx_gmail/messages/${id}`,
+        ok({ ...summaryOf(1), to: [], cc: [], reply_to: [], text: 'Hi', auth: [] }),
+      )
     await open(`/inbox/mbx_gmail/${id}`)
     await screen.findByRole('button', { name: 'Delete' })
     await screen.findByText("Deletes Permaily's copy; it stays in your Gmail.")

@@ -25,7 +25,9 @@ function mailbox(overrides: Record<string, unknown> = {}, sync: Record<string, u
 describe('the words of a provider mailbox', () => {
   it('names a mailbox without a label by the account, or by its kind', () => {
     expect(providerMailboxName(mailbox({ label: '' }))).toBe('ana.ruiz@gmail.com')
-    expect(providerMailboxName(mailbox({ label: '' }, { display: undefined }))).toBe('Gmail account')
+    expect(providerMailboxName(mailbox({ label: '' }, { display: undefined }))).toBe(
+      'Gmail account',
+    )
     expect(providerMailboxName(mailbox({ kind: 'outlook' }, { display: undefined }))).toBe(
       'Outlook account',
     )
@@ -54,7 +56,10 @@ describe('the words of a provider mailbox', () => {
       ),
     ).toBe("Checking again soon: Gmail asked us to slow down, or didn't answer")
     expect(
-      providerStateWords(mailbox({ state: 'backoff' }, { backoff_until: '2026-12-26T10:00:00Z' }), now),
+      providerStateWords(
+        mailbox({ state: 'backoff' }, { backoff_until: '2026-12-26T10:00:00Z' }),
+        now,
+      ),
     ).toBe("Checking again in 2 days: Gmail asked us to slow down, or didn't answer")
     expect(providerStateWords(mailbox({ state: 'importing', sync: undefined }), now)).toBe(
       'Importing: 0 messages so far',
@@ -94,8 +99,8 @@ describe('what adding a mailbox offers', () => {
   it('lists the IMAP brands each once', () => {
     expect(imapBrands([])).toBe('')
     expect(imapBrands([yahoo])).toBe('Yahoo')
-    expect(imapBrands([yahoo, { ...yahoo, id: 'aol', brand: 'AOL' }, { ...yahoo, id: 'yahoo-2' }])).toBe(
-      'Yahoo or AOL',
-    )
+    expect(
+      imapBrands([yahoo, { ...yahoo, id: 'aol', brand: 'AOL' }, { ...yahoo, id: 'yahoo-2' }]),
+    ).toBe('Yahoo or AOL')
   })
 })

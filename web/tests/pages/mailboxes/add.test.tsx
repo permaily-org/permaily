@@ -83,7 +83,9 @@ describe('T49: the add screen offers a provider only when the server does', () =
       'checked',
       true,
     )
-    expect(screen.getByText('Yahoo or Fastmail, with an app password you make for Permaily.')).toBeTruthy()
+    expect(
+      screen.getByText('Yahoo or Fastmail, with an app password you make for Permaily.'),
+    ).toBeTruthy()
     // Forwarding is still today's form, chosen first; "coming later" is no longer true, and goes.
     expect(screen.getByRole('button', { name: 'Make the address' })).toBeTruthy()
     expect(screen.queryByText('Connecting with a Google account is coming later.')).toBeNull()
@@ -102,9 +104,7 @@ describe('T49: the add screen offers a provider only when the server does', () =
       'Connect another provider (IMAP)',
     ])
     await user.click(choices().getByRole('radio', { name: 'Connect Outlook' }))
-    expect(
-      await screen.findByRole('button', { name: 'Continue to Microsoft' }),
-    ).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Continue to Microsoft' })).toBeTruthy()
     // Google's weekly reconnection is Gmail's, not Outlook's.
     expect(screen.queryByText("You'll need to connect Gmail again every 7 days.")).toBeNull()
     await expectAccessible()
@@ -117,9 +117,7 @@ describe('T49: the add screen offers a provider only when the server does', () =
       .on(providersRoute, ok(openProviders({ history_days: [0, 30, 90, 180, 7] })))
     const { user } = await open('/accounts/new')
     await user.click(await screen.findByRole('radio', { name: 'Connect Gmail' }))
-    const facts = within(
-      screen.getByRole('region', { name: 'What Permaily does with your Gmail' }),
-    )
+    const facts = within(screen.getByRole('region', { name: 'What Permaily does with your Gmail' }))
       .getAllByRole('listitem')
       .map((item) => item.textContent)
     expect(facts).toEqual([
@@ -159,7 +157,10 @@ describe('forwarding, once providers are offered', () => {
       .signedIn()
       .on(providersRoute, ok(openProviders()))
       .on('POST /api/v1/mailboxes', ok({ ...gmailOf(made), kind: undefined }))
-      .on('GET /api/v1/mailboxes/mbx_new', ok({ ...gmailOf(made), kind: undefined, sync: undefined, address: 'x@inbox.permaily.com' }))
+      .on(
+        'GET /api/v1/mailboxes/mbx_new',
+        ok({ ...gmailOf(made), kind: undefined, sync: undefined, address: 'x@inbox.permaily.com' }),
+      )
     const { user } = await open('/accounts/new')
     await user.click(await screen.findByRole('radio', { name: 'Connect Gmail' }))
     expect(screen.queryByRole('button', { name: 'Make the address' })).toBeNull()
@@ -192,9 +193,9 @@ describe('the hand-off to Google', () => {
     // A second press while the browser leaves starts nothing.
     await user.click(screen.getByRole('button', { name: 'Continue to Google' }))
     expect(server.asked(start)).toHaveLength(1)
-    expect(screen.getByRole('button', { name: 'Continue to Google' }).getAttribute('aria-disabled')).toBe(
-      'true',
-    )
+    expect(
+      screen.getByRole('button', { name: 'Continue to Google' }).getAttribute('aria-disabled'),
+    ).toBe('true')
     // Back from Google, the page from the browser's cache works again.
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
     await waitFor(() =>
@@ -226,7 +227,10 @@ describe('the hand-off to Google', () => {
     expect(leaving).not.toHaveBeenCalled()
 
     for (const [code, words] of [
-      ['too_many_mailboxes', 'This account has as many mailboxes as it can have. Disconnect one first.'],
+      [
+        'too_many_mailboxes',
+        'This account has as many mailboxes as it can have. Disconnect one first.',
+      ],
       ['providers_closed', "Connecting that kind of mailbox isn't available right now."],
       ['invalid_history', 'Choose how far back to copy mail: none, 30 or 90 days.'],
       ['too_many_requests', 'Too many attempts. Wait a few minutes, then try again.'],
@@ -261,7 +265,9 @@ describe('T50: the IMAP form', () => {
     const { user } = await open('/accounts/new')
     await user.click(await screen.findByRole('radio', { name: 'Connect another provider (IMAP)' }))
     expect(
-      within(screen.getByRole('region', { name: 'What Permaily does with this mailbox' })).getByText(
+      within(
+        screen.getByRole('region', { name: 'What Permaily does with this mailbox' }),
+      ).getByText(
         'A message you delete there, or move to spam or trash, is deleted here too. One moved to another folder is copied again as a new message.',
       ),
     ).toBeTruthy()
@@ -276,7 +282,9 @@ describe('T50: the IMAP form', () => {
     const page = screen.getByText(yahoo.app_passwords)
     expect(page.closest('a')).toBeNull()
     expect(document.querySelector(`[href*="yahoo"]`)).toBeNull()
-    expect(screen.getByText('Make an app password for Permaily at Yahoo first. Yahoo explains how at:')).toBeTruthy()
+    expect(
+      screen.getByText('Make an app password for Permaily at Yahoo first. Yahoo explains how at:'),
+    ).toBeTruthy()
 
     const field = screen.getByLabelText('App password') as HTMLInputElement
     expect(field.type).toBe('password')
@@ -320,7 +328,11 @@ describe('T50: the IMAP form', () => {
     await user.click(await screen.findByRole('radio', { name: 'Connect another provider (IMAP)' }))
     await user.click(screen.getByRole('button', { name: 'Connect' }))
     expect(await screen.findByText('Choose your provider.')).toBeTruthy()
-    expect(screen.getByText('Enter the username your provider gives for IMAP, usually your full address.')).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Enter the username your provider gives for IMAP, usually your full address.',
+      ),
+    ).toBeTruthy()
     expect(screen.getByText('Enter the app password your provider made for Permaily.')).toBeTruthy()
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Provider')))
     await user.selectOptions(screen.getByLabelText('Provider'), 'fastmail')
@@ -345,7 +357,10 @@ describe('T50: the IMAP form', () => {
     expect((screen.getByLabelText('App password') as HTMLInputElement).value).toBe('')
 
     for (const [code, words] of [
-      ['imap_disabled', 'IMAP is off for that account. Turn it on in its settings, then try again.'],
+      [
+        'imap_disabled',
+        'IMAP is off for that account. Turn it on in its settings, then try again.',
+      ],
     ]) {
       server.on(imap, refused(400, code))
       await user.type(screen.getByLabelText('App password'), 'another')
@@ -355,8 +370,14 @@ describe('T50: the IMAP form', () => {
     }
     for (const [code, words] of [
       ['imap_host_unknown', "Permaily doesn't connect to that provider. Choose one from the list."],
-      ['provider_account_in_use', 'That account is connected to another of your mailboxes already.'],
-      ['too_many_mailboxes', 'This account has as many mailboxes as it can have. Disconnect one first.'],
+      [
+        'provider_account_in_use',
+        'That account is connected to another of your mailboxes already.',
+      ],
+      [
+        'too_many_mailboxes',
+        'This account has as many mailboxes as it can have. Disconnect one first.',
+      ],
       ['provider_failed', "Connecting didn't work. Try again."],
     ]) {
       server.on(imap, refused(400, code))
@@ -369,7 +390,9 @@ describe('T50: the IMAP form', () => {
     await user.type(screen.getByLabelText('App password'), 'another')
     await user.click(screen.getByRole('button', { name: 'Connect' }))
     await screen.findByText('A label is one line of at most 64 characters.')
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Label (optional)')))
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText('Label (optional)')),
+    )
     expectNotKept('wrong-one', 'another', 'pässword')
     await expectAccessible()
   })
