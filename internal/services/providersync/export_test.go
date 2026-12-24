@@ -126,3 +126,10 @@ const (
 	SidePass = sidePass
 	SideLive = sideLive
 )
+
+// DropTokens forgets every access token this enclave holds (tests only).
+func (e *Engine) DropTokens() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.tokens = map[string]heldToken{}
+}
