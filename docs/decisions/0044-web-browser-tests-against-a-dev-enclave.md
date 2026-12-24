@@ -20,7 +20,7 @@ The real-browser tests of the web app (`web/tests/e2e`, ADR 0030's V63 and ADR 0
 - **The enclave.** `web/tests/e2e/enclave.sh` builds the app, embeds it and builds `cmd/permaily-enclave` with `-tags dev`; it runs for the domain `permaily.localhost`, which every browser resolves to the loopback address by itself, so no browser needs a proxy or a resolver rule. The vendors are `web/tests/e2e/vendor`, a test-only Go package that serves their documents over HTTP/2 under an authority of its own. The dev server is gone from the tests: it is not what anybody is served.
 - **No network.** `web/tests/e2e/run.sh` builds the enclave on the runner and runs it with the browsers in Playwright's image with `--network none`: nothing a test does can reach OpenAI, a vendor or a provider.
 - **Played, one answer at a time.** A proof older than ten minutes (dev mode's clock moves only from Go's tests) and an account with 64 connections: the next answer of one route is the server's refusal, and everything after it is the enclave's. A record past 16 MiB, which a connection's 20 searches a minute cannot make in a test's time, is the enclave's own pages repeated, for the download in parts.
-- **Passkeys** in Chromium alone, by its virtual authenticator.
+- **Passkeys** in Chromium alone, by its virtual authenticator. axe on the signed-in screens in Chromium and WebKit: Firefox's content process crashes under it there, one run in three (docs/accessibility.md).
 - **Accounts.** Each test makes its own, so the tests share nothing but the enclave and need no reset.
 
 ## Consequences

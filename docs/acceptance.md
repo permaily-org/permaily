@@ -278,7 +278,7 @@ ADR 0044. `web/tests/e2e`, in Chromium, Firefox and WebKit through Playwright 1.
 | What only the server decides about the consent page: its headers, no Referer and nothing logged through Deny, framing refused, every spelling of `/oauth/authorize`, a page opened directly and by a reload, Back after leaving by its link | `specs/served.spec.ts`; the history entry in Chromium alone (DevTools protocol); `too_many_connections` played | covered |
 | U32: a rule made from conditions, saved with a fresh proof, on the consent screen under the default rule in the server's words | `specs/rules.spec.ts` | covered |
 | Activity's downloads saved whole, and in parts past 16 MiB with their manifest | `specs/downloads.spec.ts`; the parts from the enclave's own pages repeated | covered; Safari, a phone, Excel and LibreOffice open (docs/web.md) |
-| No WCAG 2.0 to 2.2 A or AA violation on the main screens, signed out and in, light and dark, contrast measured | `specs/a11y.spec.ts` | covered at desktop size; a phone's width and the admin panel open (docs/accessibility.md) |
+| No WCAG 2.0 to 2.2 A or AA violation on the main screens, signed out and in, light and dark, contrast measured | `specs/a11y.spec.ts`, in Chromium and WebKit; in Firefox the signed-out screens only (its content process crashes under axe on the signed-in ones) | covered at desktop size; Firefox signed in, a phone's width and the admin panel open (docs/accessibility.md) |
 
 ## Public site
 

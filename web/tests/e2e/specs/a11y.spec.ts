@@ -61,7 +61,15 @@ for (const theme of ['light', 'dark'] as const) {
       await check(page, '/sign-up')
     })
 
-    test('signed in: every main screen', async ({ page, context }, info) => {
+    test('signed in: every main screen', async ({ page, context, browserName }, info) => {
+      // Firefox's content process dies (SIGSEGV) in about one run in three while axe analyzes a connection's page or
+      // the consent screen after the screens before them, in Playwright's Firefox (1.65) here and in CI; neither page
+      // alone, analyzed 40 times, does it. Until that is understood these screens are checked in Chromium and WebKit
+      // (docs/accessibility.md, TODO). The signed-out screens run in Firefox too.
+      test.skip(
+        browserName === 'firefox',
+        "Firefox's content process crashes under axe on these screens",
+      )
       test.setTimeout(120_000)
       const vendor = new Vendor(claudeCode, apiResource)
       await vendor.start()
