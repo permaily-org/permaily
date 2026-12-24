@@ -139,6 +139,25 @@ type Fake struct {
 	imap     map[string]*imapFolder
 	validity uint32
 	lists    map[string]*listing
+
+	// unanswered: presence checks complete without their result (Unanswer).
+	unanswered bool
+}
+
+var _ Unanswering = (*Fake)(nil)
+
+// Unanswer makes every presence check complete without its result until
+// restore is called: Evidence then answers no fact, as an adapter must of
+// a provider that left the result out (Unanswering).
+func (f *Fake) Unanswer(testing.TB) (restore func()) {
+	f.mu.Lock()
+	f.unanswered = true
+	f.mu.Unlock()
+	return func() {
+		f.mu.Lock()
+		f.unanswered = false
+		f.mu.Unlock()
+	}
 }
 
 // NewFake is an empty mailbox at a played provider of kind: Graph's with
@@ -1028,6 +1047,9 @@ func (s *source) Evidence(ctx context.Context, sc providers.Scope, occs []provid
 			default:
 				e.Fact, e.Class = providers.FactPresent, f.imapClass(o.Folder)
 			}
+		}
+		if f.unanswered {
+			e = providers.Evidence{Occurrence: o}
 		}
 		out = append(out, e)
 	}

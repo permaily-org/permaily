@@ -35,6 +35,16 @@ type Mailbox interface {
 	Requests() int
 }
 
+// Unanswering is a Mailbox whose played server can complete a presence
+// check without its result: IMAP's UID SEARCH answered by its tagged OK
+// alone. With one, the Contract asks that such an answer is never evidence
+// that a message is gone.
+type Unanswering interface {
+	// Unanswer makes the presence checks after it complete without their
+	// result, until restore is called.
+	Unanswer(tb testing.TB) (restore func())
+}
+
 // Harness makes what the Contract reads: a new, empty played mailbox, and
 // an adapter and a credential that reach it.
 type Harness struct {
@@ -50,7 +60,8 @@ type Harness struct {
 // baseline in the live stream, the same page read twice the same units;
 // Raw's bytes exact, in the buffer it was given and never past it; evidence
 // that tells present, excluded and deleted apart, and a deleted message's
-// Raw ErrNotFound; a lost position ErrReset; an add-only enumeration;
+// Raw ErrNotFound; a presence check completed without its result never
+// evidence (Unanswering); a lost position ErrReset; an add-only enumeration;
 // folders listed and classified; every value within its bounds; every
 // method failing after Close, and Close during a call sending nothing more
 // and answering ErrClosed; and no secret in any error. Every method of
@@ -188,6 +199,29 @@ func Contract(t *testing.T, h Harness) {
 		}
 		if _, err := s.Raw(ctx, gone, make([]byte, 1<<16)); !errors.Is(err, providers.ErrNotFound) {
 			t.Fatalf("a deleted message's raw: %v", err)
+		}
+	})
+
+	t.Run("a missing answer is never evidence", func(t *testing.T) {
+		_, _, m, s, _ := open(t)
+		u, ok := m.(Unanswering)
+		if !ok {
+			t.Skip("the played server cannot leave a result out")
+		}
+		kept := m.Add(t, Message(10), at)
+		gone := m.Add(t, Message(11), at)
+		m.Delete(t, gone)
+		restore := u.Unanswer(t)
+		ev, err := s.Evidence(ctx, m.Scope(), []providers.Occurrence{kept, gone})
+		restore()
+		for _, e := range ev {
+			if e.Fact == providers.FactNotFound {
+				t.Fatalf("an answer without its result is evidence: %+v (%v)", ev, err)
+			}
+		}
+		ev, err = s.Evidence(ctx, m.Scope(), []providers.Occurrence{kept, gone})
+		if err != nil || len(ev) != 2 || ev[0].Fact != providers.FactPresent || ev[1].Fact != providers.FactNotFound {
+			t.Fatalf("answered again: %+v %v", ev, err)
 		}
 	})
 
