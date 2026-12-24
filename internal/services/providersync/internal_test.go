@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/envelope"
 	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
@@ -483,5 +484,149 @@ func TestTheClaimsAnswers(t *testing.T) {
 	w3 := &work{o: o, op: opImport, c: &mailboxes.ProviderClaim{State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredStale}}
 	if err := st3.reject(w3, mailboxes.ClaimGone, ""); !errors.Is(err, sentinel) {
 		t.Fatalf("a rejection whose finish fails: %v", err)
+	}
+}
+
+// stubSource answers a step's provider calls as a test sets them.
+type stubSource struct {
+	providers.Source
+	evidence func([]providers.Occurrence) ([]providers.Evidence, error)
+}
+
+func (s stubSource) Evidence(_ context.Context, _ providers.Scope, os []providers.Occurrence) ([]providers.Evidence, error) {
+	return s.evidence(os)
+}
+
+// boxStep is a step over a real store and a mailbox key, for the entries'
+// own paths.
+func boxStep(t *testing.T, kind contracts.MailboxKind) (*step, *store.Memory) {
+	st := stepOf(t, &stubImporter{})
+	mem := store.NewMemory()
+	st.e.cfg.Entries = mem
+	st.kind = kind
+	st.box = mailboxes.ProviderBox{Box: inbox.Box{MailboxID: "mbx_abcdefghijklmnopqrstuvwxyz", Key: make([]byte, 32)}, Kind: kind}
+	st.sync = &SyncState{V: 1, Kind: kind, Phase: PhaseSyncing}
+	st.syncOK = true
+	return st, mem
+}
+
+func TestTheEntriesOwnPaths(t *testing.T) {
+	st, mem := boxStep(t, contracts.MailboxIMAP)
+	// A fold# deleted as read: gone already is done; one written since
+	// conflicts.
+	f := &foldEntry{key: foldKey("00112233445566778899aabbccddeeff"), c: &FolderCursor{V: 1, Name: "INBOX", UIDValidity: 1}}
+	if err := st.deleteFold(f); err != nil || !f.gone {
+		t.Fatalf("a fold# not there: %v", err)
+	}
+	f = &foldEntry{key: f.key, c: f.c}
+	if err := st.writeFold(f); err != nil {
+		t.Fatal(err)
+	}
+	stale := &foldEntry{key: f.key, c: f.c, version: f.version}
+	if err := st.writeFold(f); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.deleteFold(stale); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("a stale fold# deleted: %v", err)
+	}
+	// A cursor past its codec is refused, never written.
+	big := &foldEntry{key: foldKey("ffeeddccbbaa99887766554433221100"), c: &FolderCursor{V: 1, Name: string(make([]byte, 9000)), UIDValidity: 1}}
+	if err := st.writeFold(big); err == nil {
+		t.Fatal("a cursor past its bound was written")
+	}
+	// An away# entry that opens to no value reads as nothing to decide.
+	key := mailboxes.KeyAway + "p00.11"
+	sealed, _ := envelopeSeal(st, PurposeAway, key, []byte(`{"message":"x"}`))
+	must(t, mem.PutEntry(context.Background(), &store.Entry{Partition: st.partition(), Key: key, Value: sealed}))
+	if ent, a, err := st.readAway(key); err != nil || ent == nil || a != nil {
+		t.Fatalf("an away# entry that does not read: %v %v %v", ent, a, err)
+	}
+	// A sync entry that opens but does not read is lost, at its version.
+	sealed, _ = envelopeSeal(st, PurposeSync, mailboxes.KeySync, []byte(`{"v":2}`))
+	must(t, mem.PutEntry(context.Background(), &store.Entry{Partition: st.partition(), Key: mailboxes.KeySync, Value: sealed}))
+	if found, err := st.readSync(); found || err != nil || st.syncVer == 0 {
+		t.Fatalf("a sync that does not read: %v %v %d", found, err, st.syncVer)
+	}
+	// Folders past MaxFolders are not listed in sync; a folder removed
+	// moves next_folder back.
+	st.list = &providers.FolderList{Complete: true}
+	for i := range providers.MaxFolders + 3 {
+		st.list.Folders = append(st.list.Folders, providers.Folder{ID: string(rune('a'+i%26)) + string(rune('a'+i/26)), Class: providers.ClassIncluded})
+	}
+	st.ps = &pollState{foldKeys: map[string]bool{}}
+	st.sync = &SyncState{V: 1, Kind: contracts.MailboxIMAP, Phase: PhaseSyncing}
+	if _, _, err := st.reconcileFolders(); err != nil || len(st.sync.Folders) != providers.MaxFolders {
+		t.Fatalf("%d folders kept", len(st.sync.Folders))
+	}
+	st.sync.NextFolder = len(st.sync.Folders)
+	st.removeFolder(st.sync.Folders[0].Folder)
+	if st.sync.NextFolder != 0 {
+		t.Fatalf("next_folder %d", st.sync.NextFolder)
+	}
+}
+
+func envelopeSeal(st *step, purpose, key string, plain []byte) ([]byte, error) {
+	return envelope.SealText(st.box.Box.Key, plain, st.aad(purpose, key))
+}
+
+func TestThePhasesEnd(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxGmail)
+	st.sync = &SyncState{V: 1, Kind: contracts.MailboxGmail, Phase: PhaseResyncing}
+	st.maybeEndPhase(true)
+	if st.sync.Phase != PhaseSyncing {
+		t.Fatalf("a resync without its phase before ended in %q", st.sync.Phase)
+	}
+	st.sync = &SyncState{V: 1, Kind: contracts.MailboxGmail, Phase: PhaseResyncing, PhaseBefore: PhaseImporting, Reconcile: &Reconcile{Nonce: "00", StartedAt: time.Now()}}
+	st.maybeEndPhase(false)
+	if st.sync.PhaseBefore != PhaseSyncing {
+		t.Fatalf("a backfill done during a resync left %q to return to", st.sync.PhaseBefore)
+	}
+}
+
+func TestIMAPAnswersOfTheWrongShape(t *testing.T) {
+	o := providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: "INBOX", UIDValidity: 1, UID: 1}
+	for _, answer := range [][]providers.Evidence{{}, {{Occurrence: providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: "INBOX", UIDValidity: 1, UID: 2}}}} {
+		st, _ := boxStep(t, contracts.MailboxIMAP)
+		st.src = stubSource{evidence: func([]providers.Occurrence) ([]providers.Evidence, error) { return answer, nil }}
+		w := &work{o: o, op: opCheck, opened: true, c: &mailboxes.ProviderClaim{State: mailboxes.ClaimChecking}}
+		if err := st.imapChecks([]*work{w}); !errors.Is(err, providers.ErrInvalid) {
+			t.Fatalf("checks of %v: %v", answer, err)
+		}
+		if _, err := st.imapAbsent("INBOX", []mailboxes.ProviderClaim{{Occurrence: o, State: mailboxes.ClaimStored}}); len(answer) == 0 && !errors.Is(err, providers.ErrInvalid) {
+			t.Fatalf("presence of %v: %v", answer, err)
+		}
+		if _, err := st.evidence(nil, providers.Scope{Kind: contracts.MailboxIMAP, Folder: "INBOX"}, o); !errors.Is(err, providers.ErrInvalid) {
+			t.Fatalf("one evidence of %v: %v", answer, err)
+		}
+	}
+}
+
+func TestAnAwayEntryWhoseClaimExpired(t *testing.T) {
+	imp := &listImporter{}
+	st := stepOf(t, imp)
+	st.box = mailboxes.ProviderBox{Box: inbox.Box{MailboxID: "mbx_abcdefghijklmnopqrstuvwxyz", Key: make([]byte, 32)}}
+	a := &awayItem{key: mailboxes.KeyAway + "pab.cd"}
+	if err := st.openAway(a); err != nil || !a.done {
+		t.Fatalf("an entry whose claim expired: %v %+v", err, a)
+	}
+	imp.page = []mailboxes.ProviderClaim{{Key: "seen#pab.ce"}}
+	if c, err := st.claimByKey("seen#pab.cd"); c != nil || err != nil {
+		t.Fatal("another claim's key read as this one's")
+	}
+}
+
+type listImporter struct {
+	mailboxes.Importer
+	page []mailboxes.ProviderClaim
+}
+
+func (l *listImporter) List(context.Context, mailboxes.ProviderBox, string, string, int) ([]mailboxes.ProviderClaim, error) {
+	return l.page, nil
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

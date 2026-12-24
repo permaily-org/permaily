@@ -529,3 +529,19 @@ func TestGmailsUnknownLabelsCost(t *testing.T) {
 		t.Fatalf("without labels %d, with %d: the unknown class did not read the provider", without, with)
 	}
 }
+
+// A history page that names records at or before the cursor passes them;
+// a last page whose historyId is past its records moves the cursor there.
+func TestGmailRecordsBehindTheCursor(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	cursor := readSync(w, a, id).GmailHistory
+	w.hooks.set(func(h *hooks) {
+		h.live = func(src providers.Source, ctx ctxT, r providers.LiveRequest) (providers.Page, error) {
+			return providers.Page{Done: true, Units: []providers.Unit{{ID: strconv.FormatUint(cursor, 10)}}, Head: providers.Position{HistoryID: cursor + 7}}, nil
+		}
+	})
+	w.poll(a, id)
+	if got := readSync(w, a, id).GmailHistory; got != cursor+7 {
+		t.Fatalf("cursor %d, want %d", got, cursor+7)
+	}
+}
