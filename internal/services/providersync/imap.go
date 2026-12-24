@@ -511,6 +511,11 @@ func (st *step) imapMissing(fe *foldEntry, f FolderState) (done, effected bool, 
 	}
 	var held []mailboxes.ProviderClaim
 	for _, c := range page {
+		// A person's delete met here is finished, the walk staying here
+		// while it fails (G5).
+		if err := st.finishPersons(&c); err != nil {
+			return false, false, err
+		}
 		if claimHeld(&c) {
 			held = append(held, c)
 		}
