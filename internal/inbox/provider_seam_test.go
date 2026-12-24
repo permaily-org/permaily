@@ -328,6 +328,27 @@ func TestADeleteWritesOnlyItsOwnImportingClaim(t *testing.T) {
 			}
 		})
 	}
+	// A claim already the person's deletion, or a forwarded one already
+	// stored, is not written again by a delete of a copy still there.
+	for _, k := range []string{"provider", "forwarded"} {
+		w := newWorld(t)
+		key, _ := inbox.ProviderSeenKey(w.b.Key, "gmail", "18c1")
+		key = inbox.KeySeen + key
+		seen := inbox.SeenEntry{State: inbox.SeenStored, Stored: true, Deleted: true, Provider: gm}
+		if k == "forwarded" {
+			key, seen = inbox.KeySeen+strings.Repeat("ef", 32), inbox.SeenEntry{Stored: true}
+		}
+		mid := w.seedClaimed(now.Add(-time.Hour), key, "gmail")
+		seen.Message = mid
+		w.putClaim(key, seen)
+		before, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key)
+		if n, err := w.r.Delete(ctx, w.b, []string{mid}); err != nil || n != 1 {
+			t.Fatalf("%s: %d %v", k, n, err)
+		}
+		if after, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key); after.Version != before.Version {
+			t.Fatalf("%s: written again", k)
+		}
+	}
 	// A mirrored deletion's Delete writes no claim.
 	w := newWorld(t)
 	key, _ := inbox.ProviderSeenKey(w.b.Key, "gmail", "18c1")

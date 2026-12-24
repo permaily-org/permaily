@@ -3,6 +3,7 @@ package mailboxes_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -299,4 +300,34 @@ func TestT61ATakeoverThatFindsTheMarkWritesThePersonsDeletion(t *testing.T) {
 		t.Fatalf("the takeover: %+v %v", cl, err)
 	}
 	c.heldByThePerson(t, o, a.Message)
+}
+
+// The review of #306 (P2), through the real Import: boundaries go-message
+// reads across folds, with white space before the field's colon, or as an
+// encoded word, with a part header past MaxHeaderBytes, are refused as too
+// complex and nothing is stored.
+func TestImportRefusesBoundariesTheParserReadsAcrossFolds(t *testing.T) {
+	for name, ct := range map[string]string{
+		"value folded":       "Content-Type: multipart/mixed; boundary=\r\n b1",
+		"equals folded":      "Content-Type: multipart/mixed; boundary\r\n =b1",
+		"space before colon": "Content-Type : multipart/mixed; boundary=b1",
+		"an encoded word":    `Content-Type: multipart/mixed; boundary="=?utf-8?q?b1?="`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClaims(t)
+			b := c.step(t)
+			raw := "From: a@example.org\r\n" + ct + "\r\n\r\n--b1\r\nX-Pad: " + strings.Repeat("a", inbox.MaxHeaderBytes+10) +
+				"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b1--\r\n"
+			cl, err := c.e.Importer().Claim(ctx, b, gmailMsg("18c1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.e.Importer().Import(ctx, b, cl, mailboxes.ImportMessage{Raw: []byte(raw), Origin: mailboxes.OriginLive}); !errors.Is(err, mailboxes.ErrTooComplex) {
+				t.Fatalf("imported: %v", err)
+			}
+			if len(c.ids()) != 0 {
+				t.Fatal("stored")
+			}
+		})
+	}
 }
