@@ -17,7 +17,7 @@ export function ConsentLayout({
 }) {
   return (
     <main className="flex min-h-svh flex-col xl:flex-row">
-      <div className="w-full max-w-[600px] px-4 pt-6 pb-10 sm:px-8 lg:px-14 lg:pt-7 lg:pb-14 xl:sticky xl:top-0 xl:max-h-svh xl:shrink-0 xl:self-start xl:overflow-y-auto">
+      <div className="w-full max-w-consent px-4 pt-6 pb-10 sm:px-8 lg:px-14 lg:pt-7 lg:pb-14 xl:sticky xl:top-0 xl:max-h-svh xl:shrink-0 xl:self-start xl:overflow-y-auto">
         <header className="flex items-center justify-between gap-4">
           <Logo />
           {mailbox}
@@ -93,7 +93,7 @@ export function Decision({
       <p
         id="decision-note"
         aria-live="polite"
-        className="mt-3.5 max-w-[488px] text-small text-ink-2"
+        className="mt-3.5 max-w-consent-text text-small text-ink-2"
       >
         {note}
       </p>

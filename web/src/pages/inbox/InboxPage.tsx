@@ -468,7 +468,7 @@ function Row({
 }) {
   const subject = message.subject || 'No subject'
   const content = (
-    <span className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-3 @2xl:flex @2xl:items-baseline @2xl:gap-4">
+    <span className="grid min-w-0 grid-cols-inbox-row gap-x-3 @2xl:flex @2xl:items-baseline @2xl:gap-4">
       <span className="truncate font-medium @2xl:w-48 @2xl:shrink-0">
         <bdi>{senderOf(message.from)}</bdi>
       </span>

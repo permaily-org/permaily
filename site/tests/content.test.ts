@@ -56,6 +56,24 @@ describe('built site', () => {
         expect(csp?.getAttribute('content')).toContain("default-src 'self'");
       });
 
+      // The CSP allows no inline style attribute (integrations/csp-inline-hashes.mjs moves the generated ones).
+      it('has no inline style attribute and no CSP exception for one', () => {
+        const policy =
+          doc
+            .querySelector('meta[http-equiv="content-security-policy"]')
+            ?.getAttribute('content') ?? '';
+        expect(policy).not.toContain('unsafe-inline');
+        expect(policy).not.toContain('style-src-attr');
+        const outsideScripts = readFileSync(file, 'utf8').replace(
+          /<(script|style)\b[\s\S]*?<\/\1>/gi,
+          '',
+        );
+        expect(outsideScripts.match(/<[^>]*\sstyle\s*=[^>]*>/gi) ?? []).toEqual([]);
+        expect(doc.querySelectorAll('[style]').map((el) => el.toString().slice(0, 120))).toEqual(
+          [],
+        );
+      });
+
       it('only links to pages that exist', () => {
         for (const a of doc.querySelectorAll('a[href]')) {
           const href = a.getAttribute('href') ?? '';

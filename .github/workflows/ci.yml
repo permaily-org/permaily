@@ -82,7 +82,7 @@ jobs:
           git fetch -q --depth=1 origin "$BASE"
           scripts/check-trust-root-change.sh "origin/$BASE"
       - run: go vet ./... && go vet -tags dev ./...
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.15.0
       - run: golangci-lint run --build-tags dev ./...
@@ -337,10 +337,11 @@ jobs:
       - name: Unit and component tests, with axe and coverage thresholds
         run: bun run test
 
-  # ADR 0030, V63: the consent screen in Chromium, against a played vendor on another site and the API played in the
-  # browser, twice: on the app's dev server (the hand-off's flows), and on the built app behind the enclave's own
-  # router, app host and SPA handler (web/tests/e2e/server: headers, framing, the paths it serves, opening a page
-  # directly). Its own lockfile keeps the web app's dependencies, which Nix hashes, unchanged.
+  # The web app in Chromium, Firefox and WebKit against a dev enclave serving the built app (web/tests/e2e): the
+  # consent screen's hand-off (ADR 0030, V63) with a played vendor on another site, the rules on it, what the enclave's
+  # server decides (headers, framing, the paths it serves), the record's downloads whole and in parts, and axe on the
+  # main screens in both themes. The enclave is built here; it and the browsers run in Playwright's image with no
+  # network but their loopback (run.sh). Its own lockfile keeps the web app's dependencies, which Nix hashes, unchanged.
   web-e2e:
     runs-on: ubuntu-24.04
     steps:
@@ -353,14 +354,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.13
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
       - run: cd web && bun install --frozen-lockfile
       - run: cd web/tests/e2e && bun install --frozen-lockfile && bun run typecheck
-      - run: cd web/tests/e2e && npx playwright install --with-deps chromium
-      - name: The consent screen in Chromium, on the dev server and as the enclave serves it
-        run: cd web/tests/e2e && bun run test
+      - name: The web app in Chromium, Firefox and WebKit, against a dev enclave
+        run: web/tests/e2e/run.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

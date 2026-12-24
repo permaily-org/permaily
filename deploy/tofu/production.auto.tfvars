@@ -12,6 +12,7 @@ release_keys = {
   "v0.21.0" = "5fccae6a9744d136849ab8cb51b08d71795f881389d6c4db50e3b221a3dbb9c2a6a6bfefb197499a48e877e94126cc66"
   "v0.21.1" = "9cc2f8d6eb216cf8af76b12aa9638619eb0540945c8d2e794249446227644f5bc144e23ece800321c0994d413a82122f"
   "v0.22.0" = "24f576252e78615c372e3ab2a7dbeac8fef773b0daa9deb6f7e2a4d24a9eeb39cc1a36bc782d96a05bd1603e954cb54b"
+  "v0.22.1" = "bcdaaafa10a8dfdcf142343b7ed0c3a453f1d8063c0fe402875cfc8eb517149444fbc4012f4c31c2f7a7390f5b70ed47"
 }
 
 # Where senders send SMTP TLS reports: the "TLS reports" mailbox the super admin

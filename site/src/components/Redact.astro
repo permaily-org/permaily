@@ -1,6 +1,6 @@
 ---
 // Text that can be highlighted as shared or covered by a bar as withheld.
-// A demo animates --hl and --bk. The values here are the final state.
+// A demo animates --hl and --bk. The classes here hold the final state, so the CSP needs no inline style.
 interface Props {
   text: string;
   snippet?: string;
@@ -33,14 +33,13 @@ const tail = at >= 0 ? snippet!.slice(at + cut!.text.length) : '';
 ---
 
 <span
-  class:list={['t', { pad }]}
+  class:list={['t', { pad, 'is-hl': highlighted, 'is-bk': withheld }]}
   data-h={subject ? '1' : undefined}
-  style={`--hl:${highlighted ? 1 : 0};--bk:${withheld ? 1 : 0}`}
-  ><span class="tx" style={ghost ? 'visibility:hidden' : undefined}
+  ><span class:list={['tx', { 'is-ghost': ghost }]}
     >{text}{snippet && <span class="snip">{head}{cut && <span class="cut">{cut.text}</span>}{tail}</span>}</span
   ><i class="hb"
     ><span
-      >{text}{snippet && <span class="snip">{head}{cut && <span class="cut" data-cut={cut.app} style={`--cut:${cut.on ? 1 : 0}`}>{cut.text}<i class="cb"></i></span>}{tail}</span>}</span
+      >{text}{snippet && <span class="snip">{head}{cut && <span class:list={['cut', { 'is-on': cut.on }]} data-cut={cut.app}>{cut.text}<i class="cb"></i></span>}{tail}</span>}</span
     ></i
   ><i class="bb"></i></span
 >

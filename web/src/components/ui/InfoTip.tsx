@@ -34,6 +34,7 @@ export function InfoTip({
   }, [open])
 
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: hovering only does what focusing the button does, for a pointer; the wrapper keeps the tip open while the pointer moves onto it (WCAG 1.4.13)
     <span
       className="relative inline-flex align-middle"
       onMouseEnter={() => setOpen(true)}
@@ -63,7 +64,7 @@ export function InfoTip({
         id={id}
         hidden={!open}
         className={cx(
-          'absolute top-full z-30 mt-1.5 w-max max-w-[min(280px,calc(100vw-16px))] rounded-sm bg-ink px-2.5 py-1.5 text-left font-sans text-small font-normal text-paper normal-case',
+          'absolute top-full z-30 mt-1.5 w-max max-w-tip rounded-sm bg-ink px-2.5 py-1.5 text-left font-sans text-small font-normal text-paper normal-case',
           align === 'center' && 'left-1/2 -translate-x-1/2',
           align === 'start' && '-left-1',
           align === 'end' && '-right-1',

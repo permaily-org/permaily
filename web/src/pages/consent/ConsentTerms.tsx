@@ -169,9 +169,9 @@ export function ConsentTerms({
             <MailboxList ids={draft.mailboxes} label={label} />
           </TermRow>
         ) : (
-          <fieldset className="flex items-start gap-4 border-b border-rule py-[11px]">
+          <fieldset className="flex items-start gap-4 border-b border-rule py-2.75">
             <legend className="sr-only">Mailboxes</legend>
-            <div aria-hidden className="w-[84px] shrink-0 text-small text-ink-2">
+            <div aria-hidden className="w-21 shrink-0 text-small text-ink-2">
               Mailboxes
             </div>
             <div className="flex min-w-0 flex-1 flex-col gap-2">

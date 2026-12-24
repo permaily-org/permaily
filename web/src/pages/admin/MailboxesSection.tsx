@@ -285,15 +285,15 @@ export function FindMailbox() {
           found.record ? (
             <dl aria-label="Mailbox found" className="max-w-xl">
               <div className="flex flex-col gap-0.5 border-b border-rule py-2 sm:flex-row sm:gap-4">
-                <dt className="text-small text-ink-2 sm:w-[116px]">Mailbox</dt>
+                <dt className="text-small text-ink-2 sm:w-29">Mailbox</dt>
                 <dd className="wrap-anywhere font-mono text-small">{found.record.id}</dd>
               </div>
               <div className="flex flex-col gap-0.5 border-b border-rule py-2 sm:flex-row sm:gap-4">
-                <dt className="text-small text-ink-2 sm:w-[116px]">State</dt>
+                <dt className="text-small text-ink-2 sm:w-29">State</dt>
                 <dd className="text-small">{mailboxStateWords(found.record)}</dd>
               </div>
               <div className="flex flex-col gap-0.5 border-b border-rule py-2 sm:flex-row sm:gap-4">
-                <dt className="text-small text-ink-2 sm:w-[116px]">Account</dt>
+                <dt className="text-small text-ink-2 sm:w-29">Account</dt>
                 <dd>
                   <Link
                     to={`/admin/accounts/${encodeURIComponent(found.record.account)}`}

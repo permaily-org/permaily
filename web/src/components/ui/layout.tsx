@@ -64,8 +64,8 @@ export function TermRow({
   action?: ReactNode
 }) {
   return (
-    <div className="flex items-center gap-4 border-b border-rule py-[11px]">
-      <div className="w-[84px] shrink-0 text-small text-ink-2">{label}</div>
+    <div className="flex items-center gap-4 border-b border-rule py-2.75">
+      <div className="w-21 shrink-0 text-small text-ink-2">{label}</div>
       <div className="flex min-w-0 flex-1 items-center justify-between gap-2.5">
         <div className="min-w-0 text-body">{children}</div>
         {action}
