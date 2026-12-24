@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/mdlayher/vsock"
 )
 
 // HostCredentials fetches the parent instance role's AWS credentials from
@@ -34,7 +33,7 @@ type HostCredentialsResponse struct {
 func (h HostCredentials) Retrieve(ctx context.Context) (aws.Credentials, error) {
 	dial := h.Dial
 	if dial == nil {
-		dial = func(ctx context.Context) (net.Conn, error) { return vsock.DialContext(ctx, HostCID, h.Port, nil) }
+		dial = func(ctx context.Context) (net.Conn, error) { return dialHost(ctx, h.Port) }
 	}
 	client := &http.Client{
 		Timeout: 10 * time.Second,

@@ -76,7 +76,7 @@ export function Sessions({
         {sessions.length === 1 ? '1 device signed in' : `${sessions.length} devices signed in`}
       </SettingRow>
       {reviewing && (
-        <div id="session-list" className="border-b border-rule py-1.5 sm:pl-[132px]">
+        <div id="session-list" className="border-b border-rule py-1.5 sm:pl-33">
           <ul>
             {ordered.map((session) => {
               const device = describeDevice(session.device)

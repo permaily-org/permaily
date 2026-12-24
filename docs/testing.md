@@ -85,7 +85,7 @@ Coverage per Go package is in `scripts/coverage-thresholds.txt`, set to the meas
 
 | Package | Threshold | Measured 2026-11-10 |
 |---|---|---|
-| `pkg/attestation` | 85 (target 95) | 85.5 |
+| `pkg/attestation` | 99 | 99.0 (2026-12-24); what is left cannot fail: `crypto/rand.Read`, encoding the Sig_structure, and a TLS state without a certificate after STARTTLS |
 | `pkg/kmspolicy` | 99 | 99.0 |
 | `pkg/certwatch` | 99 | 99.0 |
 | `pkg/provenance` | 99 | 99.4 |
@@ -94,7 +94,8 @@ Coverage per Go package is in `scripts/coverage-thresholds.txt`, set to the meas
 | `internal/httpapi` | 98 | 98.4 (2026-11-15, with the model's routes) |
 | `internal/webui` | 75 | 75.0 |
 | `internal/hostproxy` | 77 | 77.2 (2026-11-12) |
-| `internal/enclave` | 87 | 87.7 |
+| `internal/enclave` | 96 | 96.5 without a vsock loopback, 98.3 with one (2026-12-24) |
+| `cmd/permaily-host` | 33 | 33.8 without a vsock loopback (its flags), 83.8 with one (2026-12-24) |
 | `internal/envelope` | 97 | 97.0 (2026-11-12) |
 | `internal/keys` | 89 (target 95) | 89.9 (2026-11-12) |
 | `internal/inbox` | 97 | 97.3 (2026-11-12, after PR #92's code review) |
@@ -133,8 +134,8 @@ Mutation testing of `pkg/attestation` (gremlins 0.6.0, 2026-11-09): efficacy 100
 ## TODO
 
 - [x] `internal/tlsacme`: issuance and renewal tested against a local ACME server (Pebble) in CI. The TLS-ALPN-01 answer itself is only exercised by real deployments, because Pebble runs with every challenge accepted.
-- [ ] `internal/enclave` and `cmd/*`: test the vsock paths with a loopback vsock in CI or a fake listener (the log sink is tested over TCP).
-- [ ] Raise `pkg/attestation` coverage to 95% (covers the 23 mutants not reached today).
+- [x] `internal/enclave` and `cmd/*`: the vsock paths over a loopback vsock (context ID 1) where the kernel offers one, skipped where it does not. `internal/enclave/vsock_test.go`: `Listen` on a port by number, and with the parent's context ID replaced by the loopback's (`dialVsock`, the one dial every client of the parent now goes through), the egress client through a CONNECT proxy to an HTTPS host, the webhooks' dial, the credentials and the log sink; over TCP, whatever the kernel, which port the credentials and the log sink dial. `cmd/permaily-host/main_test.go`: `run` (what `main` was) with `-enclave-cid 1`: a public TCP port forwarded to the enclave's vsock port, the allowlisted proxy (a target on the list tunnelled, one off it refused), the vendor egress refusing a name that is not public, the credentials from a fake IMDS, the enclave's log lines, everything closed when its context ends or a port is taken, and wrong flags (exit code 2). Not covered: `cmd/permaily-enclave`'s `newPlatform` and `logOutput`, which open the NSM device first; the dial of context ID 3 itself (`TestHostCIDIsTheNitroParent` pins the constant). Breaking each on purpose (a port, a context ID, the allowlist, the vendor egress's handler, the IMDS, where log lines go, closing on return, exit codes) failed these tests; one mutant lived: a forwarded port that cannot be listened on, ignored, still exits 1 when a later listen fails.
+- [x] Raise `pkg/attestation` coverage to 95%: 99.0% (from 89.8%). `refusals_test.go` builds documents field by field on a chain of its own and refuses each broken part by its sentinel and the words of its check (CBOR and COSE, the algorithm, mandatory fields, certificates that do not parse, an Ed25519 or a valid P-256 signing key, a signature of 95 or 97 bytes, another key, an unsigned protected header, a timestamp past int64 or in the future, a bundle that starts elsewhere, a stray or foreign intermediate, a leaf out of its validity at the document's time, nonce, user data, PCRs missing, short, alone zero or unexpected), accepts PCRs that only begin or end with a zero byte and a chain valid at the document's time; `remote_refusals_test.go` refuses a replayed document, plain HTTP, an error status, a body that is not the answer, and a truncated `/status`, and an MX that refuses EHLO; `root_internal_test.go` makes a corrupt embedded root panic. 56 mutants by hand, one check at a time: every one is killed by the new tests but two: user data not bound (killed by the MITM test already there) and the root also given as an intermediate (equivalent).
 - [x] A real attestation document captured from the first deployment, committed as a fixture (`pkg/attestation/testdata`), verified in `TestVerifyRealDocument`.
 - [x] Web app tests (Vitest + Testing Library, axe per component): `web/tests/`, 395 tests. Twenty changes that break the code on purpose (any address taken by `leaveFor`, any reason or provider taken from the address, an invitation left in storage, focus not moved, and others) each failed at least one test.
 - [ ] Web app tests in a real browser (Playwright, both themes, contrast), once a dev enclave serves the app in CI: see [accessibility.md](accessibility.md).

@@ -108,7 +108,7 @@ export function RuleEditorPage() {
       <div className={pagePadding}>
         <BackToRules />
         <Headline className="mt-3">{id === 'new' ? 'New rule' : 'Rule'}</Headline>
-        <div className="mt-6 max-w-[880px]">
+        <div className="mt-6 max-w-page">
           <LoadState failure={failure} what="Your rules" onRetry={() => void load()} />
         </div>
       </div>
@@ -279,7 +279,7 @@ function Editor({
         <bdi>{title}</bdi>
       </h1>
 
-      <div className="mt-6 flex max-w-[720px] flex-col gap-8">
+      <div className="mt-6 flex max-w-rule-form flex-col gap-8">
         {rule?.model_off && <ModelOffNotice />}
         {changedElsewhere && (
           <Notice title="This rule was changed in another window.">
@@ -318,7 +318,7 @@ function Editor({
             onChange={(event) => set('name', event.target.value)}
             placeholder="Home address"
             className={cx(
-              'w-full max-w-[420px] rounded-sm border border-rule bg-transparent px-2.5 py-1.5 text-body placeholder:text-ink-3 hover:border-ink',
+              'w-full max-w-field rounded-sm border border-rule bg-transparent px-2.5 py-1.5 text-body placeholder:text-ink-3 hover:border-ink',
               focusRing,
             )}
           />
@@ -706,7 +706,7 @@ function Topics({ topics, onChange }: { topics: string[]; onChange: (t: string[]
               }
             }}
             className={cx(
-              'h-[30px] w-64 rounded-sm border border-rule bg-transparent px-2 text-small placeholder:text-ink-3 hover:border-ink',
+              'h-7.5 w-64 rounded-sm border border-rule bg-transparent px-2 text-small placeholder:text-ink-3 hover:border-ink',
               focusRing,
             )}
           />
@@ -825,7 +825,7 @@ function Radio({
         name={name}
         checked={checked}
         onChange={onChange}
-        className={cx('mt-1 size-[16px] shrink-0 accent-ink', focusRing)}
+        className={cx('mt-1 size-4 shrink-0 accent-ink', focusRing)}
       />
       <span className="min-w-0 flex-1">{label}</span>
     </label>

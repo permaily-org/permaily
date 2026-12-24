@@ -273,7 +273,7 @@ Designed in ADR 0026, "Showing a message's HTML", built by its fifth pull reques
 | Criterion | Evidence | Status |
 |---|---|---|
 | Every page has language, title, description, one h1, canonical | `site/tests/content.test.ts` | covered |
-| Every page ships a strict CSP | `site/tests/content.test.ts`, `site/e2e/a11y.spec.ts` (no violations) | covered |
+| Every page ships a strict CSP | `site/tests/content.test.ts` (no `'unsafe-inline'`, no inline style attribute), `site/tests/csp.test.ts`, `site/e2e/a11y.spec.ts` (no violations) | covered |
 | No WCAG 2.2 AA violations, light and dark, desktop and mobile | `site/e2e/a11y.spec.ts` | covered |
 | Internal links resolve | `site/tests/content.test.ts` | covered |
 | The footer never shows an example hash as the real build | `site/tests/content.test.ts` | covered |

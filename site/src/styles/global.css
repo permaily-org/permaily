@@ -426,11 +426,24 @@ textarea {
   --px: 6px;
 }
 
+/* The final state a demo plays up to: shared, withheld, or both. */
+.t.is-hl {
+  --hl: 1;
+}
+
+.t.is-bk {
+  --bk: 1;
+}
+
 .t > .tx {
   position: relative;
   display: inline-block;
   padding-inline: var(--px);
   clip-path: inset(-4px -4px -4px calc(var(--bk) * 100%));
+}
+
+.t > .tx.is-ghost {
+  visibility: hidden;
 }
 
 .t > .hb {
@@ -470,6 +483,10 @@ textarea {
 /* Part of a shared email held back on its own: a bar inside the highlight. */
 .cut {
   position: relative;
+}
+
+.cut.is-on {
+  --cut: 1;
 }
 
 .cut > .cb {

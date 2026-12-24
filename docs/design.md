@@ -48,7 +48,7 @@ The one exception to the tokens. A button that signs in with a provider shows th
 
 ## Checks
 
-`scripts/check-design-system.ts` (part of `make check`) fails on raw color values outside `packages/ui/colors.css` and the providers' marks, on a colour in the mail's templates that is not a token's value, (the `.tsx` and `.css` files directly in `web/src/components/brands/`), and on em dashes used as punctuation in copy. It first runs fixed cases that show the exception lets nothing else through: a colour anywhere else in the app, in a folder below `brands/` or next to it, or in the site still fails. A line containing `design-check-ignore` is skipped.
+`scripts/check-design-system.ts` (part of `make check`) fails on raw color values outside `packages/ui/colors.css` and the providers' marks, on a colour in the mail's templates that is not a token's value, (the `.tsx` and `.css` files directly in `web/src/components/brands/`), on em dashes used as punctuation in copy, and in the web app on arbitrary Tailwind values (`p-[13px]`: use a token of `web/src/styles/index.css`) and inline `style={{...}}`. It first runs fixed cases that show the exception lets nothing else through: a colour anywhere else in the app, in a folder below `brands/` or next to it, or in the site still fails. A line containing `design-check-ignore` is skipped.
 
 ## F2 wording review (2026-12-12)
 
@@ -64,6 +64,6 @@ The review covered the account, forwarding, inbox, consent, connection, rule and
 
 - [ ] Look at the mail in real clients: Gmail (web, Android, iOS, which invert colours on their own), Apple Mail, Outlook for Windows and Outlook.com. Only Chromium was tried (ADR 0025).
 
-- [ ] Replace the arbitrary Tailwind values in the web app (`p-[13px]`, `w-[80px]`, about 100 today) with theme tokens, then make the rule an error. List them with `bun scripts/check-design-system.ts --warnings`.
-- [ ] Remove the inline `style={{...}}` uses in the web app (8 today), then make the rule an error.
+- [x] Replace the arbitrary Tailwind values in the web app (`p-[13px]`, `w-[80px]`, about 100 today) with theme tokens, then make the rule an error. List them with `bun scripts/check-design-system.ts --warnings`. Done 2026-12-24: whole pixels use the spacing scale (`py-2.75` is 11px), and the rest are named in `web/src/styles/index.css` (the layout's measures such as `max-w-page`, grid templates, `rounded-xs`, `leading-button`); the rendered sizes did not change.
+- [x] Remove the inline `style={{...}}` uses in the web app (8 today), then make the rule an error. Done 2026-12-24: the last one, the redaction bar's size (`Bar`), is now the attributes of an SVG.
 - [ ] Confirm the dark value of `--bar`: the web app used `#65665d` and the site `#3c3d37`; `packages/ui/colors.css` now uses `#65665d` for both.

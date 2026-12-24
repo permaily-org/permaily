@@ -66,7 +66,7 @@ const extra = [
       {basic.map((row) => <div class="tr"><span>{row.field}</span><span>{row.value}</span><span class="ty">{row.type}</span></div>)}
       {
         extra.map((row) => (
-          <div class="tr new" data-new style="--w:1">
+          <div class="tr new" data-new>
             <div class="in"><span>{row.field}</span><span>{row.value}</span><span>{row.type}</span></div>
           </div>
         ))
@@ -74,7 +74,7 @@ const extra = [
     </div>
   </div>
   <div class="tok-meter">
-    <div class="blocks" aria-hidden="true"><i style="--f:1"></i><i data-b style="--f:1"></i><i data-b style="--f:1"></i></div>
+    <div class="blocks" aria-hidden="true"><i></i><i data-b></i><i data-b></i></div>
     <div class="tm-n"><b data-n>3</b> <span data-tk>tokens</span> per email</div>
     <div class="tm-p">1 million emails cost <b data-p>$0.03</b></div>
     <button class="demo-ctl">Replay</button>

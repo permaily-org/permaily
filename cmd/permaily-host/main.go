@@ -9,8 +9,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -75,39 +77,53 @@ func uint32Flag(dst *uint32) func(string) error {
 }
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdout, slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	stop()
+	os.Exit(code)
+}
+
+// run is the host until ctx is done, or until one of its parts fails:
+// it answers the exit code, 2 for a wrong flag. The enclave's log lines
+// go to out.
+func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) int {
 	var (
+		fs         = flag.NewFlagSet("permaily-host", flag.ContinueOnError)
 		cid        = uint32(16)
-		forwards   = flag.String("forward", ":443=443,:25=25", "comma-separated tcp-listen-addr=enclave-vsock-port pairs")
+		forwards   = fs.String("forward", ":443=443,:25=25", "comma-separated tcp-listen-addr=enclave-vsock-port pairs")
 		egressPort = uint32(8000)
-		allow      = flag.String("egress-allow", strings.Join(defaultEgress, ","), "comma-separated host:port targets the enclave may reach")
+		allow      = fs.String("egress-allow", strings.Join(defaultEgress, ","), "comma-separated host:port targets the enclave may reach")
 		credsPort  = uint32(8002)
-		imds       = flag.String("imds", "http://169.254.169.254", "instance metadata endpoint")
+		imds       = fs.String("imds", "http://169.254.169.254", "instance metadata endpoint")
 		logPort    = uint32(8003)
 		vendorPort = uint32(8004)
 	)
-	flag.Func("log-port", "vsock port that receives the enclave's log lines; 0 disables (default 8003)", uint32Flag(&logPort))
-	flag.Func("credentials-port", "vsock port serving the instance role credentials to the enclave (default 8002)", uint32Flag(&credsPort))
-	flag.Func("enclave-cid", "vsock context ID of the enclave (default 16)", uint32Flag(&cid))
-	flag.Func("egress-port", "vsock port for the enclave's CONNECT proxy (default 8000)", uint32Flag(&egressPort))
-	flag.Func("vendor-egress-port", "vsock port for the vendor egress, the CONNECT proxy to any public name on 443 for vendors' documents (default 8004)", uint32Flag(&vendorPort))
-	flag.Parse()
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	fs.Func("log-port", "vsock port that receives the enclave's log lines; 0 disables (default 8003)", uint32Flag(&logPort))
+	fs.Func("credentials-port", "vsock port serving the instance role credentials to the enclave (default 8002)", uint32Flag(&credsPort))
+	fs.Func("enclave-cid", "vsock context ID of the enclave (default 16)", uint32Flag(&cid))
+	fs.Func("egress-port", "vsock port for the enclave's CONNECT proxy (default 8000)", uint32Flag(&egressPort))
+	fs.Func("vendor-egress-port", "vsock port for the vendor egress, the CONNECT proxy to any public name on 443 for vendors' documents (default 8004)", uint32Flag(&vendorPort))
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	errc := make(chan error, 8)
 	for _, pair := range strings.Split(*forwards, ",") {
 		addr, portStr, ok := strings.Cut(pair, "=")
 		var port uint32
 		if _, err := fmt.Sscan(portStr, &port); !ok || err != nil {
 			log.Error("invalid -forward entry", "entry", pair)
-			os.Exit(2)
+			return 2
 		}
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			log.Error("listen", "addr", addr, "err", err)
-			os.Exit(1)
+			return 1
 		}
 		// SMTP is the one port where how many connections one sender holds
 		// is limited here (ADR 0026, "Admission").
@@ -126,7 +142,7 @@ func main() {
 	vl, err := vsock.Listen(egressPort, nil)
 	if err != nil {
 		log.Error("egress listen", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	allowList := strings.Split(*allow, ",")
 	log.Info("egress proxy", "vsock_port", egressPort, "allow", allowList)
@@ -134,6 +150,7 @@ func main() {
 		Handler:           &hostproxy.ConnectProxy{Allow: allowList, Log: log},
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	defer srv.Close()
 	go func() { errc <- srv.Serve(vl) }()
 
 	// The vendor egress (ADR 0030): any public name on 443, apart from the
@@ -141,41 +158,41 @@ func main() {
 	pl, err := vsock.Listen(vendorPort, nil)
 	if err != nil {
 		log.Error("vendor egress listen", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	log.Info("vendor egress proxy", "vsock_port", vendorPort)
 	vendorSrv := &http.Server{
 		Handler:           &hostproxy.PublicProxy{Log: log},
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	defer vendorSrv.Close()
 	go func() { errc <- vendorSrv.Serve(pl) }()
 
 	cl, err := vsock.Listen(credsPort, nil)
 	if err != nil {
 		log.Error("credentials listen", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	log.Info("credentials endpoint", "vsock_port", credsPort)
 	credSrv := &http.Server{Handler: &hostproxy.Credentials{IMDS: *imds}, ReadHeaderTimeout: 10 * time.Second}
+	defer credSrv.Close()
 	go func() { errc <- credSrv.Serve(cl) }()
 
 	if logPort != 0 {
 		ll, err := vsock.Listen(logPort, nil)
 		if err != nil {
 			log.Error("log listen", "err", err)
-			os.Exit(1)
+			return 1
 		}
 		log.Info("enclave logs", "vsock_port", logPort)
-		go func() { errc <- hostproxy.Logs(ctx, ll, os.Stdout) }()
+		go func() { errc <- hostproxy.Logs(ctx, ll, out) }()
 	}
 
 	select {
 	case <-ctx.Done():
-		_ = srv.Close()
-		_ = vendorSrv.Close()
-		_ = credSrv.Close()
+		return 0
 	case err := <-errc:
 		log.Error("stopped", "err", err)
-		os.Exit(1)
+		return 1
 	}
 }

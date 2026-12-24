@@ -37,13 +37,13 @@ const after = [
     </div>
     <div class="code" aria-hidden="true">
       <div class="swap">
-        <div class="old" style="opacity:0">
+        <div class="old">
           {before.map((line) => <span class="cl"><Redact text={line} withheld /></span>)}
         </div>
         <div>
           {
             after.map((line) => (
-              <span class="cl new" style="--w:1">
+              <span class="cl new">
                 {line.startsWith('//') ? <span class="c">{line}</span> : line}
               </span>
             ))
@@ -59,8 +59,8 @@ const after = [
       <span class="lbl">What you receive</span>
       <div class="count"><span class="mk" data-count>47</span> of 12,304 emails</div>
       <div class="q">
-        <span data-q="a" style="--o:0">Your LLM reads all of them to find what matters.</span>
-        <span data-q="b" style="--o:1">Only the 47 that matter, as typed fields. No LLM needed.</span>
+        <span data-q="a">Your LLM reads all of them to find what matters.</span>
+        <span data-q="b">Only the 47 that matter, as typed fields. No LLM needed.</span>
       </div>
       <div class="kvs">
         <span class="kvh">For 1,000 mailboxes</span>
@@ -116,8 +116,13 @@ const after = [
     grid-area: 1 / 1;
   }
 
+  /* The HTML holds the final state: the new code shown, the old code faded out. The script plays the change up to it. */
+  .code .old {
+    opacity: 0;
+  }
+
   .code .new {
-    clip-path: inset(-4px calc((1 - var(--w, 0)) * 100%) -4px 0);
+    clip-path: inset(-4px calc((1 - var(--w, 1)) * 100%) -4px 0);
   }
 
   .maintain {
@@ -171,6 +176,10 @@ const after = [
     font-size: var(--text-title);
     line-height: var(--leading-body);
     opacity: var(--o, 1);
+  }
+
+  .cost .q > [data-q='a'] {
+    --o: 0;
   }
 
   .kvs {

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { frameLabel } from '../../../src/pages/inbox/MessageFrame.tsx'
@@ -90,8 +92,10 @@ describe('32: the switch, the notes, the labels', () => {
     showing(messageOf({ html: htmlOf() }))
     await open(path)
     await screen.findByRole('heading', { level: 1, name: 'Dinner on Friday' })
-    const column = frame()?.closest('.max-w-\\[760px\\]')
+    const column = frame()?.closest('.max-w-message')
     expect(column).toBeTruthy()
+    const theme = readFileSync(join(import.meta.dirname, '../../../src/styles/index.css'), 'utf8')
+    expect(theme).toContain('--container-message: 760px;')
     expect(column?.contains(screen.getByText(frameLabel))).toBe(true)
     expect(column?.className).toContain('w-full')
     expect(column?.className).not.toContain('mx-auto')

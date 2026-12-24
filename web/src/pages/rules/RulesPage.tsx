@@ -56,7 +56,7 @@ export function RulesPage() {
     return (
       <div className={pagePadding}>
         <Headline>Rules</Headline>
-        <div className="mt-6 max-w-[880px]">
+        <div className="mt-6 max-w-page">
           <LoadState failure={failure} what="Your rules" onRetry={() => void load()} />
         </div>
       </div>
@@ -143,11 +143,11 @@ export function RulesPage() {
       <p role="status" className="sr-only">
         {said}
       </p>
-      <p role="alert" className="mt-3 max-w-[560px] text-small text-danger empty:hidden">
+      <p role="alert" className="mt-3 max-w-alert text-small text-danger empty:hidden">
         {error}
       </p>
 
-      <div className="mt-6 flex max-w-[880px] flex-col gap-9">
+      <div className="mt-6 flex max-w-page flex-col gap-9">
         {!agreed && (
           <div className="flex flex-col gap-3">
             <p className="text-small text-ink-2">

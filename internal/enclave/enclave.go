@@ -30,10 +30,16 @@ func Listen(port uint32) (net.Listener, error) {
 	return vsock.Listen(port, nil)
 }
 
-// dialHost connects to the parent instance on a vsock port; tests replace
-// it to see which port a client dials.
-var dialHost = func(ctx context.Context, port uint32) (net.Conn, error) {
-	return vsock.DialContext(ctx, HostCID, port, nil)
+// dialHost connects to the parent instance on a vsock port. Every dial of
+// the parent goes through it; tests replace it to see which port a client
+// dials, or with dialVsock of the loopback context ID.
+var dialHost = dialVsock(HostCID)
+
+// dialVsock dials vsock ports of context ID cid.
+func dialVsock(cid uint32) func(ctx context.Context, port uint32) (net.Conn, error) {
+	return func(ctx context.Context, port uint32) (net.Conn, error) {
+		return vsock.DialContext(ctx, cid, port, nil)
+	}
 }
 
 // EgressClient returns an HTTP client whose connections go through the host's
