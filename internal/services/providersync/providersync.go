@@ -392,6 +392,13 @@ type FolderCursor struct {
 	// never stopped by the history bounds (T36).
 	Reset bool       `json:"reset,omitempty"`
 	Unit  *UnitStart `json:"unit,omitempty"`
+	// PresenceAfter is where an IMAP presence pass cut by time resumes,
+	// and MissingAfter a vanished folder's walk of its claims, MissingHeld
+	// whether that walk has met a held claim: a folder is dropped only
+	// after a whole walk met none (F9).
+	PresenceAfter string `json:"presence_after,omitempty"`
+	MissingAfter  string `json:"missing_after,omitempty"`
+	MissingHeld   bool   `json:"missing_held,omitempty"`
 	// GoneIn is, on a Graph folder marked gone, the nonce of the
 	// reconciliation the mark was written for: a marked folder whose
 	// reconciliation is not the one running (a cut between the mark and
@@ -515,10 +522,12 @@ func (c *FolderCursor) Check() error {
 		ok = ok && (providers.Position{Link: c.Delta}).Check(contracts.MailboxOutlook) == nil &&
 			(providers.Position{Link: c.Backfill}).Check(contracts.MailboxOutlook) == nil &&
 			(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: c.FolderID}).Check() == nil && !c.BackfillDone && !c.Reset &&
-			(c.GoneIn == "" || (c.Role == "gone" && hexOf(c.GoneIn, 16)))
+			(c.GoneIn == "" || (c.Role == "gone" && hexOf(c.GoneIn, 16))) &&
+			c.PresenceAfter == "" && c.MissingAfter == "" && !c.MissingHeld
 	} else {
 		ok = ok && (providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: c.Name, UIDValidity: c.UIDValidity, UID: 1}).Check() == nil &&
-			c.UIDNext >= c.BaselineUIDNext && c.Backlog <= c.BaselineUIDNext && c.GoneIn == ""
+			c.UIDNext >= c.BaselineUIDNext && c.Backlog <= c.BaselineUIDNext && c.GoneIn == "" &&
+			keyShape(c.PresenceAfter) && keyShape(c.MissingAfter)
 	}
 	if !ok {
 		return ErrCodec

@@ -47,8 +47,15 @@ func (st *step) runIMAP() (bool, error) {
 	if err := st.reincludeIMAP(); err != nil {
 		return false, err
 	}
+	// The rotation moves on after every visit, a bounded slice of a
+	// backlog included, so no folder's backlog holds the others (F10); a
+	// folder is settled for this poll once a visit leaves it nothing to do
+	// (or waiting), and a poll settles at most FoldersPerPoll of them.
 	most := min(FoldersPerPoll, len(st.sync.Folders))
-	for st.ps.visited < most {
+	if st.ps.settled == nil {
+		st.ps.settled = map[string]bool{}
+	}
+	for skipped := 0; len(st.ps.settled) < most; {
 		if !st.mayStart() {
 			return false, nil
 		}
@@ -56,21 +63,23 @@ func (st *step) runIMAP() (bool, error) {
 		n := len(st.sync.Folders)
 		at := st.sync.NextFolder % max(n, 1)
 		f := st.sync.Folders[at]
+		st.sync.NextFolder = (at + 1) % max(n, 1)
+		st.dirty = true
 		st.mu.Unlock()
+		if st.ps.settled[f.Folder] {
+			if skipped++; skipped >= n {
+				break
+			}
+			continue
+		}
+		skipped = 0
 		done, effected, err := st.imapVisit(f)
 		if err != nil {
 			return false, err
 		}
-		if effected && !done {
-			return true, nil
+		if done || !effected {
+			st.ps.settled[f.Folder] = true
 		}
-		st.mu.Lock()
-		if len(st.sync.Folders) > 0 {
-			st.sync.NextFolder = (at + 1) % len(st.sync.Folders)
-		}
-		st.dirty = true
-		st.mu.Unlock()
-		st.ps.visited++
 		if effected {
 			return true, nil
 		}
@@ -367,7 +376,8 @@ func (st *step) imapReset(fe *foldEntry) error {
 // nothing.
 func (st *step) imapPresence(fe *foldEntry) (done, effected bool, err error) {
 	prefix := providers.IMAPScope(fe.c.Name, fe.c.UIDValidity)
-	after := ""
+	// A pass cut by time resumes after the last page it decided (F9).
+	after := fe.c.PresenceAfter
 	for {
 		if !st.mayStart() {
 			return false, effected, nil
@@ -393,11 +403,13 @@ func (st *step) imapPresence(fe *foldEntry) (done, effected bool, err error) {
 			effected = effected || gone > 0
 		}
 		if len(page) < ClaimPage {
-			fe.c.PresenceCheckedAt = st.e.now()
+			fe.c.PresenceCheckedAt, fe.c.PresenceAfter = st.e.now(), ""
 			fe.dirty = true
 			return true, effected, nil
 		}
 		after = page[len(page)-1].Key
+		fe.c.PresenceAfter = after
+		fe.dirty = true
 	}
 }
 
@@ -409,7 +421,10 @@ func (st *step) imapPresence(fe *foldEntry) (done, effected bool, err error) {
 // its copy readable.
 func (st *step) settleClaims(cs []mailboxes.ProviderClaim) error {
 	for _, c := range cs {
-		st.finishPersons(&c)
+		if err := st.finishPersons(&c); err != nil {
+			// Owed: the pass that listed it runs again.
+			return err
+		}
 		if c.State == mailboxes.ClaimStored || !claimHeld(&c) {
 			continue
 		}
@@ -485,8 +500,12 @@ func (st *step) imapMissing(fe *foldEntry, f FolderState) (done, effected bool, 
 	if now.Sub(fe.c.MissingSince) < MissingFor {
 		return true, false, nil
 	}
+	// The walk of the folder's claims goes on from where it stopped, a
+	// page a visit; the folder goes only once a whole walk met no held
+	// claim (F9).
 	prefix := providers.IMAPScope(fe.c.Name, fe.c.UIDValidity)
-	page, err := st.e.cfg.Importer.List(st.ctx, st.box, prefix, "", ClaimPage)
+	from := fe.c.MissingAfter
+	page, err := st.e.cfg.Importer.List(st.ctx, st.box, prefix, from, ClaimPage)
 	if err != nil {
 		return false, false, err
 	}
@@ -496,7 +515,15 @@ func (st *step) imapMissing(fe *foldEntry, f FolderState) (done, effected bool, 
 			held = append(held, c)
 		}
 	}
-	if len(held) == 0 {
+	walked := len(page) < ClaimPage
+	sawHeld := fe.c.MissingHeld || len(held) > 0
+	if walked {
+		fe.c.MissingAfter, fe.c.MissingHeld = "", false
+	} else {
+		fe.c.MissingAfter, fe.c.MissingHeld = page[len(page)-1].Key, sawHeld
+	}
+	fe.dirty = true
+	if walked && !sawHeld {
 		if err := st.deleteFold(fe); err != nil {
 			if errors.Is(err, store.ErrConflict) {
 				return true, false, nil
@@ -517,10 +544,10 @@ func (st *step) imapMissing(fe *foldEntry, f FolderState) (done, effected bool, 
 		}
 	}
 	if len(stored) == 0 || !st.mayStart() {
-		return true, false, nil
+		return walked, !walked, nil
 	}
 	n, err := st.imapAbsent(fe.c.Name, stored)
-	return true, n > 0, err
+	return walked, n > 0 || !walked, err
 }
 
 // imapBackfillsDone says every included folder with a cursor has listed its

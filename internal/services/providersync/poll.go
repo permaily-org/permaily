@@ -46,6 +46,8 @@ type pollState struct {
 	list     *providers.FolderList
 	foldKeys map[string]bool
 	visited  int
+	// settled are the IMAP folders this poll left nothing to do (F10).
+	settled map[string]bool
 }
 
 // poll is one poll of a mailbox under its lease (ADR 0042, "The lease",

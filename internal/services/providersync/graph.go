@@ -641,13 +641,19 @@ func (st *step) openAway(a *awayItem) error {
 		return nil
 	}
 	a.w = &work{o: c.Occurrence, op: opAway, pass: passAway}
-	st.finishPersons(c)
+	if err := st.finishPersons(c); err != nil {
+		return errWait
+	}
 	if !claimHeld(c) {
 		ent, v, err := st.readAway(a.key)
 		if err != nil {
 			return err
 		}
-		if ent != nil && (v == nil || v.Message == c.Message || c.State == mailboxes.ClaimExcluded) {
+		// Only an entry naming the very copy whose claim ended (or one
+		// that does not open) is cleaned: one naming another copy may be
+		// a restore's, written before its claim goes back stored (F7);
+		// such an entry expires with its claim.
+		if ent != nil && (v == nil || v.Message == c.Message) {
 			if err := st.deleteAway(ent); err != nil {
 				return err
 			}

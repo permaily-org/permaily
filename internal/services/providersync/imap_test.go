@@ -319,7 +319,11 @@ func TestT123AnIMAPRangeHalved(t *testing.T) {
 	var limits []int
 	w.hooks.set(func(h *hooks) {
 		h.live = func(src providers.Source, ctx ctxT, r providers.LiveRequest) (providers.Page, error) {
-			limits = append(limits, r.Limit)
+			if r.Scope.Folder == "INBOX" {
+				// The inbox's own requests: the rotation visits the
+				// other folders between them (F10).
+				limits = append(limits, r.Limit)
+			}
 			if r.Limit > 10 {
 				return providers.Page{}, providers.ErrPageTooLarge
 			}

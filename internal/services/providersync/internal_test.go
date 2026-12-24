@@ -394,6 +394,11 @@ type stubImporter struct {
 	transit  error
 	finish   error
 	finished int
+	list     func() ([]mailboxes.ProviderClaim, error)
+}
+
+func (s *stubImporter) List(context.Context, mailboxes.ProviderBox, string, string, int) ([]mailboxes.ProviderClaim, error) {
+	return s.list()
 }
 
 func (s *stubImporter) Read(context.Context, mailboxes.ProviderBox, providers.Occurrence) (*mailboxes.ProviderClaim, error) {
@@ -660,4 +665,49 @@ func TestHeaderDate(t *testing.T) {
 			t.Errorf("%q: %v", raw, got)
 		}
 	}
+}
+
+// F7: the away pass cleans an entry only when it names the very copy whose
+// claim ended: an excluded claim (its copy ended) meets an entry a restore
+// just wrote for a new copy, which stays.
+func TestF7AnAwayCleanupNamesItsCopy(t *testing.T) {
+	st, mem := boxStep(t, contracts.MailboxOutlook)
+	key := inbox.KeySeenProvider + "00112233445566778899aabbccddeeff.00112233445566778899aabbccddeeff"
+	ended := mailboxes.ProviderClaim{
+		Occurrence: providers.Occurrence{Kind: contracts.MailboxOutlook, ID: "AAMkImm1="}, Key: key,
+		Message: "18ed15ad31d0f800aaaaaaaaaaaaaaaa", State: mailboxes.ClaimExcluded, ExpiresAt: st.e.now().AddDate(0, 3, 0),
+	}
+	st.e.cfg.Importer = &stubImporter{list: func() ([]mailboxes.ProviderClaim, error) { return []mailboxes.ProviderClaim{ended}, nil }}
+	restored := ended
+	restored.Message = "18ed15ad31d0f800bbbbbbbbbbbbbbbb"
+	if _, err := st.writeAway(&restored, nil); err != nil {
+		t.Fatal(err)
+	}
+	a := &awayItem{key: awayKey(key)}
+	if err := st.openAway(a); err != nil || !a.done {
+		t.Fatalf("open: %v %v", err, a.done)
+	}
+	if _, err := mem.GetEntry(st.ctx, st.partition(), awayKey(key)); err != nil {
+		t.Fatalf("the entry naming the restored copy was deleted: %v", err)
+	}
+	// The entry naming the ended copy itself goes.
+	if _, err := st.writeAway(&ended, mustEntry(t, mem, st.partition(), awayKey(key))); err != nil {
+		t.Fatal(err)
+	}
+	a = &awayItem{key: awayKey(key)}
+	if err := st.openAway(a); err != nil || !a.done {
+		t.Fatalf("open: %v %v", err, a.done)
+	}
+	if _, err := mem.GetEntry(st.ctx, st.partition(), awayKey(key)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the entry naming the ended copy stayed: %v", err)
+	}
+}
+
+func mustEntry(t *testing.T, mem *store.Memory, partition, key string) *store.Entry {
+	t.Helper()
+	e, err := mem.GetEntry(context.Background(), partition, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
 }

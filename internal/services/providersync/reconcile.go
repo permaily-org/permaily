@@ -31,9 +31,14 @@ func (st *step) reconcile() (bool, error) {
 		return false, err
 	}
 	var ws []*work
+	owed := map[providers.Occurrence]bool{}
 	for i := range page {
 		c := &page[i]
-		st.finishPersons(c)
+		if err := st.finishPersons(c); err != nil {
+			// The position stops before it until it is finished (F8).
+			owed[c.Occurrence] = true
+			continue
+		}
 		switch {
 		case !claimHeld(c):
 			// Nothing held: excluded, gone, or the person deleted the copy.
@@ -48,7 +53,7 @@ func (st *step) reconcile() (bool, error) {
 	}
 	// The position moves past every claim up to the first not terminal.
 	next := after
-	waiting := map[providers.Occurrence]bool{}
+	waiting := owed
 	for _, w := range ws {
 		if !w.terminal {
 			waiting[w.o] = true

@@ -126,7 +126,9 @@ func (st *step) open(w *work) error {
 	}
 	w.c = c
 	if c.Deleted {
-		st.finishPersons(c)
+		if err := st.finishPersons(c); err != nil {
+			return errWait
+		}
 		w.terminal = true
 		return nil
 	}
@@ -501,32 +503,43 @@ func (st *step) fetch(w *work) error {
 // the item, then inbox's Delete when it is there, and no provider call. A
 // claim found with no copy is remembered, so an ordinary Deleted claim
 // costs that read once in this enclave.
-func (st *step) finishPersons(c *mailboxes.ProviderClaim) {
+//
+// It answers an error while the finish is owed and not confirmed (a read
+// or the delete failed, the step's time is up): the caller keeps the claim
+// pending, so no cursor or position moves past it (the review of #310,
+// F8).
+func (st *step) finishPersons(c *mailboxes.ProviderClaim) error {
 	r := st.e.cfg.Reader
-	if r == nil || !c.Deleted || st.alive() != nil {
-		return
+	if r == nil || !c.Deleted {
+		return nil
+	}
+	if err := st.alive(); err != nil {
+		return err
 	}
 	k := st.id() + "\x00" + c.Key + "\x00" + c.Message
 	st.e.mu.Lock()
 	done := st.e.personDone[k]
 	st.e.mu.Unlock()
 	if done {
-		return
+		return nil
 	}
 	_, err := r.History(st.ctx, st.box.Box, c.Message)
 	switch {
 	case errors.Is(err, contracts.ErrNotFound):
 	case err != nil:
-		return
+		st.e.count("person_delete_owed")
+		return err
 	default:
 		if _, err := r.Delete(st.ctx, st.box.Box, []string{c.Message}); err != nil {
-			return
+			st.e.count("person_delete_owed")
+			return err
 		}
 		st.e.count("person_delete_finished")
 	}
 	st.e.mu.Lock()
 	st.e.personDone[k] = true
 	st.e.mu.Unlock()
+	return nil
 }
 
 // refused answers a write of w's claim the service refused: another write

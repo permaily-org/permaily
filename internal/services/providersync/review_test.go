@@ -2,6 +2,7 @@ package providersync_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -362,5 +363,134 @@ func TestF5AReconciliationKeepsALiveOrigin(t *testing.T) {
 	history, err := inbox.NewReaderAt(w.st, w.clock.Now).History(bg, w.box(a, id).Box, w.claim(a, id, o).Message)
 	if err != nil || history {
 		t.Fatalf("a live message stored as history: %v %v", history, err)
+	}
+}
+
+// F8: a person's half-done delete whose finish fails is not dropped: the
+// unit that met it waits and the next poll finishes it.
+func TestF8AFailedFinishOfAPersonsDeleteIsKept(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	box, err := a.mb.Open(bg, caller(), id, mailboxes.AccessDeleteMessages)
+	must(t, err)
+	reader := inbox.NewReaderAt(w.st, w.clock.Now)
+	msg := w.claim(a, id, o).Message
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider})
+	go func() { cut.Wait(t); cut.Ambiguous(providersynctest.ErrCut) }()
+	if _, err := reader.Delete(bg, box, []string{msg}); err == nil {
+		t.Fatal("the delete's lost answer was not an error")
+	}
+	// The record that names the message comes; the finish fails once.
+	w.fake.Relabel(o, "STARRED", "INBOX")
+	fail := w.st.Cut(providersynctest.Match{Step: store.StepDeleteItem})
+	done := pollIn(a, id)
+	fail.Wait(t)
+	fail.Fail(providersynctest.ErrCut)
+	<-done
+	w.settle(a, id, 3)
+	if n := len(w.messages(id)); n != 0 {
+		t.Fatalf("%d copies: a failed finish of the person's delete was dropped", n)
+	}
+}
+
+// slow makes every call of a kind the hook names take d of the played clock.
+func slow(w *world, d time.Duration, evidence, enumerate bool) {
+	w.hooks.set(func(h *hooks) {
+		if evidence {
+			h.evidence = func(src providers.Source, ctx context.Context, s providers.Scope, os []providers.Occurrence) ([]providers.Evidence, error) {
+				w.clock.Advance(d)
+				return src.Evidence(ctx, s, os)
+			}
+		}
+		if enumerate {
+			h.enumerate = func(src providers.Source, ctx context.Context, r providers.EnumerateRequest) (providers.Page, error) {
+				w.clock.Advance(d)
+				return src.Enumerate(ctx, r)
+			}
+		}
+	})
+}
+
+// folderClaims are an IMAP folder's claims, in key order.
+func folderClaims(w *world, a *enclave, id, folder string) []mailboxes.ProviderClaim {
+	return slices.DeleteFunc(claims(w, a, id), func(c mailboxes.ProviderClaim) bool { return c.Occurrence.Folder != folder })
+}
+
+// F9: a vanished IMAP folder's pass walks every page of its claims: past
+// a first hundred that hold nothing it still finds the held ones, and its
+// cursor is dropped only after a whole walk found nothing held.
+func TestF9AVanishedFolderWalksEveryPage(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	w.fake.AddFolder("X", "")
+	w.settle(a, id, 2)
+	for i := range 150 {
+		w.fake.AddTo("X", providerstest.Message(i+1), w.clock.Now())
+	}
+	w.settle(a, id, 6)
+	cs := folderClaims(w, a, id, "X")
+	if len(cs) != 150 {
+		t.Fatalf("%d claims", len(cs))
+	}
+	for _, c := range cs[:100] {
+		w.fake.Delete(t, c.Occurrence)
+	}
+	w.presence(a, id)
+	w.presence(a, id)
+	if n := len(w.messages(id)); n != 50 {
+		t.Fatalf("%d copies after the first hundred went", n)
+	}
+	w.fake.DeleteFolder("X")
+	for range 3 {
+		w.presence(a, id)
+		w.clock.Advance(providersync.MissingFor)
+	}
+	if n := len(w.messages(id)); n != 0 {
+		t.Fatalf("%d copies of a folder deleted for good kept", n)
+	}
+}
+
+// F9: a presence pass cut by time resumes where it stopped: a message
+// expunged among the claims of a third page is mirrored, though no step
+// can walk three pages.
+func TestF9APresencePassResumes(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	for i := range 250 {
+		w.fake.Add(t, providerstest.Message(i+1), w.clock.Now())
+	}
+	w.settle(a, id, 8)
+	cs := folderClaims(w, a, id, "INBOX")
+	if len(cs) != 250 {
+		t.Fatalf("%d claims", len(cs))
+	}
+	w.fake.Delete(t, cs[240].Occurrence)
+	slow(w, 28*time.Second, true, false)
+	for range 6 {
+		w.presence(a, id)
+	}
+	if w.stored(a, id, cs[240].Occurrence) {
+		t.Fatal("a pass cut by time never reached its third page")
+	}
+}
+
+// F10: an IMAP folder with a long backlog does not hold the others: the
+// rotation moves on after each bounded slice, so new mail in the inbox is
+// copied while another folder's history is still being read.
+func TestF10ABacklogDoesNotHoldTheOtherFolders(t *testing.T) {
+	w := newWorld(t, contracts.MailboxIMAP)
+	w.fake.AddFolder("Big", "")
+	for i := range 1500 {
+		w.fake.AddTo("Big", []byte(fmt.Sprintf("Subject: old %d\r\n\r\nold %d\r\n", i, i)), w.clock.Now().Add(-48*time.Hour))
+	}
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	slow(w, 20*time.Second, false, true)
+	w.poll(a, id)
+	w.clock.Advance(providersync.PollEvery)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.poll(a, id)
+	if !w.stored(a, id, o) {
+		t.Fatalf("new mail waited behind another folder's backlog (%d copies so far)", len(w.messages(id)))
 	}
 }

@@ -293,8 +293,11 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 		}
 		if c != nil && c.Deleted {
 			// The person deleted the copy: done, whatever the provider
-			// does, until the claim expires (choice 11).
-			st.finishPersons(c)
+			// does, until the claim expires (choice 11), once its own
+			// delete is finished; until then the unit waits (F8).
+			if err := st.finishPersons(c); err != nil {
+				res.done, res.waiting = false, true
+			}
 			continue
 		}
 		if resumed && c != nil && c.Terminal() && c.CheckedIn == nonce {
