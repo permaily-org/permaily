@@ -72,8 +72,9 @@ func (c *Cut) Release() { c.resume <- resumption{} }
 func (c *Cut) Fail(err error) { c.resume <- resumption{err: err} }
 
 // Ambiguous does the call, then answers err, as a write that was made and
-// whose answer was lost (PutEntry, DeleteEntry, DeleteEntryAt and
-// PutMessage; any other call fails with err and does nothing).
+// whose answer was lost (PutEntry, DeleteEntry, DeleteEntryAt, PutRaw,
+// PutItem and PutMessage; any other call fails with err and does
+// nothing).
 func (c *Cut) Ambiguous(err error) { c.resume <- resumption{err: err, ambiguous: true} }
 
 // Op is one call the store was asked, as Interrupt names it.
@@ -82,7 +83,8 @@ type Op struct {
 	Partition string
 	Key       string
 	// Late: the call's context had ended when it was made (GetEntry,
-	// ListEntries, PutEntry, DeleteEntry, DeleteEntryAt, PutMessage). A step
+	// ListEntries, PutEntry, DeleteEntry, DeleteEntryAt, PutRaw, PutItem,
+	// PutMessage). A step
 	// checks its context before each store call (T196), so the engine
 	// makes none; the call reaches nothing.
 	Late bool
@@ -281,10 +283,32 @@ func (s *Store) PutMessage(ctx context.Context, m *store.Message, raw []byte) er
 	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutMessage(ctx, m, raw))
 }
 
+// PutRaw checks the raw object and the item's meta for forbidden values,
+// then writes the raw object: the first of a message's two parts, which
+// inbox.Writer writes on its own.
+func (s *Store) PutRaw(ctx context.Context, m *store.Message, raw []byte) error {
+	if err := s.late(ctx, store.StepRaw, "mailbox#"+m.MailboxID, "msg#"+m.ID); err != nil {
+		return err
+	}
+	s.check("mailbox#"+m.MailboxID, "msg#"+m.ID, append(append([]byte(nil), m.Meta...), raw...))
+	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutRaw(ctx, m, raw))
+}
+
+// PutItem checks the item's meta for forbidden values, then writes it: the
+// part that makes a message visible.
+func (s *Store) PutItem(ctx context.Context, m *store.Message) error {
+	if err := s.late(ctx, store.StepItem, "mailbox#"+m.MailboxID, "msg#"+m.ID); err != nil {
+		return err
+	}
+	s.check("mailbox#"+m.MailboxID, "msg#"+m.ID, m.Meta)
+	return s.answer("mailbox#"+m.MailboxID, "msg#"+m.ID, s.Memory.PutItem(ctx, m))
+}
+
 // ErrCut is an error a test fails a cut call with, when any will do.
 var ErrCut = errors.New("providersynctest: the call was cut")
 
 var (
-	_ store.Entries = (*Store)(nil)
-	_ store.Store   = (*Store)(nil)
+	_ store.Entries      = (*Store)(nil)
+	_ store.Store        = (*Store)(nil)
+	_ store.MessageParts = (*Store)(nil)
 )
