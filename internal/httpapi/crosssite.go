@@ -30,6 +30,9 @@ type CrossSiteException struct {
 var crossSiteExceptions = []CrossSiteException{
 	{http.MethodGet, ProviderCallback, "the browser comes back from Google, GitHub, Meta or Microsoft (ADR 0017); " +
 		"the trip's state and the provider cookie bind the answer to the browser that started it, and it answers only with where to go in the app"},
+	{http.MethodGet, MailConnectCallback, "the browser comes back from Google or Microsoft after connecting a mailbox (ADR 0042, \"The trip\"); " +
+		"the trip's state and the mail-connect cookie bind the answer to the browser and the session that started it, it sets and clears no cookie, " +
+		"and it answers only with where to go in the app"},
 }
 
 // CrossSiteExceptions returns the routes under /api/ that a cross-site

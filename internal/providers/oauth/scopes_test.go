@@ -46,9 +46,9 @@ func TestMicrosoftScopeCanonicalised(t *testing.T) {
 // TestGoogleScopeAllowlist is T9's Google rows: compared as before T203.
 func TestGoogleScopeAllowlist(t *testing.T) {
 	for v, want := range map[string][]string{
-		"https://www.googleapis.com/auth/gmail.readonly":                                                     {oauth.GmailReadonly},
+		"https://www.googleapis.com/auth/gmail.readonly":                                                       {oauth.GmailReadonly},
 		"openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.readonly": {"email", oauth.GmailReadonly, "openid"},
-		"email openid https://www.googleapis.com/auth/gmail.readonly email":                                  {"email", oauth.GmailReadonly, "openid"},
+		"email openid https://www.googleapis.com/auth/gmail.readonly email":                                    {"email", oauth.GmailReadonly, "openid"},
 	} {
 		if got, err := oauth.GoogleGranted(v); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%q: %v %v", v, got, err)

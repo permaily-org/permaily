@@ -341,7 +341,9 @@ func TestRefreshGoogle(t *testing.T) {
 	if _, err := c.Refresh(context.Background(), r, budget()); !errors.Is(err, providers.ErrScopeRefused) {
 		t.Fatal(err)
 	}
-	p.GoogleScope = func(string, []string) (string, bool) { return "openid " + oauth.GmailReadonly + " https://mail.google.com/", false }
+	p.GoogleScope = func(string, []string) (string, bool) {
+		return "openid " + oauth.GmailReadonly + " https://mail.google.com/", false
+	}
 	if _, err := c.Refresh(context.Background(), r, budget()); !errors.Is(err, providers.ErrScopeRefused) {
 		t.Fatal(err)
 	}

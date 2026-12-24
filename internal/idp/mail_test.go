@@ -17,8 +17,8 @@ import (
 const (
 	mailClient = "mail-client"
 	mailNonce  = "nonce-of-the-trip"
-	mailTenant     = "72f988bf-86f1-41af-91ab-2d7cd011db47"
-	mailObject     = "00000000-0000-0000-66f3-3332eca7ea81"
+	mailTenant = "72f988bf-86f1-41af-91ab-2d7cd011db47"
+	mailObject = "00000000-0000-0000-66f3-3332eca7ea81"
 )
 
 // mailToken signs claims, the defaults of p's ID token changed by edit.
