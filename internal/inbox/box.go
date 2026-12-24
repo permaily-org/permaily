@@ -91,6 +91,14 @@ type Reader interface {
 	// failed read of the claim, or a claim that does not open, is an error,
 	// never an answer.
 	Mirrored(ctx context.Context, b Box, id string) (bool, error)
+	// History reports whether the message is a provider's past (ADR 0042,
+	// "Storing", choice 7): its item's StoredMeta.Origin is "history", which
+	// webhooks never notify. Forwarded mail, and a provider message from the
+	// live stream, answer false; a meta written before Origin existed
+	// answers false (forwarded mail is the only mail stored before it).
+	// contracts.ErrNotFound when the item is not there or does not open
+	// under the box's key; a failed read is an error, never an answer.
+	History(ctx context.Context, b Box, id string) (bool, error)
 }
 
 // What reading is bounded by (ADR 0026, "The inbox").

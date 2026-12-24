@@ -149,3 +149,56 @@ func mirroredAndGone(t *testing.T, w *world) {
 		}
 	}
 }
+
+// ADR 0042, choice 7, the seam pull request 1c reads: Reader.History says a
+// provider message came from the provider's past (StoredMeta.Origin
+// history); live provider mail, forwarded mail and a meta from before Origin
+// answer false; a missing item is not found; a failed read is no answer.
+func TestHistory(t *testing.T) {
+	t.Run("memory", func(t *testing.T) { history(t, newWorld(t)) })
+	t.Run("emulators", func(t *testing.T) { history(t, emulatedWorld(t)) })
+}
+
+func history(t *testing.T, w *world) {
+	ctx := context.Background()
+	at := now.Add(-time.Hour)
+	seed := func(source, origin string) string {
+		w.t.Helper()
+		w.n++
+		mid := id(at, w.n)
+		meta := inbox.StoredMeta{From: []contracts.MailAddress{{Address: "ann@example.org"}}, Subject: "Hi", Source: source, Origin: origin}
+		if err := inboxtest.Seed(ctx, w.st, w.st, w.b, inboxtest.Message{ID: mid, ReceivedAt: at, RetentionDays: 30, Raw: []byte(plainMail), Meta: meta}); err != nil {
+			w.t.Fatal(err)
+		}
+		return mid
+	}
+	past, live, forwarded := seed("gmail", inbox.OriginHistory), seed("imap", "live"), seed("", "")
+	for m, want := range map[string]bool{past: true, live: false, forwarded: false} {
+		if got, err := w.r.History(ctx, w.b, m); err != nil || got != want {
+			t.Errorf("%s: %v %v", m, got, err)
+		}
+	}
+	if _, err := w.r.History(ctx, w.b, id(now, 12345)); !errors.Is(err, contracts.ErrNotFound) {
+		t.Errorf("no item: %v", err)
+	}
+	if _, err := w.r.History(ctx, w.b, "not-an-id"); !errors.Is(err, contracts.ErrNotFound) {
+		t.Errorf("not an identifier: %v", err)
+	}
+	other := w.b
+	other.Key = make([]byte, len(w.b.Key))
+	if _, err := w.r.History(ctx, other, past); !errors.Is(err, contracts.ErrNotFound) {
+		t.Errorf("under another key: %v", err)
+	}
+	if w.mem != nil {
+		w.mem.Interrupt = func(_ context.Context, step store.Step, _, _ string) error {
+			if step == store.StepRead {
+				return errors.New("the table did not answer")
+			}
+			return nil
+		}
+		defer func() { w.mem.Interrupt = nil }()
+		if _, err := w.r.History(ctx, w.b, past); err == nil || errors.Is(err, contracts.ErrNotFound) {
+			t.Errorf("a failed read answered: %v", err)
+		}
+	}
+}

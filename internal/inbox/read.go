@@ -521,6 +521,19 @@ func (r *storeReader) Mirrored(ctx context.Context, b Box, id string) (bool, err
 	return false, nil
 }
 
+// OriginHistory is StoredMeta.Origin of a provider message admitted from
+// the provider's past (ADR 0042, "Storing"); "live" is the other.
+const OriginHistory = "history"
+
+// History implements Reader.
+func (r *storeReader) History(ctx context.Context, b Box, id string) (bool, error) {
+	_, meta, err := r.item(ctx, b, id)
+	if err != nil {
+		return false, err
+	}
+	return meta.Origin == OriginHistory, nil
+}
+
 // markTries is how many times markGone writes a mark that changes or goes
 // while it is written before the deletion fails.
 const markTries = 4
