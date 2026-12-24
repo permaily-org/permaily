@@ -16,6 +16,7 @@ import (
 	"github.com/permaily-org/permaily/internal/domain"
 	"github.com/permaily-org/permaily/internal/envelope"
 	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/msgauth"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/store"
 )
@@ -821,10 +822,8 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 		}
 		return providers.ErrTooLarge
 	}
-	// ADR 0042 part 1a (internal/msgauth, branch feat/dkim-bounds): the
-	// preflight runs here, before DKIM and the parser, whether or not DKIM
-	// is approved. Until that part lands this call site is preflightImport,
-	// which TestImportRunsTheMsgauthPreflight requires to be msgauth's.
+	// The preflight runs here, before DKIM and the parser, whether or not
+	// DKIM is approved (ADR 0042, "Too complex").
 	auth, complex := s.importAuth(ctx, b.Kind, m.Raw)
 	if complex {
 		if err := s.notStored(ctx, b, c, ExcludedTooComplex, m.CheckedIn); err != nil {
@@ -833,7 +832,10 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 		return ErrTooComplex
 	}
 	p := inbox.Parse(ctx, m.Raw)
+	// The provider ingress: no envelope sender, and no forwarding
+	// confirmation is read (T85), whatever the message looks like.
 	p.Meta.EnvelopeFrom = ""
+	p.Confirmation, p.Meta.Confirmation = nil, false
 	p.Meta.Auth = nil
 	for _, a := range auth {
 		p.Meta.Auth = append(p.Meta.Auth, contracts.AuthCheck{Method: a.Method, Domain: a.Domain, Result: a.Result})
@@ -851,8 +853,12 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 	} else if err != nil {
 		return err
 	}
-	// The mark, at the version of the claim's importing write; no fallback
-	// (I6): another version means another actor decides.
+	// The mark, within the step's deadline, at the version of the claim's
+	// importing write; no fallback (I6): another version means another
+	// actor decides.
+	if err := s.inStep(ctx, b); err != nil {
+		return err
+	}
 	next := *c
 	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimStored, "", m.CheckedIn, ""
 	if err := s.putClaim(ctx, b, &next, c.Version, s.now()); errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
@@ -867,24 +873,35 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 	return nil
 }
 
-// notStored ends an import that a bound refused: excluded with the reason
-// and the unit's nonce for a claim nothing was published under; for one
-// taken over from a stopped writer, which may have published parts under
-// it, deleting, then the deletion finished (ADR 0042, I6).
+// notStored ends an import that a bound refused with the claim's
+// Rejection (ADR 0042, I6): excluded with the reason and the unit's nonce
+// for a claim acquired new or fresh, under which nothing was published; for
+// a stale takeover, whose first writer may have published parts under it,
+// deleting, then the deletion finished, so it is never left terminal over a
+// readable item. Finish's failure is the answer: the claim is deleting, its
+// finish owed to whoever finds it stale.
 func (s importer) notStored(ctx context.Context, b ProviderBox, c *ProviderClaim, why, nonce string) error {
-	if c.Acquired == AcquiredNew || c.Acquired == AcquiredFresh {
-		return s.Transit(ctx, b, c, ClaimWrite{To: ClaimExcluded, ExcludedWhy: why, CheckedAt: s.now(), CheckedIn: nonce})
-	}
-	if err := s.Transit(ctx, b, c, ClaimWrite{To: ClaimDeleting, CheckedAt: s.now()}); err != nil {
+	w, err := c.Rejection(ClaimExcluded, why)
+	if err != nil {
 		return err
 	}
-	return s.Finish(ctx, b, c)
+	w.CheckedAt = s.now()
+	if w.To == ClaimExcluded {
+		w.CheckedIn = nonce
+	}
+	if err := s.Transit(ctx, b, c, w); err != nil {
+		return err
+	}
+	if w.To == ClaimDeleting {
+		return s.Finish(ctx, b, c)
+	}
+	return nil
 }
 
 // importSlot takes one of the enclave's ImportsAtOnce slots, waiting at most
 // ImportWait: ErrImportBusy otherwise.
 func (s *Service) importSlot(ctx context.Context) (func(), error) {
-	t := time.NewTimer(ImportWait)
+	t := time.NewTimer(importWait)
 	defer t.Stop()
 	select {
 	case s.imports <- struct{}{}:
@@ -896,10 +913,19 @@ func (s *Service) importSlot(ctx context.Context) (func(), error) {
 	}
 }
 
-// preflightImport is ADR 0042 part 1a's call site (msgauth.Preflight, the
-// bounds of "Too complex", H7 and choice 43): nil until that part lands on
-// develop and this is wired to it.
-var preflightImport func(raw []byte) error
+// importWait is ImportWait, which a test shortens.
+var importWait = ImportWait
+
+// preflightImport is the provider ingress's preflight (ADR 0042, "Too
+// complex", H7 and choice 43), before DKIM and the parser: msgauth's
+// bounds on the top header block and the body's blank runs, then inbox's
+// on the MIME entities the parser would read. A test replaces it.
+var preflightImport = func(raw []byte) error {
+	if err := msgauth.Preflight(raw); err != nil {
+		return err
+	}
+	return inbox.PreflightMIME(raw)
+}
 
 // importAuth is the provider ingress's checks before the parser: the
 // preflight, then DKIM through the providers' authenticator (Config's
@@ -907,7 +933,7 @@ var preflightImport func(raw []byte) error
 // DKIM's lookups for the kind (question 9); without it, no lookup and no
 // result ("not checked"). complex says the message passed a bound.
 func (s *Service) importAuth(ctx context.Context, kind contracts.MailboxKind, raw []byte) (auth []inbox.AuthResult, complex bool) {
-	if preflightImport != nil && preflightImport(raw) != nil {
+	if preflightImport(raw) != nil {
 		return nil, true
 	}
 	if !s.uses(kind).DKIM || s.cfg.ImportAuth == nil {
