@@ -197,7 +197,7 @@ function MailboxRow({
   const name = mailboxName(mailbox)
   return (
     <li aria-labelledby={`${id}-name`} className="border-b border-rule py-5">
-      <div className="grid gap-x-10 gap-y-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
+      <div className="grid gap-x-10 gap-y-4 lg:grid-cols-mailbox">
         <div className="min-w-0">
           <Label
             mailbox={mailbox}

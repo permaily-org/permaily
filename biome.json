@@ -66,12 +66,12 @@
         "noNonNullAssertion": "warn"
       },
       "a11y": {
-        "useSemanticElements": "warn",
-        "noAutofocus": "warn",
-        "useAriaPropsSupportedByRole": "warn",
-        "useKeyWithClickEvents": "warn",
-        "noStaticElementInteractions": "warn",
-        "noNoninteractiveTabindex": "warn"
+        "useSemanticElements": "error",
+        "noAutofocus": "error",
+        "useAriaPropsSupportedByRole": "error",
+        "useKeyWithClickEvents": "error",
+        "noStaticElementInteractions": "error",
+        "noNoninteractiveTabindex": "error"
       }
     }
   },

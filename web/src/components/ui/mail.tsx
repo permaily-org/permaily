@@ -38,7 +38,7 @@ export type MailRowProps = WithheldProps | SharedProps | ReasonProps | TrimmedPr
 const row = '@container'
 // The rule is part of the line, so a single line stays 40px tall with it.
 const line =
-  'grid grid-cols-[4rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b border-rule py-2 @lg:flex @lg:h-10 @lg:gap-4 @lg:py-0'
+  'grid grid-cols-mail-row items-center gap-x-3 gap-y-1 border-b border-rule py-2 @lg:flex @lg:h-10 @lg:gap-4 @lg:py-0'
 
 /** The subject, reason or snippet: the second line of a narrow row. */
 const body = 'col-span-3 row-start-2'
@@ -63,11 +63,11 @@ function WithheldRow({ widths }: WithheldProps) {
         <span className="flex w-16 shrink-0">
           <Bar width={a} />
         </span>
-        <span className="flex w-[124px] shrink-0">
+        <span className="flex w-31 shrink-0">
           <Bar width={b} />
         </span>
         <span className={cx('flex min-w-0 flex-1', body)}>
-          <Bar width={`min(${c}px, 100%)`} />
+          <Bar width={c} className="max-w-full" />
         </span>
       </div>
     </div>
@@ -78,7 +78,7 @@ function Who({ date, sender }: { date: string; sender: string }) {
   return (
     <>
       <span className="w-16 shrink-0 font-mono text-mono text-ink-2">{date}</span>
-      <span className="min-w-0 truncate font-medium @lg:w-[124px] @lg:shrink-0">{sender}</span>
+      <span className="min-w-0 truncate font-medium @lg:w-31 @lg:shrink-0">{sender}</span>
     </>
   )
 }
@@ -107,7 +107,7 @@ function ReasonRow({ kind, date, sender, reason, barWidth, trailing }: ReasonPro
         <Who date={date} sender={sender} />
         {/* On a single line the wrapper steps aside, so the bar and the reason sit in the line as before. */}
         <span className={cx('flex min-w-0 items-center gap-3 @lg:contents', body)}>
-          <Bar width={`min(${barWidth ?? 200}px, 30%)`} />
+          <Bar width={barWidth ?? 200} className="max-w-3/10" />
           <span className={cx('min-w-0 flex-1 truncate font-mono text-mono', reasonTone[kind])}>
             {reason}
           </span>

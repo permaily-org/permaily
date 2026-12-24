@@ -37,7 +37,7 @@ export function CriteriaEditor({
   }
 
   return (
-    <div role="group" aria-labelledby={titleId}>
+    <fieldset aria-labelledby={titleId} className="min-w-0">
       <p id={titleId} className="mb-1.5 text-small text-ink-2">
         Matches mail where
       </p>
@@ -49,10 +49,9 @@ export function CriteriaEditor({
       {criteria.map((group, gi) => (
         <Fragment key={group.id}>
           {gi > 0 && <p className="py-2 font-mono text-mono">or</p>}
-          <div
-            role="group"
+          <fieldset
             aria-label={`Criteria ${gi + 1}, where every condition holds`}
-            className="rounded-sm border border-rule"
+            className="min-w-0 rounded-sm border border-rule"
           >
             {group.rows.length === 0 && (
               <p className="px-3 pt-2.5 text-small text-ink-2">All mail</p>
@@ -123,7 +122,7 @@ export function CriteriaEditor({
                 Remove criteria {gi + 1}
               </TextAction>
             </div>
-          </div>
+          </fieldset>
         </Fragment>
       ))}
       <div className="mt-2">
@@ -138,7 +137,7 @@ export function CriteriaEditor({
           {criteria.length === 0 ? 'Add criteria' : 'Or: add criteria'}
         </Button>
       </div>
-    </div>
+    </fieldset>
   )
 }
 
@@ -161,7 +160,7 @@ function ConditionRow({
     return [{ value: op, label: is }, ...(not ? [{ value: `not:${op}`, label: not }] : [])]
   })
   return (
-    <div role="group" aria-label={name} className="flex items-start gap-2 px-3 py-2.5">
+    <fieldset aria-label={name} className="flex min-w-0 items-start gap-2 px-3 py-2.5">
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-2">
         <Select
           label="Field"
@@ -196,14 +195,14 @@ function ConditionRow({
             <span
               // biome-ignore lint/suspicious/noArrayIndexKey: a value is listed once, but two may read the same while typed
               key={`${i}:${value}`}
-              className="inline-flex h-[22px] max-w-full items-center gap-0.5 rounded-sm bg-sunken pr-1 pl-2 text-small has-[button:focus-visible]:outline-2 has-[button:focus-visible]:outline-offset-2 has-[button:focus-visible]:outline-ink"
+              className="inline-flex h-5.5 max-w-full items-center gap-0.5 rounded-sm bg-sunken pr-1 pl-2 text-small has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ink"
             >
               <bdi className="min-w-0 truncate">{mailboxName(row, value, mailboxes)}</bdi>
               <button
                 type="button"
                 aria-label={`Remove ${mailboxName(row, value, mailboxes)} from ${name}`}
                 onClick={() => onChange({ ...row, values: row.values.filter((_, j) => j !== i) })}
-                className="relative inline-flex size-3.5 shrink-0 items-center justify-center rounded-[1px] text-ink-2 outline-none before:absolute before:-inset-[5px] hover:bg-rule hover:text-ink"
+                className="relative inline-flex size-3.5 shrink-0 items-center justify-center rounded-xs text-ink-2 outline-none before:absolute before:-inset-1.25 hover:bg-rule hover:text-ink"
               >
                 <X aria-hidden size={12} strokeWidth={2} />
               </button>
@@ -223,7 +222,7 @@ function ConditionRow({
         )}
       </div>
       <RemoveButton label={`Remove condition: ${name}`} onClick={onRemove} />
-    </div>
+    </fieldset>
   )
 }
 
@@ -285,7 +284,7 @@ function AddValue({
           }
         }}
         className={cx(
-          'h-[26px] w-44 rounded-sm border border-rule bg-transparent px-2 text-small placeholder:text-ink-3 hover:border-ink',
+          'h-6.5 w-44 rounded-sm border border-rule bg-transparent px-2 text-small placeholder:text-ink-3 hover:border-ink',
           focusRing,
         )}
       />
@@ -331,7 +330,7 @@ export function Select({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         className={cx(
-          'h-[26px] appearance-none rounded-sm border border-rule bg-transparent pr-7 pl-2 text-small text-ink hover:border-ink',
+          'h-6.5 appearance-none rounded-sm border border-rule bg-transparent pr-7 pl-2 text-small text-ink hover:border-ink',
           focusRing,
         )}
       >

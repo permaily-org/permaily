@@ -22,7 +22,7 @@ export function OverviewPage() {
   return (
     <div className={pagePadding}>
       <Headline>Overview</Headline>
-      <div className="mt-6 flex max-w-[880px] flex-col gap-9">
+      <div className="mt-6 flex max-w-page flex-col gap-9">
         <Mailboxes />
         <Rules />
         <Connections />
@@ -64,7 +64,7 @@ function Empty({ children, action }: { children: ReactNode; action?: ReactNode }
 function Row({ to, children }: { to?: string; children: ReactNode }) {
   if (!to) {
     return (
-      <li className="flex flex-col gap-0.5 border-b border-rule py-[11px]">
+      <li className="flex flex-col gap-0.5 border-b border-rule py-2.75">
         <span className="flex min-w-0 flex-col gap-0.5">{children}</span>
       </li>
     )
@@ -73,7 +73,7 @@ function Row({ to, children }: { to?: string; children: ReactNode }) {
     <li className="border-b border-rule">
       <Link
         to={to}
-        className={cx('flex items-start gap-2 rounded-sm py-[11px] hover:bg-sunken', focusRing)}
+        className={cx('flex items-start gap-2 rounded-sm py-2.75 hover:bg-sunken', focusRing)}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">{children}</span>
         <ChevronRight aria-hidden size={16} className="mt-1 shrink-0 text-ink-2" />

@@ -69,7 +69,7 @@ export function ConnectionsPage() {
   return (
     <div className={pagePadding}>
       <Headline>{list ? headline(active) : 'Connections'}</Headline>
-      <div className="mt-6 flex max-w-[880px] flex-col gap-9">
+      <div className="mt-6 flex max-w-page flex-col gap-9">
         {list === null ? (
           <LoadState failure={failure} what="Your connections" onRetry={() => void load()} />
         ) : list.length === 0 ? (
@@ -111,7 +111,7 @@ export function ConnectionsPage() {
 export function ConnectionRow({ connection: c }: { connection: api.Connection }) {
   const devices = c.devices.filter((d) => d.state === 'active').length
   return (
-    <li className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-rule py-[11px]">
+    <li className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-rule py-2.75">
       <TextLink to={vendorPath(c.vendor.domain, c.id)} className="min-w-0 font-medium">
         <bdi className="break-words">{c.client_name || c.vendor.domain}</bdi>
       </TextLink>

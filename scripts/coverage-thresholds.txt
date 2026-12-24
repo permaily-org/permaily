@@ -1,8 +1,9 @@
 # Minimum statement coverage per Go package, checked by scripts/check-coverage.sh.
 # Set to the measured value rounded down; raise them as tests improve, never lower them.
-# Target for pkg/attestation and internal/keys is 95.
+# Target for internal/keys is 95.
+# internal/enclave and cmd/permaily-host are set to what they reach without a vsock loopback (tests over it skip where the kernel has none).
 # internal/store is measured with the DynamoDB and S3 emulators (CI services).
-github.com/permaily-org/permaily/pkg/attestation 85
+github.com/permaily-org/permaily/pkg/attestation 99
 github.com/permaily-org/permaily/pkg/kmspolicy 99
 github.com/permaily-org/permaily/pkg/certwatch 99
 github.com/permaily-org/permaily/pkg/provenance 99
@@ -18,7 +19,7 @@ github.com/permaily-org/permaily/internal/msgauth 95
 github.com/permaily-org/permaily/internal/smtpd 96
 github.com/permaily-org/permaily/internal/store 98
 github.com/permaily-org/permaily/internal/tlsacme 91
-github.com/permaily-org/permaily/internal/enclave 93
+github.com/permaily-org/permaily/internal/enclave 96
 github.com/permaily-org/permaily/internal/contracts 100
 github.com/permaily-org/permaily/internal/domain 100
 github.com/permaily-org/permaily/internal/domain/mail 100
@@ -47,3 +48,4 @@ github.com/permaily-org/permaily/internal/services/receipts 100
 github.com/permaily-org/permaily/internal/services/notices 100
 github.com/permaily-org/permaily/internal/services/notices/noticestest 87
 github.com/permaily-org/permaily/internal/mcpapi 100
+github.com/permaily-org/permaily/cmd/permaily-host 33
