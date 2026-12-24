@@ -20,6 +20,10 @@ func TestT140ContinuationsAreBoundToTheirCursor(t *testing.T) {
 	selected := Cursor{Listing: MessagesDelta, Folder: folder, Select: "id,receivedDateTime,parentFolderId"}
 	children := Cursor{Listing: ChildFolderListing, Folder: folder}
 	top := Cursor{Listing: FolderListing}
+	// A listing's first request as Microsoft documents its paging, and as
+	// the spike's graphsim answers it: `$top`, `includeHiddenFolders`, `$select`.
+	paged := Cursor{Listing: FolderListing, Top: "10", IncludeHiddenFolders: "true", Select: "id,displayName,parentFolderId"}
+	pagedChildren := Cursor{Listing: ChildFolderListing, Folder: folder, Top: "200", IncludeHiddenFolders: "false"}
 
 	for _, c := range []struct {
 		link   string
@@ -42,6 +46,17 @@ func TestT140ContinuationsAreBoundToTheirCursor(t *testing.T) {
 			"https://graph.microsoft.com/v1.0/me/mailFolders/AAMkAGI2THVSAAA=/childFolders?$skiptoken=a"},
 		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skiptoken=a", top,
 			"https://graph.microsoft.com/v1.0/me/mailFolders?$skiptoken=a"},
+		// Folder listings paged as Microsoft documents (amended 2026-12-24).
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?%24skip=10", top,
+			"https://graph.microsoft.com/v1.0/me/mailFolders?%24skip=10"},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?%24skip=10&%24top=10&includeHiddenFolders=true", paged,
+			"https://graph.microsoft.com/v1.0/me/mailFolders?%24skip=10&%24top=10&includeHiddenFolders=true"},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$top=10&$skip=999999999&$select=id%2CdisplayName%2CparentFolderId", paged,
+			"https://graph.microsoft.com/v1.0/me/mailFolders?$top=10&$skip=999999999&$select=id%2CdisplayName%2CparentFolderId"},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skiptoken=a&includeHiddenFolders=true", paged,
+			"https://graph.microsoft.com/v1.0/me/mailFolders?$skiptoken=a&includeHiddenFolders=true"},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders/AAMkAGI2THVSAAA=/childFolders?$top=200&$skip=0&includeHiddenFolders=false", pagedChildren,
+			"https://graph.microsoft.com/v1.0/me/mailFolders/AAMkAGI2THVSAAA=/childFolders?$top=200&$skip=0&includeHiddenFolders=false"},
 	} {
 		u, err := p.Continuation(c.link, c.cursor)
 		if err != nil || u.String() != c.want {
@@ -112,7 +127,40 @@ func TestT140ContinuationsAreBoundToTheirCursor(t *testing.T) {
 		{"https://graph.microsoft.com/v1.0/me/mailFolders('AAMkAGI2THVSAAA=')/messages/delta?%zz=a", delta},
 		{"https://graph.microsoft.com/v1.0/me/mailFolders/AAMkAGI2THVSAAA=/childFolders?$deltatoken=a", children},
 		{"https://graph.microsoft.com/v1.0/me/mailFolders?$deltatoken=a", top},
-		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10", top},
+		// A folder listing's paging off what its request sent (amended
+		// 2026-12-24): another or an unsent `$top`, `$select` or
+		// `includeHiddenFolders`, a `$skip` that is not a plain decimal of at
+		// most 9 digits, no position or two, a parameter twice, anything else.
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&$top=10", top},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&$top=11", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&$top=%zz", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&includeHiddenFolders=true", top},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&includeHiddenFolders=false", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&includeHiddenFolders=True", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&$select=id", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=1000000000", top},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=-1", top},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=1e3", top},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=%31%30", top},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=", top},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$top=10", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$top=10&includeHiddenFolders=true", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&$skiptoken=a", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&$skip=20", top},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&$top=10&$top=10", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&$filter=x", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&$count=true", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skip=10&$deltatoken=a", paged},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders/AAMkOTHER/childFolders?$skip=10&$top=200&includeHiddenFolders=false", pagedChildren},
+		{"https://graph.microsoft.com/v1.0/users/x/mailFolders?$skip=10", top},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders/delta?$skip=10", top},
+		// A delta does not change: no `$skip`, `$top` or
+		// `includeHiddenFolders`, even when the cursor names them.
+		{"https://graph.microsoft.com/v1.0/me/mailFolders('AAMkAGI2THVSAAA=')/messages/delta?$skip=10", delta},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=a&$top=10",
+			Cursor{Listing: MessagesDelta, Folder: folder, Top: "10"}},
+		{"https://graph.microsoft.com/v1.0/me/mailFolders('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=a&includeHiddenFolders=true",
+			Cursor{Listing: MessagesDelta, Folder: folder, IncludeHiddenFolders: "true"}},
 		// Another host, port, scheme, userinfo or fragment.
 		{"https://graph.microsoft.com.example.com/v1.0/me/mailFolders('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=a", delta},
 		{"https://GRAPH.microsoft.com/v1.0/me/mailFolders('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=a", delta},
@@ -130,7 +178,7 @@ func TestT140ContinuationsAreBoundToTheirCursor(t *testing.T) {
 			t.Errorf("%s for %+v: %v, %v", c.link, c.cursor, u, err)
 		}
 	}
-	if n := len(w.site("graph.microsoft.com").got()); n != 8 {
-		t.Fatalf("the site got %d requests, want the 8 bound ones", n)
+	if n := len(w.site("graph.microsoft.com").got()); n != 13 {
+		t.Fatalf("the site got %d requests, want the 13 bound ones", n)
 	}
 }

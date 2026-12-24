@@ -23,11 +23,15 @@ const (
 
 // Cursor is what a continuation must stay bound to: its operation, the
 // folder whose cursor or listing it is (none for FolderListing), and the
-// `$select` its first request sent (none if it sent none).
+// query parameters its first request sent, each empty if it sent none:
+// `$select` for any operation, and for a folder listing `$top` and
+// `includeHiddenFolders`, which Microsoft's documented paging repeats.
 type Cursor struct {
-	Listing Listing
-	Folder  string
-	Select  string
+	Listing              Listing
+	Folder               string
+	Select               string
+	Top                  string
+	IncludeHiddenFolders string
 }
 
 // ErrContinuation is a continuation that is not bound to its cursor: the
@@ -41,9 +45,14 @@ const graphHost = "graph.microsoft.com"
 // URL to follow, rebuilt from its checked parts: https, Graph's host with no
 // port, userinfo or fragment, `/v1.0/me` (never `users/…`), c's operation in
 // one of its documented path forms, the folder id once percent-decoded (and
-// for the `('…')` form unquoted) equal to c's folder, and as its query only
-// one `$skiptoken` (a delta also `$deltatoken`) and at most the `$select`
-// c's request sent. A link the policy would refuse is refused too, so
+// for the `('…')` form unquoted) equal to c's folder, and as its query, each
+// parameter once: a delta exactly one `$skiptoken` or `$deltatoken` and at
+// most the `$select` c's request sent; a folder listing exactly one
+// `$skiptoken` or `$skip` (a plain decimal of at most 9 digits) and at most
+// the `$select`, `$top` and `includeHiddenFolders` c's request sent, each
+// with the value it sent (amended while building pull request 2,
+// 2026-12-24: Microsoft documents a folder listing's next page with `$top`
+// and `$skip`). A link the policy would refuse is refused too, so
 // nothing continues to Graph while Outlook is off. Anything else is
 // ErrContinuation.
 func (p *Policy) Continuation(link string, c Cursor) (*url.URL, error) {
@@ -114,13 +123,19 @@ func folderID(segment string, quoted bool) (string, bool) {
 }
 
 // continuationQuery is the link's raw query when it holds exactly one
-// token and at most the cursor's `$select`, each once.
+// position and nothing but what its operation allows, each once.
 func continuationQuery(raw string, c Cursor) (string, bool) {
 	if raw == "" {
 		return "", false
 	}
+	listing := c.Listing == FolderListing || c.Listing == ChildFolderListing
+	sent := map[string]string{"$select": c.Select}
+	if listing {
+		sent["$top"] = c.Top
+		sent["includeHiddenFolders"] = c.IncludeHiddenFolders
+	}
 	seen := map[string]bool{}
-	tokens := 0
+	positions := 0
 	for _, part := range strings.Split(raw, "&") {
 		k, v, ok := strings.Cut(part, "=")
 		if !ok || v == "" || !tokenText(v) {
@@ -131,23 +146,25 @@ func continuationQuery(raw string, c Cursor) (string, bool) {
 			return "", false
 		}
 		seen[key] = true
-		switch key {
-		case "$skiptoken":
-			tokens++
-		case "$deltatoken":
-			if c.Listing != MessagesDelta {
-				return "", false
-			}
-			tokens++
-		case "$select":
-			if sel, err := url.QueryUnescape(v); err != nil || c.Select == "" || sel != c.Select {
+		switch want, bound := sent[key]; {
+		case key == "$skiptoken", key == "$deltatoken" && !listing, key == "$skip" && listing && decimal(v):
+			positions++
+		case bound:
+			// A value is never empty, so a parameter the request did not
+			// send (want == "") never matches.
+			if got, err := url.QueryUnescape(v); err != nil || got != want {
 				return "", false
 			}
 		default:
 			return "", false
 		}
 	}
-	return raw, tokens == 1
+	return raw, positions == 1
+}
+
+// decimal is a plain decimal of 1 to 9 digits.
+func decimal(v string) bool {
+	return len(v) >= 1 && len(v) <= 9 && strings.Trim(v, "0123456789") == ""
 }
 
 // tokenText is a query value of letters, digits, `-`, `_`, `.`, `~`, `=`,
