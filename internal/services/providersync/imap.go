@@ -343,16 +343,19 @@ func (st *step) imapReset(fe *foldEntry) error {
 	if err != nil {
 		return err
 	}
-	fe.c = &FolderCursor{V: 1, Name: fe.c.Name, UIDValidity: base.UIDValidity, BaselineUIDNext: base.UIDNext, UIDNext: base.UIDNext, HighestModSeq: base.ModSeq, BackfillDone: base.UIDNext <= 1, Reset: true}
-	if err := st.writeFold(fe); err != nil {
-		return err
-	}
+	// The reconciliation of the old epoch is written before the new epoch
+	// is: a cut between the two finds the old epoch in fold# and resets
+	// again, never a new epoch whose old one nothing reconciles (F3).
 	st.mu.Lock()
 	st.beginResync(st.e.now())
 	st.sync.Resync = &Resync{StartedAt: st.e.now()}
 	st.mu.Unlock()
 	st.ps.outcome = providers.OutcomeReset
-	return st.writeSync()
+	if err := st.writeSync(); err != nil {
+		return err
+	}
+	fe.c = &FolderCursor{V: 1, Name: fe.c.Name, UIDValidity: base.UIDValidity, BaselineUIDNext: base.UIDNext, UIDNext: base.UIDNext, HighestModSeq: base.ModSeq, BackfillDone: base.UIDNext <= 1, Reset: true}
+	return st.writeFold(fe)
 }
 
 // imapPresence is a folder's presence check (ADR 0042, "Presence", at most

@@ -188,3 +188,132 @@ func TestF1AGraphChildOfJunkIsNoDeletion(t *testing.T) {
 		t.Fatalf("claim %+v, %d copies: a child of junk removed a published copy", w.claim(a, id, o), len(w.messages(id)))
 	}
 }
+
+// lostSync deletes a mailbox's sync entry, as a storage fault would (G4).
+func lostSync(w *world, id string) {
+	w.t.Helper()
+	ent, err := w.st.Memory.GetEntry(bg, inbox.Partition(id), mailboxes.KeySync)
+	must(w.t, err)
+	must(w.t, w.st.Memory.DeleteEntryAt(bg, ent))
+}
+
+// F3: a lost checkpoint made again and its reset are one intent. Cut
+// between the sync made again (Gmail's new baseline in it) and the write
+// that starts the resync, the next step still resets: a message deleted
+// for good while the position was lost is mirrored by the reconciliation.
+func TestF3ALostCheckpointsResetSurvivesACut(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			w.history = 0
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 3)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+			w.settle(a, id, 3)
+			if !w.stored(a, id, o) {
+				t.Fatal("not stored")
+			}
+			lostSync(w, id)
+			w.fake.Delete(t, o)
+			cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync, Nth: 2})
+			done := pollIn(a, id)
+			cut.Wait(t)
+			cut.Fail(providersynctest.ErrCut)
+			<-done
+			w.settle(a, id, 6)
+			if w.stored(a, id, o) || len(w.messages(id)) != 0 {
+				t.Fatalf("a message deleted while the checkpoint was lost kept its copy: %+v", readSync(w, a, id))
+			}
+		})
+	}
+}
+
+// cutAt polls until a write whose key starts with prefix is reached while
+// when() holds, and fails that write; the other writes go through.
+func cutAt(t *testing.T, w *world, a *enclave, id, prefix string, when func() bool) {
+	t.Helper()
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: prefix})
+	for range 40 {
+		done := pollIn(a, id)
+		for polling := true; polling; {
+			select {
+			case <-cut.Reached():
+				if when() {
+					cut.Fail(providersynctest.ErrCut)
+					<-done
+					return
+				}
+				next := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: prefix})
+				cut.Release()
+				cut = next
+			case <-done:
+				// The cut waits for the next poll.
+				polling = false
+			}
+		}
+		w.clock.Advance(providersync.PollEvery)
+	}
+	t.Fatal("the window was never reached")
+}
+
+// F3: an IMAP reset's new epoch and the reconciliation of the old one are
+// one intent: cut after one and before the other, the old epoch's copies
+// still go, and nothing is held twice.
+func TestF3AnIMAPResetSurvivesACut(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	if !w.stored(a, id, o) {
+		t.Fatal("not stored")
+	}
+	w.fake.Revalidate("INBOX")
+	// The new epoch written, the resync not yet.
+	window := func() bool {
+		s := readSync(w, a, id)
+		for _, f := range readFolds(w, a, id) {
+			if f.Reset && s.Reconcile == nil {
+				return true
+			}
+		}
+		return false
+	}
+	cutAt(t, w, a, id, mailboxes.KeySync, window)
+	w.settle(a, id, 6)
+	w.presence(a, id)
+	if w.stored(a, id, o) || len(w.messages(id)) != 1 {
+		t.Fatalf("%d copies, the old epoch's stored %v", len(w.messages(id)), w.stored(a, id, o))
+	}
+}
+
+// F3: Graph's mark of a folder gone for good and the reconciliation it
+// starts are one intent: cut after the mark and before the write that
+// starts it, the next step starts it, and the folder's copies go.
+func TestF3AGoneFolderSurvivesACut(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	c := w.fake.AddFolder("", "")
+	w.settle(a, id, 2)
+	o := w.fake.AddTo(c, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	if !w.stored(a, id, o) {
+		t.Fatal("not stored")
+	}
+	w.fake.DeleteFolder(c)
+	marked := func() bool {
+		for _, f := range readFolds(w, a, id) {
+			if f.Role == "gone" {
+				return true
+			}
+		}
+		return false
+	}
+	cutAt(t, w, a, id, mailboxes.KeySync, marked)
+	if !marked() {
+		t.Fatal("the folder was never marked gone")
+	}
+	w.settle(a, id, 8)
+	if w.stored(a, id, o) {
+		t.Fatalf("the gone folder's copy was kept: %+v", readSync(w, a, id))
+	}
+}

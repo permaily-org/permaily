@@ -218,6 +218,18 @@ func (st *step) markGoneFolders() error {
 	for _, f := range st.list.Folders {
 		listed[st.folderHMAC(f.ID)] = f.WellKnown
 	}
+	// The mark names the reconciliation it is written for, drawn before
+	// the mark; a marked folder whose reconciliation is not the one
+	// running (a cut between the mark and the write that starts it, or a
+	// reconciliation that completed before its fold# could be dropped)
+	// starts it again (F3).
+	nonce := random(16)
+	st.mu.Lock()
+	running := ""
+	if st.sync.Reconcile != nil {
+		running = st.sync.Reconcile.Nonce
+	}
+	st.mu.Unlock()
 	started := false
 	for _, f := range st.cursored() {
 		fe, err := st.readFold(f.Folder)
@@ -230,10 +242,10 @@ func (st *step) markGoneFolders() error {
 		role, isListed := listed[f.Folder]
 		switch {
 		case isListed && fe.c.Role == roleGone:
-			fe.c.Role = role
+			fe.c.Role, fe.c.GoneIn = role, ""
 			fe.dirty = true
-		case !isListed && fe.c.Role != roleGone && st.caps.NotFoundIsEvidence:
-			fe.c.Role = roleGone
+		case !isListed && st.caps.NotFoundIsEvidence && (fe.c.Role != roleGone || fe.c.GoneIn != running):
+			fe.c.Role, fe.c.GoneIn = roleGone, nonce
 			if err := st.writeFold(fe); err != nil {
 				return err
 			}
@@ -243,6 +255,7 @@ func (st *step) markGoneFolders() error {
 	if started {
 		st.mu.Lock()
 		st.beginResync(st.e.now())
+		st.sync.Reconcile.Nonce = nonce
 		st.mu.Unlock()
 		return st.writeSync()
 	}

@@ -24,6 +24,13 @@ func (st *step) run() (bool, error) {
 			return false, err
 		}
 	}
+	if st.sync.Rebuild {
+		// The reset a state made again owes, whoever made it and however
+		// a step was cut since (F3).
+		if err := st.resetAll(); err != nil {
+			return false, err
+		}
+	}
 	var more bool
 	switch st.kind {
 	case contracts.MailboxGmail:
@@ -98,6 +105,8 @@ func (st *step) bootstrap() error {
 		}
 		s.GmailHistory = base.HistoryID
 	}
+	// The reset is owed from this very write (F3).
+	s.Rebuild = lost
 	st.sync, st.dirty = s, true
 	if err := st.writeSync(); err != nil {
 		if !errors.Is(err, errSyncLost) {
@@ -112,9 +121,6 @@ func (st *step) bootstrap() error {
 			return errSyncLost
 		}
 		return nil
-	}
-	if lost {
-		return st.resetAll()
 	}
 	return nil
 }
@@ -131,6 +137,7 @@ func (st *step) resetAll() error {
 		st.mu.Lock()
 		st.beginResync(now)
 		st.sync.Resync = &Resync{Baseline: providers.Position{HistoryID: st.sync.GmailHistory}, StartedAt: now}
+		st.sync.Rebuild = false
 		st.mu.Unlock()
 	case contracts.MailboxOutlook, contracts.MailboxIMAP:
 		hs, err := st.listFolds()
@@ -167,6 +174,7 @@ func (st *step) resetAll() error {
 		st.mu.Lock()
 		st.beginResync(now)
 		st.sync.Resync = &Resync{StartedAt: now}
+		st.sync.Rebuild = false
 		st.mu.Unlock()
 	}
 	return st.writeSync()

@@ -346,6 +346,12 @@ type SyncState struct {
 	TooComplex     int  `json:"too_complex,omitempty"`
 	PartialFolders bool `json:"partial_folders,omitempty"`
 	CaughtUp       bool `json:"caught_up,omitempty"`
+	// Rebuild says the state was made again after it was lost (G4) and
+	// its reset is still owed: written in the same write as the state made
+	// again (Gmail's new baseline in it), cleared only by the write that
+	// starts the reset, so a cut between the two never loses the reset
+	// (the review of #310, F3).
+	Rebuild bool `json:"rebuild,omitempty"`
 }
 
 // FolderCursor is a folder's cursor entry (KeyFold + its HMAC), sealed
@@ -386,6 +392,11 @@ type FolderCursor struct {
 	// never stopped by the history bounds (T36).
 	Reset bool       `json:"reset,omitempty"`
 	Unit  *UnitStart `json:"unit,omitempty"`
+	// GoneIn is, on a Graph folder marked gone, the nonce of the
+	// reconciliation the mark was written for: a marked folder whose
+	// reconciliation is not the one running (a cut between the mark and
+	// the write that starts it) starts it again (F3).
+	GoneIn string `json:"gone_in,omitempty"`
 }
 
 // Complete says a Graph cursor holds a completed round of folder: a delta
@@ -503,10 +514,11 @@ func (c *FolderCursor) Check() error {
 	if graph {
 		ok = ok && (providers.Position{Link: c.Delta}).Check(contracts.MailboxOutlook) == nil &&
 			(providers.Position{Link: c.Backfill}).Check(contracts.MailboxOutlook) == nil &&
-			(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: c.FolderID}).Check() == nil && !c.BackfillDone
+			(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: c.FolderID}).Check() == nil && !c.BackfillDone && !c.Reset &&
+			(c.GoneIn == "" || (c.Role == "gone" && hexOf(c.GoneIn, 16)))
 	} else {
 		ok = ok && (providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: c.Name, UIDValidity: c.UIDValidity, UID: 1}).Check() == nil &&
-			c.UIDNext >= c.BaselineUIDNext && c.Backlog <= c.BaselineUIDNext
+			c.UIDNext >= c.BaselineUIDNext && c.Backlog <= c.BaselineUIDNext && c.GoneIn == ""
 	}
 	if !ok {
 		return ErrCodec
