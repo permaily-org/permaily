@@ -228,17 +228,19 @@ func retryAfter(v string) time.Duration {
 	return 0
 }
 
-// segment says whether v may be one path segment of a request: printable
-// ASCII without a space, 1 to max bytes, and none of the characters that
-// would end, escape or quote a segment (so no encoded slash or dot ever
-// reaches a path, G18).
+// segment says whether v may be one path segment of a request: 1 to max
+// bytes of letters, digits, '-', '_', '~', '=' and '.', but not "." or "..",
+// which is what the egress lets an {id} be unescaped (Graph's ids are
+// URL-safe base64), so no escape, slash or dot segment ever reaches a path
+// (G18) and nothing is read that could not be sent.
 func segment(v string, max int) bool {
 	if v == "" || len(v) > max || v == "." || v == ".." {
 		return false
 	}
 	for i := 0; i < len(v); i++ {
-		c := v[i]
-		if c < 0x21 || c > 0x7e || strings.IndexByte(`/\%?#'()"<>^`+"`{|}", c) >= 0 {
+		switch c := v[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', strings.IndexByte("-_~=.", c) >= 0:
+		default:
 			return false
 		}
 	}

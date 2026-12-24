@@ -139,14 +139,15 @@ func decodeDelta(body []byte, folder, from string, live bool) (providers.Page, e
 	return p, nil
 }
 
-// received is Graph's receivedDateTime, or zero when it is missing or not a
-// time (unknown, never admitted from a listing).
+// received is Graph's receivedDateTime as read, its offset kept, or zero
+// when it is missing or not a time (unknown, never admitted from a
+// listing).
 func received(v string) time.Time {
 	t, err := time.Parse(time.RFC3339, v)
 	if err != nil {
 		return time.Time{}
 	}
-	return t.UTC()
+	return t
 }
 
 // checkMessages says whether every occurrence is a Graph message whose id

@@ -277,12 +277,12 @@ func TestErrorCode(t *testing.T) {
 }
 
 func TestSegment(t *testing.T) {
-	for _, v := range []string{"AQMk-x==", "AAMkADNk+AAA=", "a_b-c.d"} {
-		if !segment(v, 64) {
+	for _, v := range []string{"AQMk-x==", "AAMkADk0MGFkODE3LWE4MmYtNDRhOS0Dh_6qB-pB2Sa2pUum19a6YAAKnLuxoAAA=", "a_b-c.d~"} {
+		if !segment(v, 512) {
 			t.Errorf("refused %q", v)
 		}
 	}
-	for _, v := range []string{"", ".", "..", "a/b", `a\b`, "a%2F", "a?b", "a#b", "a'b", "a(b)", "a b", "a\x00", "é", strings.Repeat("a", 65)} {
+	for _, v := range []string{"", ".", "..", "a+b", "a/b", `a\b`, "a%2F", "a?b", "a#b", "a'b", "a(b)", "a b", "a\x00", "é", strings.Repeat("a", 65)} {
 		if segment(v, 64) {
 			t.Errorf("accepted %q", v)
 		}
@@ -308,5 +308,24 @@ func TestAnnouncedPastTheBound(t *testing.T) {
 	})
 	if _, err := s.Live(bg, providers.LiveRequest{Scope: inboxScope}); !errors.Is(err, providers.ErrPageTooLarge) {
 		t.Fatalf("a page: %v", err)
+	}
+}
+
+// Baseline sends nothing, and fails once its context has ended.
+func TestBaselineEndedContext(t *testing.T) {
+	s := openOn(t, func(*http.Request) (*http.Response, error) { t.Fatal("baseline sent a request"); return nil, nil })
+	ended, cancel := context.WithCancel(bg)
+	cancel()
+	if _, err := s.Baseline(ended, inboxScope); !errors.Is(err, context.Canceled) {
+		t.Fatalf("an ended context: %v", err)
+	}
+}
+
+// A date is kept as read, its offset included, so a unit read again with
+// the same answer gives the same bytes.
+func TestReceivedAsRead(t *testing.T) {
+	d := received("2026-12-24T10:00:00+02:00")
+	if _, off := d.Zone(); off != 7200 || !d.Equal(time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)) {
+		t.Fatalf("%v", d)
 	}
 }

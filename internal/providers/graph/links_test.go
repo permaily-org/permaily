@@ -21,7 +21,7 @@ func TestBindDelta(t *testing.T) {
 		"https://graph.microsoft.com/v1.0/me/mailFolders/" + folder + "/messages/delta?$skiptoken=EPuhZ-r3EBfs":             "https://graph.microsoft.com/v1.0/me/mailFolders/" + folder + "/messages/delta?$skiptoken=EPuhZ-r3EBfs",
 		// Percent-encoded: the key, the quotes, the id, the $select's commas.
 		"https://graph.microsoft.com/v1.0/me/mailFolders(%27AQMkADNkNAAAgEMAAAA%3D%27)/messages/delta?%24deltatoken=a%2Bb&%24select=id%2CreceivedDateTime%2CparentFolderId": "https://graph.microsoft.com/v1.0/me/mailFolders('" + folder + "')/messages/delta?$deltatoken=a%2Bb&$select=id,receivedDateTime,parentFolderId",
-		"https://graph.microsoft.com/v1.0/me/mailFolders/" + folder + "/messages/delta?$select=id,receivedDateTime,parentFolderId&$skiptoken=a+b":                           "https://graph.microsoft.com/v1.0/me/mailFolders/" + folder + "/messages/delta?$skiptoken=a+b&$select=id,receivedDateTime,parentFolderId",
+		"https://graph.microsoft.com/v1.0/me/mailFolders/" + folder + "/messages/delta?$select=id,receivedDateTime,parentFolderId&$skiptoken=a.b":                           "https://graph.microsoft.com/v1.0/me/mailFolders/" + folder + "/messages/delta?$skiptoken=a.b&$select=id,receivedDateTime,parentFolderId",
 	}
 	for in, want := range ok {
 		got, r, err := bindDelta(in, folder)
@@ -67,6 +67,9 @@ func TestBindDelta(t *testing.T) {
 		base + "?$skiptoken=a\"b",                                                                     // a quote in the token
 		base + "?skiptoken",                                                                           // no value
 		base + "?$skiptoken=a b",                                                                      // a space
+		base + "?$skiptoken=a+b",                                                                      // a plus, which the egress refuses
+		base + "?$skiptoken=a%2",                                                                      // a short escape
+		base + "?$skiptoken=a/b",                                                                      // a slash
 		"https://graph.microsoft.com/v1.0/me/mailFolders/AQMk%2FX/messages/delta?$skiptoken=a",        // an encoded slash
 		"https://graph.microsoft.com/v1.0/me/mailFolders/a/b/messages/delta?$skiptoken=a",             // a slash
 		"https://graph.microsoft.com/v1.0/me/mailFolders('a/b')/messages/delta?$skiptoken=a",          // a slash in quotes

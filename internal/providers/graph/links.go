@@ -275,8 +275,26 @@ func decimal(v string) bool {
 	return true
 }
 
-// opaque is a state token's shape: not empty, and none of the characters
-// that would end or escape a query value.
+// opaque is a state token's shape, as the egress lets a query value be:
+// not empty, letters, digits, '-', '_', '.', '~', '=', ',' and well-formed
+// percent-escapes.
 func opaque(v string) bool {
-	return v != "" && !strings.ContainsAny(v, `&"<>\^`+"`{|}")
+	if v == "" {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', strings.IndexByte("-_.~=,", c) >= 0:
+		case c == '%' && i+2 < len(v) && hexDigit(v[i+1]) && hexDigit(v[i+2]):
+			i += 2
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func hexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }

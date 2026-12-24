@@ -158,13 +158,17 @@ func checkScope(sc providers.Scope) error {
 }
 
 // Baseline sends nothing: a folder's live position is the deltaLink its
-// first round ends with, so it starts from the zero Position.
-func (s *source) Baseline(_ context.Context, sc providers.Scope) (providers.Position, error) {
+// first round ends with, so it starts from the zero Position. It fails, as
+// every method does, once its context has ended.
+func (s *source) Baseline(ctx context.Context, sc providers.Scope) (providers.Position, error) {
 	done, err := s.enter()
 	if err != nil {
 		return providers.Position{}, err
 	}
 	defer done()
+	if err := ctx.Err(); err != nil {
+		return providers.Position{}, err
+	}
 	return providers.Position{}, checkScope(sc)
 }
 
