@@ -27,6 +27,7 @@ verify    ./internal/keys    FuzzCMS             500000   23
 accounts  ./internal/inbox   FuzzParse           150000   10
 accounts  ./internal/inbox   FuzzMessageText     150000   9
 accounts  ./internal/inbox   FuzzWalkParts       150000   9
+accounts  ./internal/inbox   FuzzPreflightMIME   150000   5
 accounts  ./internal/webauthn FuzzRegistered     400000   10
 accounts  ./internal/webauthn FuzzAsserted       400000   11
 accounts  ./internal/idp     FuzzIDToken         400000   29
@@ -55,8 +56,10 @@ imap      ./internal/providers/imap FuzzList     150000   30
 imap      ./internal/providers/imap FuzzFolderName 500000 30
 imap      ./internal/providers/imap FuzzFetch    80000    30
 imap      ./internal/providers/imap FuzzSearch   20000    30
-imap      ./internal/providers/gmail FuzzDecoders 200000  30
-imap      ./internal/providers/graph FuzzBindDelta 500000 30
+providers ./internal/providers/gmail FuzzDecoders 200000  30
+providers ./internal/providers/graph FuzzBindDelta 500000 30
+providers ./internal/providers/graph FuzzGraphDecoders 300000 30
+providers ./internal/providers/jsonscan FuzzSkip 1000000 30
 '
 
 groups() { awk 'NF && !seen[$1]++ { print $1 }' <<<"$targets"; }

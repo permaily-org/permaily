@@ -41,6 +41,7 @@ func TestPreflightMIME(t *testing.T) {
 		"closing padding": strings.Replace(multipart("b1", 3, 0), "--b1--", "--b1--  ", 1),
 		"no multipart":    "From: a@example.org\r\n\r\n--b1\r\nnot a part\r\n",
 		"no value":        strings.Replace(multipart("b1", 3, 0), `; boundary="b1"`, `; boundary="b1"; note="boundary words"; xboundary=""`, 1),
+		"folded subject":  "From: a@example.org\r\nSubject: a\r\n b\r\n\r\nhi\r\n",
 		"another field":   "From: a@example.org\r\nX-Note: boundary=b1\r\n\r\n" + strings.Repeat("--b1\r\nline\r\n", inbox.MaxMIMEParts),
 	}
 	for name, raw := range ok {
@@ -50,6 +51,18 @@ func TestPreflightMIME(t *testing.T) {
 		}
 		if p := inbox.Parse(context.Background(), []byte(raw)); p.Meta.Partial {
 			t.Errorf("%s: passed the preflight, partial to the parser", name)
+		}
+	}
+	// A boundary with no value at a field's end, or before the next field,
+	// is no boundary to the parser (it reads the message as one entity), so
+	// it is accepted.
+	for name, raw := range map[string]string{
+		"an empty value":           "From: a@example.org\r\nContent-Type: multipart/mixed; boundary=; x=y\r\n\r\nx\r\n",
+		"a name at the end":        "From: a@example.org\r\nContent-Type: multipart/mixed; boundary\r\n\r\nx\r\n",
+		"an equals before a field": "From: a@example.org\r\nContent-Type: multipart/mixed; boundary=\r\nX-Other: y\r\n\r\nx\r\n",
+	} {
+		if err := inbox.PreflightMIME([]byte(raw)); err != nil {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 	nested := "From: a@example.org\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\n" +

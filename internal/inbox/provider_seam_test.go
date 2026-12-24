@@ -2,6 +2,7 @@ package inbox_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/envelope"
 	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/inbox/inboxtest"
 	"github.com/permaily-org/permaily/internal/store"
@@ -257,15 +259,22 @@ func TestAProvidersMarkHasNoFallback(t *testing.T) {
 	}
 }
 
-// ADR 0042, G1: a person's delete writes the message's claim stored only
-// while the claim is importing and names this message; a claim naming
-// another message (a later copy took it over) or in another state is left
-// as it is, and the message is deleted.
+// ADR 0042, G1 and choice 11: a person's delete writes the message's
+// provider claim Deleted, whatever its state (importing written stored
+// with it), at the version read, keeping its expiry and clearing its proof
+// slots, before anything is deleted; a claim naming another message, or a
+// forwarded claim of another message, is left as it is.
 func TestADeleteWritesOnlyItsOwnImportingClaim(t *testing.T) {
 	ctx := context.Background()
+	gm := &inbox.SeenProvider{Kind: "gmail", ID: "18c1"}
 	for name, seen := range map[string]inbox.SeenEntry{
-		"another message": {Message: id(now, 999), State: inbox.SeenImporting, Provider: &inbox.SeenProvider{Kind: "gmail", ID: "18c1"}},
-		"deleting":        {State: inbox.SeenDeleting, Provider: &inbox.SeenProvider{Kind: "gmail", ID: "18c1"}},
+		"importing":       {State: inbox.SeenImporting, CheckedIn: "u", Provider: gm},
+		"stored":          {State: inbox.SeenStored, Stored: true, CheckedIn: "u", ReconciledIn: "r", Provider: gm},
+		"checking":        {State: inbox.SeenChecking, ReconciledIn: "r", Provider: gm},
+		"deleting":        {State: inbox.SeenDeleting, Provider: gm},
+		"gone":            {State: inbox.SeenGone, Provider: gm},
+		"excluded":        {State: inbox.SeenExcluded, ExcludedWhy: "excluded", Provider: gm},
+		"another message": {Message: id(now, 999), State: inbox.SeenImporting, Provider: gm},
 		"forwarded other": {Message: id(now, 998)},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -276,19 +285,84 @@ func TestADeleteWritesOnlyItsOwnImportingClaim(t *testing.T) {
 				key = inbox.KeySeen + strings.Repeat("cd", 32)
 			}
 			mid := w.seedClaimed(now.Add(-time.Hour), key, "gmail")
-			if seen.Message == "" {
+			own := seen.Message == ""
+			if own {
 				seen.Message = mid
 			}
 			w.putClaim(key, seen)
+			expires := now.AddDate(0, 0, 31)
 			before, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key)
+			before.ExpiresAt = expires
+			before.Version = 0
+			if err := w.st.DeleteEntry(ctx, before.Partition, key); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.st.PutEntry(ctx, before); err != nil {
+				t.Fatal(err)
+			}
 			if n, err := w.r.Delete(ctx, w.b, []string{mid}); err != nil || n != 1 {
 				t.Fatalf("delete: %d %v", n, err)
 			}
 			after, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key)
-			if after.Version != before.Version || string(after.Value) != string(before.Value) {
-				t.Fatal("the delete wrote another's claim")
+			if !own {
+				if after.Version != before.Version || string(after.Value) != string(before.Value) {
+					t.Fatal("the delete wrote another's claim")
+				}
+				return
+			}
+			got, err := inbox.OpenSeen(w.b, after)
+			if err != nil || after.Version != before.Version+1 || !after.ExpiresAt.Equal(expires) {
+				t.Fatalf("the delete's claim write: %+v %v", after, err)
+			}
+			want := seen.State
+			if want == inbox.SeenImporting {
+				want = inbox.SeenStored
+			}
+			if !got.Deleted || got.State != want || got.Stored != (want == inbox.SeenStored) || got.CheckedIn != "" || got.ReconciledIn != "" || got.Message != mid {
+				t.Fatalf("the claim: %+v", got)
+			}
+			// A delete asked again writes nothing more.
+			if _, err := w.r.Delete(ctx, w.b, []string{mid}); err != nil {
+				t.Fatal(err)
+			}
+			if again, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key); again.Version != after.Version {
+				t.Fatal("written again")
 			}
 		})
+	}
+	// A claim already the person's deletion, or a forwarded one already
+	// stored, is not written again by a delete of a copy still there.
+	for _, k := range []string{"provider", "forwarded"} {
+		w := newWorld(t)
+		key, _ := inbox.ProviderSeenKey(w.b.Key, "gmail", "18c1")
+		key = inbox.KeySeen + key
+		seen := inbox.SeenEntry{State: inbox.SeenStored, Stored: true, Deleted: true, Provider: gm}
+		if k == "forwarded" {
+			key, seen = inbox.KeySeen+strings.Repeat("ef", 32), inbox.SeenEntry{Stored: true}
+		}
+		mid := w.seedClaimed(now.Add(-time.Hour), key, "gmail")
+		seen.Message = mid
+		w.putClaim(key, seen)
+		before, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key)
+		if n, err := w.r.Delete(ctx, w.b, []string{mid}); err != nil || n != 1 {
+			t.Fatalf("%s: %d %v", k, n, err)
+		}
+		if after, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key); after.Version != before.Version {
+			t.Fatalf("%s: written again", k)
+		}
+	}
+	// A mirrored deletion's Delete writes no claim.
+	w := newWorld(t)
+	key, _ := inbox.ProviderSeenKey(w.b.Key, "gmail", "18c1")
+	key = inbox.KeySeen + key
+	mid := w.seedClaimed(now.Add(-time.Hour), key, "gmail")
+	w.putClaim(key, inbox.SeenEntry{Message: mid, State: inbox.SeenDeleting, Provider: gm})
+	before, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key)
+	if n, err := w.r.Delete(inbox.MirroredDeletion(ctx), w.b, []string{mid}); err != nil || n != 1 {
+		t.Fatalf("a mirrored deletion's delete: %d %v", n, err)
+	}
+	if after, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), key); after.Version != before.Version {
+		t.Fatal("a mirrored deletion wrote the claim")
 	}
 }
 
@@ -506,4 +580,42 @@ func TestADeleteWritesTheClaimStoredFirst(t *testing.T) {
 			t.Fatalf("deleted: %v", err)
 		}
 	})
+}
+
+// A claim keeps whole a member a later release wrote, through OpenSeen and
+// SealSeen and a writer's rebuild (Kept), and never keeps a member that is
+// a known field's under another case beside that field.
+func TestAClaimIsKeptWhole(t *testing.T) {
+	w := newWorld(t)
+	key := inbox.KeySeen + strings.Repeat("ab", 32)
+	plain := `{"stored":false,"message":"m1","STATE":"importing","x_later":{"a":1},"provider":{"kind":"gmail","id":"18c1","x_nested":2}}`
+	sealed, err := envelope.SealText(w.b.Key, []byte(plain), envelope.AAD(inbox.PurposeSeen, w.b.MailboxID, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := inbox.OpenSeen(w.b, &store.Entry{Key: key, Value: sealed})
+	if err != nil || s.State != "importing" || s.Message != "m1" {
+		t.Fatalf("read: %+v %v", s, err)
+	}
+	rebuilt := s.Kept(inbox.SeenEntry{Message: "m1", Stored: true, State: inbox.SeenStored, Provider: &inbox.SeenProvider{Kind: "gmail", ID: "18c1"}})
+	for _, v := range []inbox.SeenEntry{*s, rebuilt} {
+		again, err := inbox.SealSeen(w.b, key, &v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := envelope.OpenText(w.b.Key, again, envelope.AAD(inbox.PurposeSeen, w.b.MailboxID, key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(out), `"x_later":{"a":1}`) || !strings.Contains(string(out), `"x_nested":2`) || strings.Contains(string(out), `"STATE"`) {
+			t.Fatalf("written: %s", out)
+		}
+	}
+	var bad inbox.SeenEntry
+	if err := json.Unmarshal([]byte(`"not a claim"`), &bad); err == nil {
+		t.Fatal("a claim read from a string")
+	}
+	if err := json.Unmarshal([]byte(`{"provider":"not an occurrence"}`), &bad); err == nil {
+		t.Fatal("an occurrence read from a string")
+	}
 }

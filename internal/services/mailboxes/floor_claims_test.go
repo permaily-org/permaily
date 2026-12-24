@@ -196,14 +196,14 @@ func (c *claims) claimState(t *testing.T, o providers.Occurrence) *mailboxes.Pro
 	return cl
 }
 
-// polledAgain is what a poll and a resync do with o once it is held: the
-// resync lists the scope and finds the claim, and each Claim answers
-// HeldStored and writes nothing.
+// polledAgain is what a poll and a resync do with o once the person
+// deleted it: the resync lists the scope and finds the claim the person's
+// deletion, and each Claim answers HeldDeleted and writes nothing.
 func (c *claims) polledAgain(t *testing.T, o providers.Occurrence) {
 	t.Helper()
 	c.unchanged(t, "a poll", func() {
 		cl, err := c.e.Importer().Claim(ctx, c.step(t), o)
-		if err != nil || cl.Acquired != mailboxes.HeldStored || cl.State != mailboxes.ClaimStored {
+		if err != nil || cl.Acquired != mailboxes.HeldDeleted || !cl.Deleted || !cl.Terminal() || cl.MayImport() {
 			t.Errorf("a poll: %+v %v", cl, err)
 		}
 	})
@@ -216,14 +216,14 @@ func (c *claims) polledAgain(t *testing.T, o providers.Occurrence) {
 		found := false
 		for i := range listed {
 			if listed[i].Occurrence == o {
-				found = listed[i].State == mailboxes.ClaimStored
+				found = listed[i].Deleted
 			}
 		}
 		if !found {
 			t.Errorf("the resync's listing: %+v", listed)
 		}
 		cl, err := c.e.Importer().Claim(ctx, b, o)
-		if err != nil || cl.Acquired != mailboxes.HeldStored {
+		if err != nil || cl.Acquired != mailboxes.HeldDeleted {
 			t.Errorf("a resync: %+v %v", cl, err)
 		}
 	})
@@ -251,8 +251,11 @@ func TestT61APersonsDeleteOfAProviderMessage(t *testing.T) {
 			if got := c.parts(c.id, cl.Message); len(got) != 0 {
 				t.Fatalf("left: %v", got)
 			}
-			if e := c.claimEntry(t, c.id, cl.Key); e.Version != before {
-				t.Fatalf("the delete wrote a stored claim: %d → %d", before, e.Version)
+			if e := c.claimEntry(t, c.id, cl.Key); e.Version != before+1 || !e.ExpiresAt.Equal(cl.ExpiresAt.Add(mailboxes.ClaimLifeAfterCopy)) {
+				t.Fatalf("the delete's claim write: %d → %d, expires %v", before, e.Version, e.ExpiresAt)
+			}
+			if st := c.claimState(t, o); !st.Deleted || st.State != mailboxes.ClaimStored {
+				t.Fatalf("the claim after the delete: %+v", st)
 			}
 			c.polledAgain(t, o)
 			c.clock.add(mailboxes.SweepGrace + time.Second)
@@ -557,7 +560,7 @@ func TestT121TheTakeoverAndTheDeletionMark(t *testing.T) {
 		c.deletedBeforeTheFloor(t, c.id, a.Message)
 		c.clock.add(mailboxes.ClaimStale)
 		cl, err := c.e.Importer().Claim(ctx, c.step(t), o)
-		if err != nil || cl.Acquired != mailboxes.HeldStored || cl.State != mailboxes.ClaimStored || cl.Message != a.Message {
+		if err != nil || cl.Acquired != mailboxes.HeldDeleted || !cl.Deleted || cl.State != mailboxes.ClaimStored || cl.Message != a.Message {
 			t.Fatalf("the takeover: %+v %v", cl, err)
 		}
 		if st := c.claimState(t, o); st.State != mailboxes.ClaimStored {

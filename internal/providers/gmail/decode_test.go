@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/providers/jsonscan"
 )
 
 // decodeAll runs every decoder over one answer, and says which took it.
@@ -108,10 +109,10 @@ func TestTheDecodersTakeTheDocumentedShapes(t *testing.T) {
 	if _, err := decodeHistory(strings.NewReader(`{"history":[],"historyId":"`+"\\u0031"+`"}`), 1, 10); err != nil {
 		t.Fatalf("an escaped history id: %v", err)
 	}
-	if _, err := decodeHistory(strings.NewReader(`{"`+strings.Repeat("k", maxKey+1)+`":1,"historyId":"3"}`), 1, 10); !errors.Is(err, errBound) {
+	if _, err := decodeHistory(strings.NewReader(`{"`+strings.Repeat("k", jsonscan.MaxKey+1)+`":1,"historyId":"3"}`), 1, 10); !errors.Is(err, errBound) {
 		t.Fatalf("a name past its bound: %v", err)
 	}
-	if _, err := decodeHistory(strings.NewReader(`{"`+strings.Repeat(`\u006b`, maxKey+1)+`":1,"historyId":"3"}`), 1, 10); !errors.Is(err, errBound) {
+	if _, err := decodeHistory(strings.NewReader(`{"`+strings.Repeat(`\u006b`, jsonscan.MaxKey+1)+`":1,"historyId":"3"}`), 1, 10); !errors.Is(err, errBound) {
 		t.Fatalf("an escaped name past its bound: %v", err)
 	}
 	if _, err := decodeProfile(strings.NewReader(`{"historyId":"1","x":12345678901234567890123456789012345678901234567890}`)); !errors.Is(err, errBound) {
@@ -170,6 +171,17 @@ func FuzzDecoders(f *testing.F) {
 	f.Add(`{"messages":[{"id":"m1","threadId":"t"}],"nextPageToken":"x","resultSizeEstimate":1}`)
 	f.Add(`{"emailAddress":"a@b","historyId":"5"}`)
 	f.Add(`{"id":"m1","labelIds":["INBOX"],"historyId":"9","internalDate":"1700000000000","raw":"SGVsbG8="}`)
+	// The review of #304's hostile answers: a removal without labels,
+	// members twice or in another case, page tokens at and past their
+	// bound.
+	f.Add(`{"history":[{"id":"2","labelsRemoved":[{"message":{"id":"m1"},"labelIds":["TRASH"]}]}],"historyId":"3"}`)
+	f.Add(`{"history":[{"id":"2","labelsAdded":[{"message":{"id":"m1"},"labelIds":["TRASH"]}],"labelsRemoved":[{"message":{"id":"m1"},"labelIds":["TRASH"]}]}],"historyId":"3"}`)
+	f.Add(`{"history":[{"id":"2","Id":"9"}],"historyId":"3"}`)
+	f.Add(`{"historyId":"5","HistoryId":"6"}`)
+	f.Add(`{"id":"m1","ID":"m2","labelIds":["INBOX"],"LabelIds":["SPAM"]}`)
+	f.Add(`{"error":{"errors":[{"reason":"rateLimitExceeded","Reason":"x"}]}}`)
+	f.Add(`{"nextPageToken":"` + strings.Repeat("A", providers.MaxTokenBytes) + `","historyId":"3"}`)
+	f.Add(`{"messages":[],"nextPageToken":"` + strings.Repeat("A", providers.MaxTokenBytes+1) + `"}`)
 	f.Fuzz(func(t *testing.T, in string) {
 		valid := json.Valid([]byte(in))
 		for name, err := range decodeAll(in) {
@@ -185,6 +197,11 @@ func FuzzDecoders(f *testing.F) {
 			for _, c := range u.Changes {
 				if c.Occurrence.Check() != nil || len(c.Labels) > providers.MaxLabels {
 					t.Fatalf("a change out of bounds: %+v", c)
+				}
+				// Only a label added, or the message's own labels, say
+				// excluded (review of #304, finding 1).
+				if c.Class == providers.ClassExcluded && c.Labels == nil && !strings.Contains(in, "labelsAdded") {
+					t.Fatalf("excluded without a label added: %+v of %q", c, in)
 				}
 			}
 		}

@@ -35,6 +35,16 @@ type Mailbox interface {
 	Requests() int
 }
 
+// Unanswering is a Mailbox whose played server can complete a presence
+// check without its result: IMAP's UID SEARCH answered by its tagged OK
+// alone. With one, the Contract asks that such an answer is never evidence
+// that a message is gone.
+type Unanswering interface {
+	// Unanswer makes the presence checks after it complete without their
+	// result, until restore is called.
+	Unanswer(tb testing.TB) (restore func())
+}
+
 // Harness makes what the Contract reads: a new, empty played mailbox, and
 // an adapter and a credential that reach it.
 type Harness struct {
@@ -50,9 +60,11 @@ type Harness struct {
 // baseline in the live stream, the same page read twice the same units;
 // Raw's bytes exact, in the buffer it was given and never past it; evidence
 // that tells present, excluded and deleted apart, and a deleted message's
-// Raw ErrNotFound; a lost position ErrReset; an add-only enumeration;
+// Raw ErrNotFound; a presence check completed without its result never
+// evidence (Unanswering); a lost position ErrReset; an add-only enumeration;
 // folders listed and classified; every value within its bounds; every
-// method failing after Close; and no secret in any error. Every method of
+// method failing after Close, and Close during a call sending nothing more
+// and answering ErrClosed; and no secret in any error. Every method of
 // Source is tried with its context ended, with the budget refusing and
 // after Close, and sends nothing in each.
 func Contract(t *testing.T, h Harness) {
@@ -187,6 +199,29 @@ func Contract(t *testing.T, h Harness) {
 		}
 		if _, err := s.Raw(ctx, gone, make([]byte, 1<<16)); !errors.Is(err, providers.ErrNotFound) {
 			t.Fatalf("a deleted message's raw: %v", err)
+		}
+	})
+
+	t.Run("a missing answer is never evidence", func(t *testing.T) {
+		_, _, m, s, _ := open(t)
+		u, ok := m.(Unanswering)
+		if !ok {
+			t.Skip("the played server cannot leave a result out")
+		}
+		kept := m.Add(t, Message(10), at)
+		gone := m.Add(t, Message(11), at)
+		m.Delete(t, gone)
+		restore := u.Unanswer(t)
+		ev, err := s.Evidence(ctx, m.Scope(), []providers.Occurrence{kept, gone})
+		restore()
+		for _, e := range ev {
+			if e.Fact == providers.FactNotFound {
+				t.Fatalf("an answer without its result is evidence: %+v (%v)", ev, err)
+			}
+		}
+		ev, err = s.Evidence(ctx, m.Scope(), []providers.Occurrence{kept, gone})
+		if err != nil || len(ev) != 2 || ev[0].Fact != providers.FactPresent || ev[1].Fact != providers.FactNotFound {
+			t.Fatalf("answered again: %+v %v", ev, err)
 		}
 	})
 
@@ -387,6 +422,65 @@ func Contract(t *testing.T, h Harness) {
 				t.Fatalf("a session after close: %v", err)
 			}
 			_ = s2.Close()
+		}
+	})
+
+	// Review of #304, finding 5: Close during a call, between a charge and
+	// the request it pays for, sends neither that request nor any after it,
+	// and the call answers ErrClosed, never what it read before (Evidence of
+	// two messages, closed at the second charge, answers neither). Every
+	// method that charges is tried, closed at its first and at its second
+	// charge; one that never reaches a charge is not.
+	t.Run("close during a call: nothing more sent, nothing answered", func(t *testing.T) {
+		for _, name := range []string{"Folders", "Live", "Enumerate", "Evidence", "Raw"} {
+			for _, k := range []int{1, 2} {
+				a, c, m := h.New(t)
+				b := &Budget{}
+				s, err := a.Open(ctx, c, b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				os := []providers.Occurrence{m.Add(t, Message(10), at), m.Add(t, Message(11), at)}
+				from := baseline(t, s, m.Scope())
+				enumFrom := providers.Position{}
+				if h.Kind == contracts.MailboxIMAP {
+					enumFrom = from
+					enumFrom.UIDNext = 1
+				}
+				calls := map[string]func() error{
+					"Folders": func() error { _, err := s.Folders(ctx); return err },
+					"Live": func() error {
+						_, err := s.Live(ctx, providers.LiveRequest{Scope: m.Scope(), From: from, Limit: liveLimit(h.Kind)})
+						return err
+					},
+					"Enumerate": func() error {
+						_, err := s.Enumerate(ctx, providers.EnumerateRequest{Scope: m.Scope(), From: enumFrom, After: at.Add(-24 * time.Hour), Limit: liveLimit(h.Kind)})
+						return err
+					},
+					"Evidence": func() error { _, err := s.Evidence(ctx, m.Scope(), os); return err },
+					"Raw":      func() error { _, err := s.Raw(ctx, os[0], make([]byte, 1<<16)); return err },
+				}
+				base := b.Count()
+				b.OnCharge(func(n int) {
+					if n == base+k {
+						_ = s.Close()
+					}
+				})
+				before := m.Requests()
+				err = calls[name]()
+				b.OnCharge(nil)
+				sent, charged := m.Requests()-before, b.Count()-base
+				_ = s.Close()
+				if charged < k {
+					continue
+				}
+				if !errors.Is(err, providers.ErrClosed) {
+					t.Errorf("%s closed at its charge %d: %v", name, k, err)
+				}
+				if sent > k-1 {
+					t.Errorf("%s closed at its charge %d: %d requests sent", name, k, sent)
+				}
+			}
 		}
 	})
 }

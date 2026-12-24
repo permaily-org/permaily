@@ -374,6 +374,13 @@ func TestRefreshFailures(t *testing.T) {
 		{&oauthtest.Answer{Status: 400, Body: `{"error":"invalid_client","error_description":"words"}`}, providers.ErrUnavailable},
 		{&oauthtest.Answer{Status: 401, Body: `{"error":"invalid_grant"}`}, providers.ErrInvalidGrant},
 		{&oauthtest.Answer{Status: 302}, providers.ErrUnavailable},
+		// Review of #304, finding 2's sibling: an answer that is not a
+		// success is its status, whatever its body holds past the bound.
+		{&oauthtest.Answer{Status: 429, Header: http.Header{"Retry-After": {"30"}}, Body: strings.Repeat(" ", oauth.MaxTokenAnswer+1)}, providers.Throttled(30 * time.Second)},
+		{&oauthtest.Answer{Status: 503, Body: strings.Repeat(" ", oauth.MaxTokenAnswer+1)}, providers.ErrUnavailable},
+		{&oauthtest.Answer{Status: 401, Body: `{"error":"invalid_grant"}` + strings.Repeat(" ", oauth.MaxTokenAnswer)}, providers.ErrUnavailable},
+		{&oauthtest.Answer{Status: 400, Body: `{"error":"invalid_grant","error":"invalid_client"}`}, providers.ErrUnavailable},
+		{&oauthtest.Answer{Status: 400, Body: `{"error":"invalid_grant","ERROR":"invalid_client"}`}, providers.ErrUnavailable},
 		{&oauthtest.Answer{Status: 200, Body: strings.Repeat(" ", oauth.MaxTokenAnswer+1)}, providers.ErrBounds},
 		{&oauthtest.Answer{Status: 200, Body: `{"access_token":"a","access_token":"b","token_type":"Bearer","expires_in":1}`}, providers.ErrBounds},
 		{&oauthtest.Answer{Status: 200, Body: `{"access_token":"a b","token_type":"Bearer","expires_in":1}`}, providers.ErrBounds},

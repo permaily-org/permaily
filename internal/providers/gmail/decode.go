@@ -4,78 +4,40 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/providers/jsonscan"
 )
 
 // The codec's own failures, which the adapter maps to the seam's errors
 // (answer): a shape the documentation does not give, a value or a page past
 // its bound, a body past the buffer it streams into.
 var (
-	errShape = errors.New("gmail: an answer of another shape")
-	errBound = errors.New("gmail: an answer past its bound")
+	errShape = jsonscan.ErrShape
+	errBound = jsonscan.ErrBound
 	errPage  = errors.New("gmail: a page past its bound")
 	errFull  = errors.New("gmail: a body past its buffer")
 )
 
-// maxDepth bounds the nesting of a value the codec skips.
-const maxDepth = 32
-
-// maxKey bounds a member's name; maxNumber a number's text.
-const (
-	maxKey    = 256
-	maxNumber = 32
-)
-
-// limited reads at most left bytes of r, and answers errBound (or errPage)
-// past them: an answer is refused at its bound, never truncated.
-type limited struct {
-	r    io.Reader
-	left int64
-	over error
-	err  error // the first read error that is not EOF, as the transport gave it
-}
-
-func (l *limited) Read(p []byte) (int, error) {
-	if l.left <= 0 {
-		// One byte more says whether the answer goes on past its bound.
-		var one [1]byte
-		n, err := l.r.Read(one[:])
-		// A transport that bounds the body as this does (the egress, at the
-		// same bound) answers its own error for that byte: past the bound
-		// too.
-		if n > 0 || err != nil && !errors.Is(err, io.EOF) {
-			return 0, l.over
-		}
-		return 0, err
-	}
-	if int64(len(p)) > l.left {
-		p = p[:l.left]
-	}
-	n, err := l.r.Read(p)
-	l.left -= int64(n)
-	if err != nil && !errors.Is(err, io.EOF) {
-		l.err = err
-	}
-	return n, err
-}
-
-// scanner reads one JSON value as it streams, keeping only what a decoder
-// asks for: what it skips is read and dropped, never held.
+// scanner is the providers' streaming JSON scanner (jsonscan) under one
+// Gmail answer.
 type scanner struct {
-	r *bufio.Reader
+	*jsonscan.Scanner
+	bound int64
 }
 
-func newScanner(r io.Reader, bound int64, over error) (*scanner, *limited) {
-	l := &limited{r: r, left: bound, over: over}
-	return &scanner{r: bufio.NewReaderSize(l, 16<<10)}, l
+// newScanner reads at most bound bytes of r, answering over past them; the
+// egress's own bound at the same byte (errOverBound, as callBody gives it)
+// is past it too, and any other failure there is the read's (review of
+// #304: a reset at the bound is not an answer too large).
+func newScanner(r io.Reader, bound int64, over error) *scanner {
+	return &scanner{Scanner: jsonscan.New(r, bound, over, func(err error) bool { return errors.Is(err, errOverBound) }), bound: bound}
 }
 
 // readErr is a read's error: EOF inside a value is a truncated answer.
@@ -86,353 +48,14 @@ func readErr(err error) error {
 	return err
 }
 
-// next is the next byte that is not white space.
-func (s *scanner) next() (byte, error) {
-	for {
-		c, err := s.r.ReadByte()
-		if err != nil {
-			return 0, readErr(err)
-		}
-		switch c {
-		case ' ', '\t', '\r', '\n':
-			continue
-		}
-		return c, nil
-	}
-}
-
-func (s *scanner) expect(want byte) error {
-	c, err := s.next()
-	if err != nil {
-		return err
-	}
-	if c != want {
-		return errShape
-	}
-	return nil
-}
-
-// end checks that nothing but white space follows the value.
-func (s *scanner) end() error {
-	if _, err := s.next(); !errors.Is(err, errShape) {
-		if err != nil {
-			return err
-		}
-		return errShape
-	}
-	return nil
-}
-
-// stringBody reads a JSON string whose opening quote was read, of at most
-// limit bytes once decoded.
-func (s *scanner) stringBody(limit int) (string, error) {
-	buf := make([]byte, 0, 32)
-	buf = append(buf, '"')
-	escaped := false
-	for {
-		c, err := s.r.ReadByte()
-		if err != nil {
-			return "", readErr(err)
-		}
-		if c < 0x20 {
-			return "", errShape
-		}
-		buf = append(buf, c)
-		// An escape writes at most six bytes for each byte it decodes to.
-		if len(buf) > 6*limit+2 {
-			return "", errBound
-		}
-		switch c {
-		case '\\':
-			escaped = true
-			e, err := s.r.ReadByte()
-			if err != nil {
-				return "", readErr(err)
-			}
-			buf = append(buf, e)
-		case '"':
-			if !escaped {
-				v := string(buf[1 : len(buf)-1])
-				if len(v) > limit {
-					return "", errBound
-				}
-				return v, nil
-			}
-			var v string
-			if json.Unmarshal(buf, &v) != nil {
-				return "", errShape
-			}
-			if len(v) > limit {
-				return "", errBound
-			}
-			return v, nil
-		}
-	}
-}
-
-// str reads a string value; null reads as absent (ok false).
-func (s *scanner) str(limit int) (v string, ok bool, err error) {
-	c, err := s.next()
-	if err != nil {
-		return "", false, err
-	}
-	switch c {
-	case '"':
-		v, err = s.stringBody(limit)
-		return v, err == nil, err
-	case 'n':
-		return "", false, s.literal("null"[1:])
-	}
-	return "", false, errShape
-}
-
-// null reads a null if one is next, and leaves anything else unread.
-func (s *scanner) null() (bool, error) {
-	c, err := s.next()
-	if err != nil {
-		return false, err
-	}
-	if c == 'n' {
-		return true, s.literal("null"[1:])
-	}
-	return false, s.r.UnreadByte()
-}
-
-func (s *scanner) literal(rest string) error {
-	for i := 0; i < len(rest); i++ {
-		c, err := s.r.ReadByte()
-		if err != nil {
-			return readErr(err)
-		}
-		if c != rest[i] {
-			return errShape
-		}
-	}
-	return nil
-}
-
-// object reads an object, calling member for each name with the scanner
-// at its value, which member must read; null reads as no member at all.
-func (s *scanner) object(member func(name string) error) error {
-	c, err := s.next()
-	if err != nil {
-		return err
-	}
-	if c == 'n' {
-		return s.literal("null"[1:])
-	}
-	if c != '{' {
-		return errShape
-	}
-	for first := true; ; first = false {
-		c, err := s.next()
-		if err != nil {
-			return err
-		}
-		if c == '}' && first {
-			return nil
-		}
-		if !first {
-			switch c {
-			case '}':
-				return nil
-			case ',':
-				if c, err = s.next(); err != nil {
-					return err
-				}
-			default:
-				return errShape
-			}
-		}
-		if c != '"' {
-			return errShape
-		}
-		name, err := s.stringBody(maxKey)
-		if err != nil {
-			return err
-		}
-		if err := s.expect(':'); err != nil {
-			return err
-		}
-		if err := member(name); err != nil {
-			return err
-		}
-	}
-}
-
-// array reads an array, calling item for each element with the scanner at
-// it; null reads as an empty array.
-func (s *scanner) array(item func() error) error {
-	c, err := s.next()
-	if err != nil {
-		return err
-	}
-	if c == 'n' {
-		return s.literal("null"[1:])
-	}
-	if c != '[' {
-		return errShape
-	}
-	for first := true; ; first = false {
-		c, err := s.next()
-		if err != nil {
-			return err
-		}
-		if c == ']' && first {
-			return nil
-		}
-		if !first {
-			switch c {
-			case ']':
-				return nil
-			case ',':
-			default:
-				return errShape
-			}
-		} else if err := s.r.UnreadByte(); err != nil {
-			return err
-		}
-		if err := item(); err != nil {
-			return err
-		}
-	}
-}
-
-// skip reads one value and drops it.
-func (s *scanner) skip() error { return s.skipAt(0) }
-
-func (s *scanner) skipAt(depth int) error {
-	if depth > maxDepth {
-		return errBound
-	}
-	c, err := s.next()
-	if err != nil {
-		return err
-	}
-	switch {
-	case c == '{' || c == '[':
-		if err := s.r.UnreadByte(); err != nil {
-			return err
-		}
-		if c == '{' {
-			return s.object(func(string) error { return s.skipAt(depth + 1) })
-		}
-		return s.array(func() error { return s.skipAt(depth + 1) })
-	case c == '"':
-		return s.skipString()
-	case c == 't':
-		return s.literal("true"[1:])
-	case c == 'f':
-		return s.literal("false"[1:])
-	case c == 'n':
-		return s.literal("null"[1:])
-	case c == '-' || c >= '0' && c <= '9':
-		_, err := s.numberFrom(c)
-		return err
-	}
-	return errShape
-}
-
-// special are the bytes a string's skip looks at: its end, an escape, and
-// the control characters JSON refuses in a string.
-var special = func() string {
-	b := []byte{'"', '\\'}
-	for c := byte(0); c < 0x20; c++ {
-		b = append(b, c)
-	}
-	return string(b)
-}()
-
-// skipString reads the rest of a string whose opening quote was read and
-// drops it, the bytes between the special ones passed over a buffer at a
-// time.
-func (s *scanner) skipString() error {
-	for {
-		if s.r.Buffered() == 0 {
-			if _, err := s.r.Peek(1); err != nil {
-				return readErr(err)
-			}
-		}
-		chunk, _ := s.r.Peek(s.r.Buffered())
-		k := bytes.IndexAny(chunk, special)
-		if k < 0 {
-			_, _ = s.r.Discard(len(chunk))
-			continue
-		}
-		_, _ = s.r.Discard(k)
-		c, _ := s.r.ReadByte()
-		switch {
-		case c < 0x20:
-			return errShape
-		case c == '\\':
-			if err := s.skipEscape(); err != nil {
-				return err
-			}
-		default:
-			return nil
-		}
-	}
-}
-
-// skipEscape reads the rest of an escape whose backslash was read, as JSON
-// writes one: one of "\\/bfnrt, or u and four hexadecimal digits.
-func (s *scanner) skipEscape() error {
-	e, err := s.r.ReadByte()
-	if err != nil {
-		return readErr(err)
-	}
-	if strings.IndexByte(`"\\/bfnrt`, e) >= 0 {
-		return nil
-	}
-	if e != 'u' {
-		return errShape
-	}
-	for range 4 {
-		h, err := s.r.ReadByte()
-		if err != nil {
-			return readErr(err)
-		}
-		if !strings.ContainsRune("0123456789abcdefABCDEF", rune(h)) {
-			return errShape
-		}
-	}
-	return nil
-}
-
-// numberFrom reads the rest of a number whose first byte was c.
-func (s *scanner) numberFrom(c byte) (string, error) {
-	buf := []byte{c}
-	for {
-		c, err := s.r.ReadByte()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return "", err
-		}
-		if c >= '0' && c <= '9' || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-' {
-			buf = append(buf, c)
-			if len(buf) > maxNumber {
-				return "", errBound
-			}
-			continue
-		}
-		if err := s.r.UnreadByte(); err != nil {
-			return "", err
-		}
-		break
-	}
-	if !json.Valid(buf) {
-		return "", errShape
-	}
-	return string(buf), nil
-}
+// read is how many bytes of the answer were read.
+func (s *scanner) read() int64 { return s.Read(s.bound) }
 
 // decimal reads a string holding an unsigned decimal, as Google writes its
 // uint64 and int64 fields (historyId, id, internalDate: "string (uint64
 // format)"); ok false when null.
 func (s *scanner) decimal() (uint64, bool, error) {
-	v, ok, err := s.str(20)
+	v, ok, err := s.Str(20)
 	if err != nil || !ok {
 		return 0, false, err
 	}
@@ -444,18 +67,6 @@ func (s *scanner) decimal() (uint64, bool, error) {
 		return 0, false, errShape
 	}
 	return n, true, nil
-}
-
-// once refuses a member an object names twice, so no answer can say one
-// thing to one reader and another to the next.
-type once map[string]bool
-
-func (o once) see(name string) error {
-	if o[name] {
-		return errShape
-	}
-	o[name] = true
-	return nil
 }
 
 // ---- Decoded bounds ----
@@ -529,22 +140,35 @@ func labelID(v string) bool {
 	return true
 }
 
-// pageToken says whether v is a page token within its bound.
-func pageToken(v string) bool { return labelID(v) && len(v) <= providers.MaxTokenBytes || v == "" }
+// pageToken says whether v is a page token within its own bound: printable
+// ASCII without a space, at most MaxTokenBytes (1,024), as the seam's
+// Position takes it; never a label's 256 bytes (review of #304, finding
+// 6). Empty is no token.
+func pageToken(v string) bool {
+	if len(v) > providers.MaxTokenBytes {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x21 || v[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
 
 // labelList reads a labelIds array: at most MaxLabels ids, each a labelID;
 // present false when the member was null.
 func (s *scanner) labelList(c *cost) (labels []string, present bool, err error) {
-	if null, err := s.null(); err != nil || null {
+	if null, err := s.Null(); err != nil || null {
 		return nil, false, err
 	}
 	present = true
 	labels = []string{}
-	err = s.array(func() error {
+	err = s.Array(func() error {
 		if len(labels) == providers.MaxLabels {
 			return errBound
 		}
-		v, ok, err := s.str(providers.MaxLabelBytes)
+		v, ok, err := s.Str(providers.MaxLabelBytes)
 		if err != nil {
 			return err
 		}
@@ -593,9 +217,23 @@ type entry struct {
 	id     string
 	labels []string
 	given  bool
-	// added are a labelsAdded entry's labelIds: the labels added.
-	added []string
+	// changed are a labelsAdded or labelsRemoved entry's labelIds: the
+	// labels it added or removed, never the message's.
+	changed []string
 }
+
+// The members each decoder acts on; any other member is skipped. A member
+// named twice, or in another case, refuses the answer (jsonscan.Members).
+var (
+	historyNames = []string{"history", "nextPageToken", "historyId"}
+	recordNames  = []string{"id", "messages", "messagesAdded", "labelsAdded", "labelsRemoved", "messagesDeleted"}
+	changeNames  = []string{"message", "labelIds"}
+	refNames     = []string{"id", "labelIds"}
+	listNames    = []string{"messages", "nextPageToken"}
+	profileNames = []string{"historyId"}
+	metaNames    = []string{"id", "labelIds", "historyId", "internalDate"}
+	rawNames     = []string{"id", "labelIds", "historyId", "internalDate", "raw"}
+)
 
 // decodeHistory reads history.list's answer (users.history.list, "Response
 // body", as documented): history[], nextPageToken, historyId. A record's
@@ -606,18 +244,16 @@ type entry struct {
 // ("History results are returned in chronological order (increasing
 // historyId)", as documented): one that is not refuses the page.
 func decodeHistory(r io.Reader, from uint64, limit int) (historyPage, error) {
-	s, l := newScanner(r, providers.MaxPageBytes, errPage)
+	s := newScanner(r, providers.MaxPageBytes, errPage)
 	c := newCost()
 	var p historyPage
-	seen, gotID := once{}, false
+	gotID := false
 	last := from
-	err := s.object(func(name string) error {
-		switch name {
+	seen := jsonscan.Names(historyNames...)
+	err := s.Object(seen, func(known string) error {
+		switch known {
 		case "history":
-			if err := seen.see(name); err != nil {
-				return err
-			}
-			return s.array(func() error {
+			return s.Array(func() error {
 				if len(p.units) == limit {
 					return errShape
 				}
@@ -633,22 +269,10 @@ func decodeHistory(r io.Reader, from uint64, limit int) (historyPage, error) {
 				return nil
 			})
 		case "nextPageToken":
-			if err := seen.see(name); err != nil {
-				return err
-			}
-			v, _, err := s.str(providers.MaxTokenBytes)
-			if errors.Is(err, errBound) {
-				return errBound
-			}
-			if err != nil || !pageToken(v) {
-				return errShape
-			}
+			v, err := s.token()
 			p.next = v
-			return nil
+			return err
 		case "historyId":
-			if err := seen.see(name); err != nil {
-				return err
-			}
 			id, ok, err := s.decimal()
 			if err != nil {
 				return err
@@ -656,18 +280,33 @@ func decodeHistory(r io.Reader, from uint64, limit int) (historyPage, error) {
 			p.historyID, gotID = id, ok && id != 0
 			return nil
 		}
-		return s.skip()
+		return s.Skip()
 	})
 	if err == nil {
-		err = s.end()
+		err = s.End()
 	}
 	if err != nil {
-		return historyPage{}, readFailure(err, l)
+		return historyPage{}, readFailure(err, s)
 	}
 	if !gotID {
 		return historyPage{}, errShape
 	}
 	return p, nil
+}
+
+// token reads a nextPageToken: absent when null; ErrBound past
+// MaxTokenBytes; empty, or a shape the seam's Position would not take,
+// refused: Google leaves the member out on the last page, so an empty one
+// is never read as the end of the listing.
+func (s *scanner) token() (string, error) {
+	v, ok, err := s.Str(providers.MaxTokenBytes)
+	if errors.Is(err, errBound) {
+		return "", errBound
+	}
+	if err != nil || ok && (v == "" || !pageToken(v)) {
+		return "", errShape
+	}
+	return v, nil
 }
 
 // decodeRecord reads one History record.
@@ -677,24 +316,20 @@ func decodeRecord(s *scanner, c *cost) (providers.Unit, uint64, error) {
 		gotID                       bool
 		added, labelled, unlabelled []entry
 		deleted, listed             []entry
-		seen                        = once{}
+		seen                        = jsonscan.Names(recordNames...)
 		listOf                      = map[string]*[]entry{"messagesAdded": &added, "labelsAdded": &labelled, "labelsRemoved": &unlabelled, "messagesDeleted": &deleted}
 		changes                     int
 	)
-	err := s.object(func(name string) error {
-		if name == "id" {
-			if err := seen.see(name); err != nil {
-				return err
-			}
+	err := s.Object(seen, func(known string) error {
+		switch known {
+		case "":
+			return s.Skip()
+		case "id":
 			v, ok, err := s.decimal()
 			id, gotID = v, ok && v != 0
 			return err
-		}
-		if name == "messages" {
-			if err := seen.see(name); err != nil {
-				return err
-			}
-			return s.array(func() error {
+		case "messages":
+			return s.Array(func() error {
 				e, err := decodeMessageRef(s, c)
 				if err != nil {
 					return err
@@ -703,14 +338,8 @@ func decodeRecord(s *scanner, c *cost) (providers.Unit, uint64, error) {
 				return c.charge(unitBytes + len(e.id))
 			})
 		}
-		list, ok := listOf[name]
-		if !ok {
-			return s.skip()
-		}
-		if err := seen.see(name); err != nil {
-			return err
-		}
-		return s.array(func() error {
+		list := listOf[known]
+		return s.Array(func() error {
 			changes++
 			if changes > providers.MaxUnitChanges {
 				return errPage
@@ -733,17 +362,18 @@ func decodeRecord(s *scanner, c *cost) (providers.Unit, uint64, error) {
 	if err := c.charge(unitBytes + len(u.ID)); err != nil {
 		return providers.Unit{}, 0, err
 	}
+	classes := recordClasses(labelled, unlabelled, added, deleted)
 	named := map[string]bool{}
-	add := func(es []entry, kind providers.ChangeKind) {
+	add := func(es []entry, kind providers.ChangeKind, labelsAdded bool) {
 		for _, e := range es {
 			named[e.id] = true
-			u.Changes = append(u.Changes, change(e, kind))
+			u.Changes = append(u.Changes, change(e, kind, classIn(classes[e.id], e, labelsAdded)))
 		}
 	}
-	add(added, providers.ChangeAdded)
-	add(labelled, providers.ChangeChanged)
-	add(unlabelled, providers.ChangeChanged)
-	add(deleted, providers.ChangeRemoved)
+	add(added, providers.ChangeAdded, false)
+	add(labelled, providers.ChangeChanged, true)
+	add(unlabelled, providers.ChangeChanged, false)
+	add(deleted, providers.ChangeRemoved, false)
 	// A message messages[] alone names changed in a way this record's typed
 	// lists do not say: the engine reads it (ClassUnknown), never skips it.
 	for _, e := range listed {
@@ -758,33 +388,112 @@ func decodeRecord(s *scanner, c *cost) (providers.Unit, uint64, error) {
 		if err := c.charge(changeBytes); err != nil {
 			return providers.Unit{}, 0, err
 		}
-		u.Changes = append(u.Changes, change(entry{id: e.id, labels: e.labels, given: e.given}, providers.ChangeChanged))
+		u.Changes = append(u.Changes, change(entry{id: e.id, labels: e.labels, given: e.given}, providers.ChangeChanged, classOf(e.labels, e.given)))
 	}
 	return u, id, nil
 }
 
-// change is the seam's change of one entry. Its labels are the message's
-// labelIds when the entry gives them ("typically only id and threadId", as
-// documented, so usually none): the class is the table's over them; without
-// them, ClassExcluded when the entry added a label that excludes alone (it
-// was excluded at that record, which only makes it a candidate), and
-// ClassUnknown otherwise, which the engine resolves by reading the message.
-func change(e entry, kind providers.ChangeKind) providers.Change {
+// recordClasses decides the class of each typed entry of one record by
+// what the record says of its message as a whole, whatever order its
+// entries come in, since Google does not order them (review of #304,
+// finding 1); the result is keyed by message, and each list's entries take
+// it through change. When an entry gives the message's labelIds, the
+// precedence table over them, ClassUnknown when two entries give labels of
+// different classes. Otherwise only a label added can say excluded: a
+// labelsAdded entry is ClassExcluded when the record added a label that
+// excludes alone (SPAM, TRASH, DRAFT, CHAT) that none of its labelsRemoved
+// entries removed (one added and removed in the same record may have been
+// either), which only makes the message a candidate; any other entry is
+// ClassUnknown, which the engine resolves by reading the message. A
+// removal names the labels removed, never the message's: alone, it is
+// unknown.
+type recordClass struct {
+	given, conflict, excluded bool
+	class                     providers.Class
+}
+
+func recordClasses(labelled, unlabelled, added, deleted []entry) map[string]*recordClass {
+	out := map[string]*recordClass{}
+	excluding, removed := map[string]map[string]bool{}, map[string]map[string]bool{}
+	saw := func(e entry) {
+		rc := out[e.id]
+		if rc == nil {
+			rc = &recordClass{}
+			out[e.id] = rc
+		}
+		if e.given {
+			class := classOf(e.labels, true)
+			if rc.given && rc.class != class {
+				rc.conflict = true
+			}
+			rc.given, rc.class = true, class
+		}
+	}
+	mark := func(m map[string]map[string]bool, id, label string) {
+		if m[id] == nil {
+			m[id] = map[string]bool{}
+		}
+		m[id][label] = true
+	}
+	for _, es := range [][]entry{added, deleted, labelled, unlabelled} {
+		for _, e := range es {
+			saw(e)
+		}
+	}
+	for _, e := range labelled {
+		for _, l := range e.changed {
+			if excludesAlone(l) {
+				mark(excluding, e.id, l)
+			}
+		}
+	}
+	for _, e := range unlabelled {
+		for _, l := range e.changed {
+			mark(removed, e.id, l)
+		}
+	}
+	for id, ls := range excluding {
+		for l := range ls {
+			if !removed[id][l] {
+				out[id].excluded = true
+			}
+		}
+	}
+	return out
+}
+
+// classIn is the class an entry of a list takes from its record: the given
+// labels' when any entry gave them (and they agree); ClassExcluded for a
+// labelsAdded entry that added a label excluding alone when the record
+// leaves the message excluded; ClassUnknown otherwise.
+func classIn(rc *recordClass, e entry, labelsAdded bool) providers.Class {
+	switch {
+	case rc.conflict:
+		return providers.ClassUnknown
+	case rc.given:
+		if e.given {
+			return rc.class
+		}
+		return providers.ClassUnknown
+	case labelsAdded && rc.excluded && slices.ContainsFunc(e.changed, excludesAlone):
+		return providers.ClassExcluded
+	}
+	return classOf(nil, false)
+}
+
+// change is the seam's change of one entry, of the class its record gives
+// it (classIn). Its labels are the message's labelIds when
+// the entry gives them ("typically only id and threadId", as documented,
+// so usually none).
+func change(e entry, kind providers.ChangeKind, class providers.Class) providers.Change {
 	ch := providers.Change{
 		Occurrence: providers.Occurrence{Kind: contracts.MailboxGmail, ID: e.id},
 		Kind:       kind,
 		Size:       providers.UnknownSize,
-		Class:      classOf(e.labels, e.given),
+		Class:      class,
 	}
 	if e.given {
 		ch.Labels = e.labels
-	}
-	if !e.given {
-		for _, l := range e.added {
-			if excludesAlone(l) {
-				ch.Class = providers.ClassExcluded
-			}
-		}
 	}
 	return ch
 }
@@ -794,26 +503,20 @@ func change(e entry, kind providers.ChangeKind) providers.Change {
 func decodeChangeEntry(s *scanner, c *cost) (entry, error) {
 	var e entry
 	gotMessage := false
-	seen := once{}
-	err := s.object(func(name string) error {
-		switch name {
+	seen := jsonscan.Names(changeNames...)
+	err := s.Object(seen, func(known string) error {
+		switch known {
 		case "message":
-			if err := seen.see(name); err != nil {
-				return err
-			}
 			m, err := decodeMessageRef(s, c)
 			e.id, e.labels, e.given = m.id, m.labels, m.given
 			gotMessage = true
 			return err
 		case "labelIds":
-			if err := seen.see(name); err != nil {
-				return err
-			}
 			labels, _, err := s.labelList(c)
-			e.added = labels
+			e.changed = labels
 			return err
 		}
-		return s.skip()
+		return s.Skip()
 	})
 	if err != nil {
 		return entry{}, err
@@ -828,14 +531,11 @@ func decodeChangeEntry(s *scanner, c *cost) (entry, error) {
 // labelIds when given; anything else is dropped.
 func decodeMessageRef(s *scanner, c *cost) (entry, error) {
 	var e entry
-	seen := once{}
-	err := s.object(func(name string) error {
-		switch name {
+	seen := jsonscan.Names(refNames...)
+	err := s.Object(seen, func(known string) error {
+		switch known {
 		case "id":
-			if err := seen.see(name); err != nil {
-				return err
-			}
-			v, ok, err := s.str(providers.MaxIDBytes)
+			v, ok, err := s.Str(providers.MaxIDBytes)
 			if errors.Is(err, errBound) {
 				return errShape
 			}
@@ -848,14 +548,11 @@ func decodeMessageRef(s *scanner, c *cost) (entry, error) {
 			e.id = v
 			return nil
 		case "labelIds":
-			if err := seen.see(name); err != nil {
-				return err
-			}
 			labels, given, err := s.labelList(c)
 			e.labels, e.given = labels, given
 			return err
 		}
-		return s.skip()
+		return s.Skip()
 	})
 	if err == nil && e.id == "" {
 		err = errShape
@@ -875,17 +572,14 @@ type listPage struct {
 // body", as documented: messages[] of id and threadId, nextPageToken,
 // resultSizeEstimate). At most limit messages (maxResults, as documented).
 func decodeList(r io.Reader, limit int) (listPage, error) {
-	s, l := newScanner(r, providers.MaxPageBytes, errPage)
+	s := newScanner(r, providers.MaxPageBytes, errPage)
 	c := newCost()
 	var p listPage
-	seen := once{}
-	err := s.object(func(name string) error {
-		switch name {
+	seen := jsonscan.Names(listNames...)
+	err := s.Object(seen, func(known string) error {
+		switch known {
 		case "messages":
-			if err := seen.see(name); err != nil {
-				return err
-			}
-			return s.array(func() error {
+			return s.Array(func() error {
 				if len(p.ids) == limit {
 					return errShape
 				}
@@ -897,26 +591,17 @@ func decodeList(r io.Reader, limit int) (listPage, error) {
 				return c.charge(changeBytes + len(e.id))
 			})
 		case "nextPageToken":
-			if err := seen.see(name); err != nil {
-				return err
-			}
-			v, _, err := s.str(providers.MaxTokenBytes)
-			if errors.Is(err, errBound) {
-				return errBound
-			}
-			if err != nil || !pageToken(v) {
-				return errShape
-			}
+			v, err := s.token()
 			p.next = v
-			return nil
+			return err
 		}
-		return s.skip()
+		return s.Skip()
 	})
 	if err == nil {
-		err = s.end()
+		err = s.End()
 	}
 	if err != nil {
-		return listPage{}, readFailure(err, l)
+		return listPage{}, readFailure(err, s)
 	}
 	return p, nil
 }
@@ -927,26 +612,23 @@ func decodeList(r io.Reader, limit int) (listPage, error) {
 // documented: "The ID of the mailbox's current history record"). The
 // address it also answers is read and dropped, never kept.
 func decodeProfile(r io.Reader) (uint64, error) {
-	s, l := newScanner(r, smallBody, errBound)
+	s := newScanner(r, smallBody, errBound)
 	var id uint64
 	got := false
-	seen := once{}
-	err := s.object(func(name string) error {
-		if name != "historyId" {
-			return s.skip()
-		}
-		if err := seen.see(name); err != nil {
-			return err
+	seen := jsonscan.Names(profileNames...)
+	err := s.Object(seen, func(known string) error {
+		if known == "" {
+			return s.Skip()
 		}
 		v, ok, err := s.decimal()
 		id, got = v, ok && v != 0
 		return err
 	})
 	if err == nil {
-		err = s.end()
+		err = s.End()
 	}
 	if err != nil {
-		return 0, readFailure(err, l)
+		return 0, readFailure(err, s)
 	}
 	if !got {
 		return 0, errShape
@@ -976,24 +658,21 @@ type message struct {
 func decodeMessage(r io.Reader, id string, buf []byte) (message, error) {
 	// Metadata past its bound is no evidence (errOverBound); a raw answer
 	// past its bound is a message too large.
-	limit, over := int64(providers.MaxPageBytes), errOverBound
+	limit, over, names := int64(providers.MaxPageBytes), errOverBound, metaNames
 	if buf != nil {
-		limit, over = rawBody, errFull
+		limit, over, names = rawBody, errFull, rawNames
 	}
-	s, l := newScanner(r, limit, over)
+	s := newScanner(r, limit, over)
 	var (
 		m             message
 		gotID, gotRaw bool
-		seen          = once{}
+		seen          = jsonscan.Names(names...)
 		encoded       int64
 	)
-	err := s.object(func(name string) error {
-		switch name {
+	err := s.Object(seen, func(known string) error {
+		switch known {
 		case "id":
-			if err := seen.see(name); err != nil {
-				return err
-			}
-			v, ok, err := s.str(providers.MaxIDBytes)
+			v, ok, err := s.Str(providers.MaxIDBytes)
 			if err != nil {
 				return err
 			}
@@ -1003,25 +682,16 @@ func decodeMessage(r io.Reader, id string, buf []byte) (message, error) {
 			gotID = true
 			return nil
 		case "labelIds":
-			if err := seen.see(name); err != nil {
-				return err
-			}
 			labels, given, err := s.labelList(nil)
 			m.labels, m.given = labels, given
 			return err
 		case "historyId":
-			if err := seen.see(name); err != nil {
-				return err
-			}
 			v, ok, err := s.decimal()
 			if ok && v != 0 {
 				m.historyID = v
 			}
 			return err
 		case "internalDate":
-			if err := seen.see(name); err != nil {
-				return err
-			}
 			v, ok, err := s.decimal()
 			if err != nil {
 				return err
@@ -1034,31 +704,30 @@ func decodeMessage(r io.Reader, id string, buf []byte) (message, error) {
 			}
 			return nil
 		case "raw":
-			if buf == nil {
-				return s.skip()
-			}
-			if err := seen.see(name); err != nil {
-				return err
-			}
 			n, read, err := s.raw(buf)
 			m.body, gotRaw, encoded = buf[:n:n], true, read
 			return err
 		}
-		return s.skip()
+		return s.Skip()
 	})
 	if err == nil {
-		err = s.end()
+		err = s.End()
 	}
-	if err == nil && buf != nil && rawBody-l.left-encoded > otherBytes {
+	if err == nil && buf != nil && s.read()-encoded > otherBytes {
 		err = errBound
 	}
 	if err != nil {
 		if buf != nil {
 			clear(buf)
 		}
-		return message{}, readFailure(err, l)
+		return message{}, readFailure(err, s)
 	}
-	if !gotID || buf != nil && !gotRaw {
+	// An empty raw is no message: it would be stored as one, and never
+	// asked again.
+	if !gotID || buf != nil && (!gotRaw || len(m.body) == 0) {
+		if buf != nil {
+			clear(buf)
+		}
 		return message{}, errShape
 	}
 	return m, nil
@@ -1071,14 +740,14 @@ const maxInternalDate = 253402300799999
 // the bytes decoded and the encoded bytes read; errFull once the body would
 // pass len(buf) or MaxMessageBytes.
 func (s *scanner) raw(buf []byte) (int, int64, error) {
-	c, err := s.next()
+	c, err := s.Next()
 	if err != nil {
 		return 0, 0, err
 	}
 	if c != '"' {
 		return 0, 0, errShape
 	}
-	src := &base64url{r: s.r}
+	src := &base64url{r: s.Buffer()}
 	dec := base64.NewDecoder(base64.RawURLEncoding, src)
 	room := min(len(buf), providers.MaxMessageBytes)
 	n := 0
@@ -1215,11 +884,11 @@ func b64(c byte) bool {
 
 // readFailure is what a decoder's error says once the read under it is
 // known: a transport's failure as it was, the codec's otherwise.
-func readFailure(err error, l *limited) error {
+func readFailure(err error, s *scanner) error {
 	// A read that failed under the value reads as a truncated value: the
 	// transport's failure is what happened.
-	if l.err != nil && !errors.Is(err, errBound) && !errors.Is(err, errPage) && !errors.Is(err, errFull) && !errors.Is(err, errOverBound) {
-		return l.err
+	if s.ReadErr() != nil && !errors.Is(err, errBound) && !errors.Is(err, errPage) && !errors.Is(err, errFull) && !errors.Is(err, errOverBound) {
+		return s.ReadErr()
 	}
 	return err
 }
