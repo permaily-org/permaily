@@ -61,7 +61,7 @@ func MakeProviderRecord(ctx context.Context, s *Service, account string, subject
 		if err != nil {
 			return "", err
 		}
-		sealed, err := sealPrivate(dk.Plaintext, id, &privateDoc{Subject: subject.String()})
+		sealed, err := sealPrivate(dk.Plaintext, id, &privateDoc{Subject: subject.Canonical()})
 		if err != nil {
 			return "", err
 		}
