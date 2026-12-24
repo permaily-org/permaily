@@ -24,6 +24,7 @@ package providers
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -717,9 +718,12 @@ type IMAPAccount struct {
 const redactedAccount = "[imap account]"
 
 // String, GoString, Format, LogValue and MarshalJSON keep an IMAP login's
-// username and password out of every print, log line and JSON, nested
-// values included: only the code that seals it or logs in reads its
-// fields.
+// username and password out of every print, log line and JSON, in exported
+// fields of other values too: only the code that seals it or logs in reads
+// its fields (its password is a Secret, safe anywhere). The limit, which no method can lift: fmt and slog
+// reach a value held in an unexported field by reflection, which calls
+// none of these methods and prints its fields. Never keep one in an
+// unexported field of anything that is printed or logged.
 func (IMAPAccount) String() string                { return redactedAccount }
 func (IMAPAccount) GoString() string              { return redactedAccount }
 func (IMAPAccount) Format(f fmt.State, verb rune) { _, _ = io.WriteString(f, redactedAccount) }
@@ -782,7 +786,10 @@ type Subject struct {
 // the sealed record, the grant and staging's test subjects are written
 // with: "gmail:<sub>", "outlook:<tid>:<oid>", "imap:<host>:<username>".
 // Nothing else shows a subject: String, every fmt verb, JSON and slog write
-// "[subject]", nested values included.
+// "[subject]", in exported fields of other values too. The limit, which no method can lift: fmt and slog
+// reach a value held in an unexported field by reflection, which calls
+// none of these methods and prints its fields. Never keep one in an
+// unexported field of anything that is printed or logged.
 func (s Subject) Canonical() string {
 	switch s.Kind {
 	case contracts.MailboxOutlook:
@@ -855,17 +862,30 @@ func ParseSubject(v string) (Subject, error) {
 // as "[secret]" whatever the verb, logs as "[secret]" and refuses to be
 // marshalled, so it reaches no log line, error, answer or stored value but
 // through Reveal, which only the code that seals it or sends it to its
-// provider calls (ADR 0042, "The threat model"; T46, T105).
-type Secret struct{ v string }
+// provider calls (ADR 0042, "The threat model"; T46, T105). Its value is
+// behind an unexported pointer, so even reflection, which reaches a Secret
+// held in an unexported field without calling its methods, prints only an
+// address. Compare two with Equal, never ==.
+type Secret struct{ v *string }
 
-// NewSecret holds v.
-func NewSecret(v string) Secret { return Secret{v} }
+// NewSecret holds a copy of v.
+func NewSecret(v string) Secret { return Secret{&v} }
 
 // Reveal is the secret itself.
-func (s Secret) Reveal() string { return s.v }
+func (s Secret) Reveal() string {
+	if s.v == nil {
+		return ""
+	}
+	return *s.v
+}
 
 // IsZero says the secret is empty.
-func (s Secret) IsZero() bool { return s.v == "" }
+func (s Secret) IsZero() bool { return s.Reveal() == "" }
+
+// Equal says two secrets hold the same value, in constant time.
+func (s Secret) Equal(o Secret) bool {
+	return subtle.ConstantTimeCompare([]byte(s.Reveal()), []byte(o.Reveal())) == 1
+}
 
 // String, GoString and Format write "[secret]" whatever the verb: a
 // struct's fields printed with %d or %x included.
