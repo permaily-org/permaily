@@ -328,7 +328,7 @@ func newConnectWorld(t *testing.T, opts ...worldOption) *connectWorld {
 	for _, o := range opts {
 		o(&pc, cfg)
 	}
-	if pc.OutlookOpen {
+	if pc.OutlookOpen || pc.MicrosoftClientID == "set" {
 		pc.MicrosoftClientID = w.played.MicrosoftClient
 	}
 	cfg.Providers = pc
@@ -341,10 +341,13 @@ func newConnectWorld(t *testing.T, opts ...worldOption) *connectWorld {
 	return w
 }
 
+func (w *connectWorld) handlerLog() *slog.Logger {
+	return slog.New(slog.NewTextHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
 func (w *connectWorld) handler(cfg *httpapi.ConnectConfig) http.Handler {
-	log := slog.New(slog.NewTextHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return httpapi.RefuseCrossSite(httpapi.MailboxesAPI(httpapi.MailboxesConfig{
-		Service: w.svc, Sessions: w.sessions, Log: log, Connect: cfg,
+		Service: w.svc, Sessions: w.sessions, Log: w.handlerLog(), Connect: cfg,
 	}))
 }
 
@@ -951,6 +954,23 @@ func TestOutlookOff(t *testing.T) {
 	b.jar.SetCookies(&url.URL{Scheme: "https", Host: connectHost}, []*http.Cookie{{Name: httpapi.MailConnectCookie, Value: cookie, Path: "/", Secure: true}})
 	if to, _ := b.back(url.Values{"state": {state}, "code": {"c"}}); to != "/mailboxes#connect_error=providers_closed" || w.prov.madeCount() != 0 || len(w.played.Seen()) != before {
 		t.Fatal(to)
+	}
+}
+
+// TestOutlookSwitchAlone holds Outlook's switch on its own: in a
+// configuration Check refuses (Microsoft's identifier while Outlook is off),
+// with Microsoft's secret set for it, Outlook is still never connectable.
+func TestOutlookSwitchAlone(t *testing.T) {
+	w := newConnectWorld(t, func(p *pv.Config, _ *httpapi.ConnectConfig) { p.MicrosoftClientID = "set" })
+	if w.cfg.Providers.OutlookOpen || w.cfg.Providers.MicrosoftClientID == "" || !w.cfg.OAuth.Ready(context.Background(), contracts.MailboxOutlook) {
+		t.Fatal("the world is not the one this test needs")
+	}
+	b := w.browser(w.signIn("acc_1", "ses_1"))
+	if got := connectCode(t, b.do(http.MethodPost, "/api/v1/mailboxes/connect/start", `{"provider":"outlook","history_days":30}`, true)); got != "providers_closed" || w.trips() != 0 {
+		t.Fatal(got)
+	}
+	if k := decodeBody[contracts.MailboxProviders](t, b.do(http.MethodGet, "/api/v1/mailboxes/providers", "", true)).Kinds; slices.Contains(k, contracts.MailboxOutlook) {
+		t.Fatal(k)
 	}
 }
 

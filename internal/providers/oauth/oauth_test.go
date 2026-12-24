@@ -555,3 +555,37 @@ func TestRedirectError(t *testing.T) {
 		}
 	}
 }
+
+func TestRefreshShapes(t *testing.T) {
+	c, p := played(t)
+	rt := p.RefreshToken(contracts.MailboxGmail, ada, oauth.GoogleScopes)
+	r := providers.Refresh{Kind: contracts.MailboxGmail, RefreshToken: providers.NewSecret(rt), Scopes: []string{oauth.GmailReadonly}}
+	// A Retry-After that is not whole seconds is none.
+	p.Fault = func(contracts.MailboxKind, string) *oauthtest.Answer {
+		return &oauthtest.Answer{Status: 429, Header: http.Header{"Retry-After": {"Wed, 21 Oct 2026 07:28:00 GMT"}}}
+	}
+	var f *providers.Failure
+	if _, err := c.Refresh(context.Background(), r, budget()); !errors.As(err, &f) || f.Outcome != providers.OutcomeThrottled || f.RetryAfter != 0 {
+		t.Fatal(err)
+	}
+	p.Fault = nil
+	// A tenant that is no lower-case GUID is never asked.
+	for _, tenant := range []string{strings.ToUpper(tid), tid[:8] + "x" + tid[9:], "zzzzzzzz-86f1-41af-91ab-2d7cd011db47"} {
+		if _, err := c.Refresh(context.Background(), providers.Refresh{Kind: contracts.MailboxOutlook, RefreshToken: providers.NewSecret("x"), Tenant: tenant, Object: oid}, budget()); !errors.Is(err, providers.ErrInvalidGrant) {
+			t.Fatal(tenant, err)
+		}
+	}
+	// An access token too long, or a refresh token that is not one.
+	for _, edit := range []func(map[string]any){
+		func(m map[string]any) { m["access_token"] = strings.Repeat("a", 8<<10+1) },
+		func(m map[string]any) { m["refresh_token"] = 7 },
+	} {
+		p.Edit = func(_ contracts.MailboxKind, _ string, m map[string]any) { edit(m) }
+		if _, err := c.Refresh(context.Background(), r, budget()); !errors.Is(err, providers.ErrBounds) {
+			t.Fatal(err)
+		}
+	}
+	if len(p.Seen()) == 0 {
+		t.Fatal("nothing asked")
+	}
+}
