@@ -759,3 +759,159 @@ func TestT194TheStoreComparesOnlyTheVersion(t *testing.T) {
 		t.Fatalf("DeleteEntryAt compared only the version: %v", err)
 	}
 }
+
+// Entries that do not open (written by anyone without the mailbox's key,
+// or moved): a sync is read as lost and made again with a reset, a fold#
+// as a lost cursor, an away# as nothing to decide; a schedule that does
+// not open is no schedule; no copy is deleted for any of it.
+func TestEntriesThatDoNotOpen(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook, contracts.MailboxIMAP} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			w.history = 0
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 2)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+			w.settle(a, id, 2)
+			if kind == contracts.MailboxOutlook {
+				sub := w.fake.AddFolder(providerstest.GraphJunk, "")
+				w.fake.Move(o, sub)
+				w.settle(a, id, 2)
+			}
+			for _, prefix := range []string{mailboxes.KeySync, mailboxes.KeyFold, mailboxes.KeyAway} {
+				for _, e := range entries(w, id, prefix) {
+					e.Value = []byte(`{"sealed":"AAAA"}`)
+					w.st.Memory.SetEntry(e)
+				}
+			}
+			w.clock.Advance(providersync.AwayEvery)
+			w.settle(a, id, 6)
+			if !w.stored(a, id, o) {
+				t.Fatal("an entry that does not open led to a deletion")
+			}
+			if s := readSync(w, a, id); s == nil || s.Reconcile != nil {
+				t.Fatalf("the sync was not made again and reconciled: %+v", s)
+			}
+			// A schedule that does not open.
+			ent, err := w.st.Memory.GetEntry(bg, providersync.SchedulePartition(id), id)
+			must(t, err)
+			ent.Value = []byte(`{"sealed":"AAAA"}`)
+			w.st.Memory.SetEntry(*ent)
+			if _, err := a.ScheduleOf(bg, id); !errors.Is(err, providersync.ErrCodec) {
+				t.Fatalf("a schedule that does not open: %v", err)
+			}
+			a.Repair(bg)
+			_, _, err = a.SyncView(bg, w.box(a, id).Box, kind)
+			must(t, err)
+		})
+	}
+}
+
+// Provider answers that break the seam's shape (an Evidence of another
+// occurrence, too few answers, a record id that is not one) end the step:
+// nothing is decided on them.
+func TestMalformedAnswersDecideNothing(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	w.fake.Relabel(o, "TRASH")
+	w.hooks.set(func(h *hooks) {
+		h.evidence = func(src providers.Source, ctx ctxT, s providers.Scope, os []providers.Occurrence) ([]providers.Evidence, error) {
+			return []providers.Evidence{{Occurrence: providers.Occurrence{Kind: contracts.MailboxGmail, ID: "other"}, Fact: providers.FactNotFound, Proof: providers.ProofNotFound}}, nil
+		}
+	})
+	w.settle(a, id, 2)
+	if w.copiesOf(id, nil) != 1 {
+		t.Fatal("an answer about another occurrence deleted a copy")
+	}
+	w.hooks.set(func(h *hooks) {
+		h.evidence = nil
+		h.live = func(src providers.Source, ctx ctxT, r providers.LiveRequest) (providers.Page, error) {
+			return providers.Page{Units: []providers.Unit{{ID: "not-a-number"}}, Done: true}, nil
+		}
+	})
+	if got := w.poll(a, id); got != providers.OutcomeUnavailable {
+		t.Fatalf("a record id that is not one: %q", got)
+	}
+	w.hooks.set(func(h *hooks) { h.live = nil })
+	w.clock.Advance(time.Hour)
+	w.settle(a, id, 2)
+	if w.stored(a, id, o) {
+		t.Fatal("the trashed message was not deleted once the answers were sound")
+	}
+}
+
+// T41 and T94 (Gmail's backfill): a listed message whose historyId is not
+// given is left to the live stream, never taken as history.
+func TestABackfillLeavesAnUnknownHistoryIDToTheLiveStream(t *testing.T) {
+	w := newWorld(t, contracts.MailboxGmail)
+	w.history = 30
+	a := w.enclave()
+	w.fill()
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, -1))
+	id := w.connect(a)
+	w.hooks.set(func(h *hooks) {
+		h.raw = func(src providers.Source, ctx ctxT, x providers.Occurrence, buf []byte) (providers.Fetched, error) {
+			f, err := src.Raw(ctx, x, buf)
+			f.HistoryID = 0
+			return f, err
+		}
+	})
+	w.settle(a, id, 3)
+	if w.stored(a, id, o) {
+		t.Fatal("a message with no historyId was taken as history")
+	}
+	if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimExcluded {
+		t.Fatalf("claim %+v", c)
+	}
+}
+
+// An import the provider answers does not exist is gone, terminal; with
+// Graph's notFoundIsEvidence false a stale import's 404 deletes nothing a
+// stopped writer may have published.
+func TestAnImportThatIsNotFound(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.hooks.set(func(h *hooks) {
+		h.raw = func(providers.Source, ctxT, providers.Occurrence, []byte) (providers.Fetched, error) {
+			return providers.Fetched{}, providers.ErrNotFound
+		}
+	})
+	w.settle(a, id, 2)
+	if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimGone {
+		t.Fatalf("claim %+v", c)
+	}
+	// Graph, a live addition whose parent is not placed: not terminal.
+	g, ga, _, gid := graphWorld(t)
+	go1 := g.fake.Add(t, providerstest.Message(2), g.clock.Now())
+	g.hooks.set(func(h *hooks) {
+		h.evidence = func(src providers.Source, ctx ctxT, s providers.Scope, os []providers.Occurrence) ([]providers.Evidence, error) {
+			out := make([]providers.Evidence, len(os))
+			for i, x := range os {
+				out[i] = providers.Evidence{Occurrence: x, Fact: providers.FactPresent, Parent: "a folder nobody listed"}
+			}
+			return out, nil
+		}
+	})
+	g.settle(ga, gid, 2)
+	if c := g.claim(ga, gid, go1); c == nil || c.State != mailboxes.ClaimImporting {
+		t.Fatalf("an addition its listing does not place: %+v", c)
+	}
+	// Then its parent answers 404 ErrorItemNotFound: gone.
+	g.hooks.set(func(h *hooks) {
+		h.evidence = func(src providers.Source, ctx ctxT, s providers.Scope, os []providers.Occurrence) ([]providers.Evidence, error) {
+			out := make([]providers.Evidence, len(os))
+			for i, x := range os {
+				out[i] = providers.Evidence{Occurrence: x, Fact: providers.FactNotFound, Proof: providers.ProofNotFound}
+			}
+			return out, nil
+		}
+	})
+	g.clock.Advance(mailboxes.ClaimStale + time.Second)
+	g.settle(ga, gid, 2)
+	if c := g.claim(ga, gid, go1); c == nil || c.State != mailboxes.ClaimGone && c.State != mailboxes.ClaimDeleting {
+		t.Fatalf("an addition answered 404: %+v", c)
+	}
+}

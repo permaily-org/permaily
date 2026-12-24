@@ -379,6 +379,9 @@ func (st *step) imapPresence(fe *foldEntry) (done, effected bool, err error) {
 				stored = append(stored, c)
 			}
 		}
+		if err := st.settleClaims(page); err != nil {
+			return false, effected, err
+		}
 		if len(stored) > 0 {
 			gone, err := st.imapAbsent(fe.c.Name, stored)
 			if err != nil {
@@ -393,6 +396,28 @@ func (st *step) imapPresence(fe *foldEntry) (done, effected bool, err error) {
 		}
 		after = page[len(page)-1].Key
 	}
+}
+
+// settleClaims decides the claims a pass over a folder finds with an effect
+// in flight: a deleting one older than ClaimStale is finished, a checking
+// or importing one older than ClaimStale taken over and decided on this
+// step's own reading; a younger one is left to its worker. No unit names
+// them, so without this a deletion stopped after its commit would leave
+// its copy readable.
+func (st *step) settleClaims(cs []mailboxes.ProviderClaim) error {
+	for _, c := range cs {
+		if c.State == mailboxes.ClaimStored || !claimHeld(&c) {
+			continue
+		}
+		if !st.mayStart() {
+			return nil
+		}
+		w := &work{o: c.Occurrence, op: opCheck, pass: passUnit}
+		if err := st.one(w); err != nil && !errors.Is(err, errWait) {
+			return err
+		}
+	}
+	return nil
 }
 
 // imapAbsent asks the server about stored claims of one folder and deletes
@@ -475,6 +500,9 @@ func (st *step) imapMissing(fe *foldEntry, f FolderState) (done, effected bool, 
 		delete(st.ps.foldKeys, f.Folder)
 		st.removeFolder(f.Folder)
 		return true, true, nil
+	}
+	if err := st.settleClaims(held); err != nil {
+		return false, false, err
 	}
 	var stored []mailboxes.ProviderClaim
 	for _, c := range held {

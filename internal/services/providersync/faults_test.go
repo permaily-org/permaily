@@ -84,26 +84,46 @@ type faults struct {
 	err       error
 	perr      error
 	fired     bool
+	// late: at the n-th call the clock passes the step's deadline instead
+	// of the call failing.
+	late  bool
+	clock *playClock
 }
 
 func (f *faults) storeCall() error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.storeN++
-	if f.store > 0 && f.storeN == f.store {
+	hit := f.store > 0 && f.storeN == f.store
+	if hit {
 		f.fired = true
-		return f.err
+	}
+	late, clock, err := f.late, f.clock, f.err
+	f.mu.Unlock()
+	if hit && late {
+		clock.Advance(mailboxes.IngestDeadline)
+		return nil
+	}
+	if hit {
+		return err
 	}
 	return nil
 }
 
 func (f *faults) providerCall() error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.providerN++
-	if f.provider > 0 && f.providerN == f.provider {
+	hit := f.provider > 0 && f.providerN == f.provider
+	if hit {
 		f.fired = true
-		return f.perr
+	}
+	late, clock, err := f.late, f.clock, f.perr
+	f.mu.Unlock()
+	if hit && late {
+		clock.Advance(mailboxes.IngestDeadline)
+		return nil
+	}
+	if hit {
+		return err
 	}
 	return nil
 }
@@ -111,6 +131,9 @@ func (f *faults) providerCall() error {
 // arm installs f in w: store calls through the store's Interrupt, provider
 // calls through the fake's Before.
 func (w *world) arm(f *faults) {
+	f.mu.Lock()
+	f.clock = w.clock
+	f.mu.Unlock()
 	saved := w.st.Interrupt
 	w.st.Interrupt = func(ctx context.Context, step store.Step, partition, key string) error {
 		if err := f.storeCall(); err != nil {
@@ -125,13 +148,29 @@ func (w *world) arm(f *faults) {
 // connect, then disarmed, then settles; it answers what is held.
 func sweepRun(t *testing.T, kind contracts.MailboxKind, f *faults) ([]bool, bool, *world, int, int) {
 	w := newWorld(t, kind)
-	w.history = 0
+	w.history = 30
 	a := w.enclave()
 	w.fill()
+	var old []providers.Occurrence
+	for i := range 3 {
+		old = append(old, w.fake.Add(t, providerstest.Message(100+i), w.clock.Now().AddDate(0, 0, -2)))
+	}
+	if kind == contracts.MailboxIMAP {
+		w.fake.AddFolder("Projects", "")
+		old = append(old, w.fake.AddTo("Projects", providerstest.Message(200), w.clock.Now().AddDate(0, 0, -1)))
+	}
 	id := w.connect(a)
-	w.settle(a, id, 2)
 	w.arm(f)
-	os := scenarioOf(kind)(w, a, id)
+	w.settle(a, id, 3)
+	w.arm(f)
+	os := append(old, scenarioOf(kind)(w, a, id)...)
+	if kind == contracts.MailboxIMAP {
+		w.fake.DeleteFolder("Projects")
+		w.clock.Advance(providersync.MissingFor)
+		w.settle(a, id, 2)
+		w.clock.Advance(providersync.MissingFor)
+		w.settle(a, id, 2)
+	}
 	f.mu.Lock()
 	f.store, f.provider = 0, 0
 	sn, pn := f.storeN, f.providerN
@@ -177,10 +216,14 @@ func TestFaultSweeps(t *testing.T) {
 					check(fmt.Sprintf("store call %d (%v)", n, err), &faults{store: n, err: err})
 				}
 			}
+			for n := 1; n <= storeCalls; n += stride {
+				check(fmt.Sprintf("deadline at store call %d", n), &faults{store: n, late: true})
+			}
 			for n := 1; n <= providerCalls; n++ {
 				for _, err := range []error{providers.ErrUnavailable, providers.Throttled(time.Minute), providers.ErrTimeout, providers.ErrInvalid} {
 					check(fmt.Sprintf("provider call %d (%v)", n, err), &faults{provider: n, perr: err})
 				}
+				check(fmt.Sprintf("deadline at provider call %d", n), &faults{provider: n, late: true})
 			}
 		})
 	}
