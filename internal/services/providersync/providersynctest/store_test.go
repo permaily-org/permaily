@@ -218,7 +218,7 @@ func TestEveryCallCanBeCut(t *testing.T) {
 		go func() { _, err := s.Item(ctx, "mbx_a", "m1"); done <- err }()
 		cut.Wait(t)
 		answer(cut)
-		<-done
+		_ = <-done
 	}
 	// Held past its context's end: still held, then refused.
 	cctx, cancel := context.WithCancel(ctx)

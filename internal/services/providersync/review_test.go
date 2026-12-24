@@ -971,3 +971,36 @@ func TestG10EndedAndIdleMailboxesAreForgotten(t *testing.T) {
 		})
 	}
 }
+
+// G6: a folder retired keeps its counts: they move to sync's own, so the
+// person's view still says what was copied from it.
+func TestG6ARetiredFolderKeepsItsCounts(t *testing.T) {
+	w := newWorld(t, contracts.MailboxIMAP)
+	w.fake.AddFolder("Old", "")
+	o := w.fake.AddTo("Old", providerstest.Message(1), w.clock.Now().Add(-48*time.Hour))
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	if !w.stored(a, id, o) || mailboxCounts(w, a, id).Stored != 1 {
+		t.Fatalf("counted %+v", mailboxCounts(w, a, id))
+	}
+	w.fake.DeleteFolder("Old")
+	for range 3 {
+		w.presence(a, id)
+		w.clock.Advance(providersync.MissingFor)
+	}
+	for _, c := range readFolds(w, a, id) {
+		if c.Name == "Old" {
+			t.Fatal("the folder was not retired")
+		}
+	}
+	if c := mailboxCounts(w, a, id); c.Stored != 1 {
+		t.Fatalf("a retired folder's counts: %+v", c)
+	}
+	_, view, err := a.SyncView(bg, w.box(a, id).Box, contracts.MailboxIMAP)
+	must(t, err)
+	if view.Imported.Stored != 1 {
+		t.Fatalf("the view says %d copied", view.Imported.Stored)
+	}
+}

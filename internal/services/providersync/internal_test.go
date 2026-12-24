@@ -1013,3 +1013,55 @@ func TestTheKeptWalksAreBounded(t *testing.T) {
 	}
 	e2.keptWalk("gone", 0)
 }
+
+// G10's forget drops every memory of one mailbox and nothing of another.
+func TestForgetDropsOneMailbox(t *testing.T) {
+	clock := &manualClock{now: time.Unix(1_800_000_000, 0)}
+	e := &Engine{
+		counts: map[string]int64{}, accounts: map[string]string{"m": "a", "n": "b"}, tokens: map[string]heldToken{"m": {}},
+		limits: map[string]int{"m": 1, "m\x00fold#1": 2, "n": 3}, unreadable: map[string]int{"m\x00x": 1, "n\x00x": 1},
+		personDone: map[string]bool{"m\x00k": true, "n\x00k": true}, walks: map[string]*graphWalks{"m": {last: &providers.FolderWalk{Folders: 3}}},
+		seen: map[string]time.Time{"m": clock.Now(), "n": clock.Now()}, budgets: newBudgets(clock, clock.Now()),
+	}
+	e.walkBytes = walkBytesOf(e.walks["m"])
+	e.budgets.mailboxBucket("m", contracts.MailboxGmail)
+	e.budgets.importBucket("m")
+	e.forget("m")
+	if len(e.accounts) != 1 || len(e.tokens) != 0 || len(e.limits) != 1 || len(e.unreadable) != 1 || len(e.personDone) != 1 ||
+		len(e.walks) != 0 || e.walkBytes != 0 || len(e.seen) != 1 || len(e.budgets.mailbox) != 0 || len(e.budgets.imports) != 0 {
+		t.Fatalf("after forgetting m: %+v", e)
+	}
+}
+
+// G2's oldEpoch: kept without a stored date or one the rule refuses;
+// waiting while the new epoch's enumeration runs; deleted once it ended.
+func TestOldEpoch(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxIMAP)
+	now := st.e.now()
+	st.box.ConnectedAt, st.box.HistoryDays, st.box.RetentionDays = now.AddDate(0, 0, -1), 30, 90
+	h := st.folderHMAC("INBOX")
+	fe := &foldEntry{key: foldKey(h), c: &FolderCursor{V: 1, Name: "INBOX", UIDValidity: 9, BaselineUIDNext: 5, UIDNext: 5, Reset: true}}
+	must(t, st.writeFold(fe))
+	st.folds = nil
+	old := func(date time.Time) *mailboxes.ProviderClaim {
+		return &mailboxes.ProviderClaim{Occurrence: providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: "INBOX", UIDValidity: 3, UID: 1}, Date: date}
+	}
+	for name, c := range map[string]struct {
+		claim *mailboxes.ProviderClaim
+		fate  int
+	}{
+		"no date":         {old(time.Time{}), fateKeep},
+		"refused by date": {old(now.AddDate(0, 0, -60)), fateKeep},
+		"admitted":        {old(now.AddDate(0, 0, -2)), fateWait},
+	} {
+		if fate, err := st.oldEpoch(c.claim); err != nil || fate != c.fate {
+			t.Errorf("%s: %d %v", name, fate, err)
+		}
+	}
+	cached, err := st.readFold(h)
+	must(t, err)
+	cached.c.BackfillDone = true
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2))); fate != fateDelete {
+		t.Errorf("enumeration done: %d", fate)
+	}
+}
