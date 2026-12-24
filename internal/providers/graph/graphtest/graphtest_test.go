@@ -268,3 +268,16 @@ func TestBearer(t *testing.T) {
 		t.Fatal("no address or roots")
 	}
 }
+
+// The hostile answers are what they say: a code twice, and a failure that
+// announces past every bound with its Retry-After.
+func TestHostileAnswers(t *testing.T) {
+	a := DuplicateCode(404, "A", "Code", "B")
+	if a.Status != 404 || string(a.Body) != `{"error":{"code":"A","Code":"B"}}` {
+		t.Fatalf("%+v %s", a, a.Body)
+	}
+	b := BigFailure(503, "X", "120")
+	if b.Status != 503 || b.RetryAfter != "120" || b.Header.Get("Content-Length") != "40000000" || !json.Valid(b.Body) {
+		t.Fatalf("%+v", b)
+	}
+}

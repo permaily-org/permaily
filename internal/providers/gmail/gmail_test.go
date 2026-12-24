@@ -902,8 +902,10 @@ func TestRawAnswersTheAdapterTakes(t *testing.T) {
 			}
 		})
 	}
+	// An empty raw is no message (review of #304's siblings): it would be
+	// stored as one, and never asked again.
 	w := hooked(t, `{"id":"19abc","raw":""}`)
-	if got, err := w.src.Raw(ctx, o, make([]byte, 4)); err != nil || len(got.Body) != 0 || got.Class != providers.ClassUnknown {
+	if got, err := w.src.Raw(ctx, o, make([]byte, 4)); !errors.Is(err, providers.ErrInvalid) || got.Body != nil {
 		t.Fatalf("an empty raw: %+v %v", got, err)
 	}
 }

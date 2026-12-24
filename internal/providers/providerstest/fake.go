@@ -570,6 +570,14 @@ func (s *source) begin(ctx context.Context, cost int, c Call) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
+	// Closed during the charge or Before: nothing is sent, and the call
+	// answers ErrClosed (review of #304, finding 5).
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return fail(providers.ErrClosed)
+	}
 	s.f.mu.Lock()
 	s.f.calls = append(s.f.calls, c)
 	if cost > 0 {

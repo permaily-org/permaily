@@ -121,6 +121,10 @@ type Options struct {
 	// OmitInternalDate, OmitSizeEstimate and OmitHistoryID leave a message
 	// answer's member out (T94; spike item 3, C1).
 	OmitInternalDate, OmitSizeEstimate, OmitHistoryID bool
+	// TokenBytes, when larger than a page token would be, pads every
+	// nextPageToken to that many bytes: Google documents no length, and the
+	// seam takes up to MaxTokenBytes (review of #304, finding 6).
+	TokenBytes int
 	// Hook, when set, is called for every request before it is answered,
 	// outside the server's lock; an Answer it returns is the request's.
 	Hook func(r *http.Request) *Answer
@@ -329,9 +333,23 @@ func (t *Transport) send(req *http.Request, token string) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
+	// As the egress (review of #304, finding 2): a success is bounded by its
+	// route and refused when it announces more; any other answer keeps its
+	// status and headers whatever its body announces, its body read only to
+	// errorBody.
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		bound = min(bound, errorBody)
+	} else if resp.ContentLength > bound {
+		_ = resp.Body.Close()
+		return nil, ErrTooLarge
+	}
 	resp.Body = &bounded{rc: resp.Body, left: bound}
 	return resp, nil
 }
+
+// errorBody is the egress's ErrorBody: what is read of an answer that is
+// not a success.
+const errorBody = 64 << 10
 
 // idSegment is one path segment of the egress's {id}: letters, digits and
 // -_~=. with no escape of a slash, a dot or a backslash.
@@ -349,8 +367,9 @@ func idSegment(v string) bool {
 	return !strings.Contains(low, "%2f") && !strings.Contains(low, "%2e") && !strings.Contains(low, "%5c")
 }
 
-// ErrTooLarge is a body past its route's bound, as the egress answers it.
-var ErrTooLarge = errors.New("gmailtest: the answer is too large")
+// ErrTooLarge is a body past its route's bound, as the egress answers it
+// once composed (pull request 9): a Failure of OutcomeBounds.
+var ErrTooLarge error = &providers.Failure{Outcome: providers.OutcomeBounds}
 
 type bounded struct {
 	rc   io.ReadCloser
@@ -723,6 +742,9 @@ func (s *Server) page(w http.ResponseWriter, snap *snapshot, offset, limit int, 
 	if end < len(snap.items) {
 		s.next++
 		key := strconv.Itoa(s.next)
+		if pad := s.opts.TokenBytes - len(key) - 1 - len(strconv.Itoa(end)); pad > 0 {
+			key = strings.Repeat("k", pad) + key
+		}
 		s.snaps[key] = snap
 		out["nextPageToken"] = key + "-" + strconv.Itoa(end)
 	}
