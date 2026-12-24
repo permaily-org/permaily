@@ -1,6 +1,7 @@
 {
   "open": false,
   "outlook_open": false,
+  "staging_mode": false,
   "determination": [],
   "uses": {
     "gmail": {

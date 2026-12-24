@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -95,6 +96,65 @@ func checkProviders(p *attestation.ProvidersStatus) (*attestation.ProvidersStatu
 	return p, nil
 }
 
+// stagingVerification is what -staging-providers pins of a staging image
+// in the providers' staging mode: how many test subjects it compiles, and
+// whether it must say it is ready.
+type stagingVerification struct {
+	testSubjects int
+	ready        bool
+}
+
+// stagingFlags reads -staging-providers and its two pins: neither pin
+// without the flag, and the flag only with both.
+func stagingFlags(on bool, subjects int, ready string) (*stagingVerification, error) {
+	if !on {
+		if subjects != -1 || ready != "" {
+			return nil, errors.New("-staging-test-subjects and -staging-ready are for -staging-providers, a staging verification")
+		}
+		return nil, nil
+	}
+	if subjects < 1 {
+		return nil, errors.New("-staging-providers needs -staging-test-subjects, the staging image's number of test subjects (at least 1)")
+	}
+	if ready != "true" && ready != "false" {
+		return nil, errors.New("-staging-providers needs -staging-ready true or false")
+	}
+	return &stagingVerification{testSubjects: subjects, ready: ready == "true"}, nil
+}
+
+// verificationOf names what was verified: "production", or "staging".
+func verificationOf(s *stagingVerification) string {
+	if s != nil {
+		return "staging"
+	}
+	return "production"
+}
+
+// checkStagingProviders checks a staging image's providers against what
+// -staging-providers pins (attestation.ProvidersStatus.CheckStaging), with
+// the release's egress policy and read-only scopes.
+func checkStagingProviders(p *attestation.ProvidersStatus, s stagingVerification) (*attestation.ProvidersStatus, error) {
+	if err := p.CheckStaging(attestation.ProvidersStagingPin{
+		TestSubjects: s.testSubjects, Ready: s.ready, Egress: providersPinnedEgress(), ReadOnlyScopes: providersReadOnlyScopes,
+	}); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// printVerification ends a staging verification's output in words no
+// production verification prints.
+func printVerification(w io.Writer, s *stagingVerification, ok bool) {
+	if s == nil {
+		return
+	}
+	if ok {
+		fmt.Fprintln(w, "\nSTAGING VERIFICATION PASSED: a staging image in the providers' staging mode, as asked. This is not a verification of production, and production's verifier refuses this image.")
+		return
+	}
+	fmt.Fprintln(w, "\nSTAGING VERIFICATION FAILED: this is not a verification of production either.")
+}
+
 // printProviders describes reading mail from providers.
 func printProviders(w io.Writer, p *attestation.ProvidersStatus) {
 	if p == nil {
@@ -102,6 +162,8 @@ func printProviders(w io.Writer, p *attestation.ProvidersStatus) {
 	}
 	state := "dormant: no provider mailbox can be connected"
 	switch {
+	case p.StagingMode:
+		state = fmt.Sprintf("STAGING MODE: open for %d test subjects with no legal determination, every use closed, ready %t", p.TestSubjects, p.Ready)
 	case p.Open && p.Ready:
 		state = "open and ready"
 	case p.Open:

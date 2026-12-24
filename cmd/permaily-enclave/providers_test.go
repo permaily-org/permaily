@@ -220,7 +220,7 @@ func TestTheSyncEngineIsPluggedInAtOnePlace(t *testing.T) {
 	}
 	outlook := openProviders()
 	outlook.OutlookOpen, outlook.MicrosoftClientID = true, "microsoft-client"
-	if !errors.Is(providersStartable(outlook), errNoProviderSync) || !errors.Is(providersStartable(openProviders()), errNoProviderSync) {
+	if !errors.Is(providersStartable(outlook, providers.Production), errNoProviderSync) || !errors.Is(providersStartable(openProviders(), providers.Production), errNoProviderSync) {
 		t.Fatal("the start check let an open image start without an engine")
 	}
 	var logs bytes.Buffer
@@ -470,5 +470,110 @@ func TestTheWebAppsRetentionIsTheServices(t *testing.T) {
 	}
 	if got, _ := strconv.Atoi(string(m[1])); got != contracts.MailboxRetentionDefault {
 		t.Fatalf("the web app's retention is %d days, the service's %d", got, contracts.MailboxRetentionDefault)
+	}
+}
+
+// stagingConfig is the image's configuration of deploy/enclave.json,
+// production's or staging's (its object over production's), read as
+// nix/eif.nix passes it.
+func stagingConfig(t *testing.T, staging bool) config {
+	t.Helper()
+	raw, err := os.ReadFile("../../deploy/enclave.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type deployment struct {
+		Table        string `json:"dynamodb_table"`
+		Bucket       string `json:"s3_bucket"`
+		AnchorBucket string `json:"anchor_bucket"`
+		Workflow     string `json:"release_workflow"`
+		Ref          string `json:"release_ref"`
+		RefPrefix    string `json:"release_ref_prefix"`
+	}
+	var top struct {
+		deployment
+		Staging deployment `json:"staging"`
+	}
+	if err := json.Unmarshal(raw, &top); err != nil {
+		t.Fatal(err)
+	}
+	d := top.deployment
+	if staging {
+		d = top.Staging
+	}
+	var c config
+	c.dynamoTable, c.s3Bucket, c.anchorBucket = d.Table, d.Bucket, d.AnchorBucket
+	c.releases.Workflow, c.releases.Ref, c.releases.RefPrefix = d.Workflow, d.Ref, d.RefPrefix
+	return c
+}
+
+// The staging mode belongs to the staging deployment alone (ADR 0042,
+// item 13): deploy/enclave.json's staging object is staging's provenance
+// and storage and production's is neither, each part on its own; the
+// image's start refuses the mode in production's, and takes it in
+// staging's (with an engine, test subjects and every use closed);
+// nix/eif.nix refuses to evaluate a production image with it, and the
+// flake builds that refusal in CI.
+func TestTheStagingImageIsStagings(t *testing.T) {
+	prod, stg := stagingConfig(t, false), stagingConfig(t, true)
+	if imageOf(prod) != providers.Production {
+		t.Fatalf("production is taken for staging: %+v", imageOf(prod))
+	}
+	if img := imageOf(stg); !img.StagingProvenance || !img.StagingStorage {
+		t.Fatalf("staging is not staging's: %+v", img)
+	}
+	for name, change := range map[string]func(c *config){
+		"production's workflow": func(c *config) { c.releases.Workflow = prod.releases.Workflow },
+		"production's ref":      func(c *config) { c.releases.Ref = "refs/heads/main" },
+		"no ref prefix":         func(c *config) { c.releases.RefPrefix = "" },
+		"another prefix":        func(c *config) { c.releases.RefPrefix = "refs/heads/" },
+	} {
+		c := stg
+		change(&c)
+		if imageOf(c).StagingProvenance {
+			t.Errorf("%s: still staging's provenance", name)
+		}
+	}
+	for name, change := range map[string]func(c *config){
+		"production's table":         func(c *config) { c.dynamoTable = prod.dynamoTable },
+		"production's bucket":        func(c *config) { c.s3Bucket = prod.s3Bucket },
+		"production's anchor bucket": func(c *config) { c.anchorBucket = prod.anchorBucket },
+	} {
+		c := stg
+		change(&c)
+		if imageOf(c).StagingStorage {
+			t.Errorf("%s: still staging's storage", name)
+		}
+	}
+	mode := providers.Closed()
+	mode.Open, mode.StagingMode, mode.GoogleClientID = true, true, "client.apps.googleusercontent.com"
+	mode.TestSubjects = []providers.Subject{{Kind: contracts.MailboxGmail, ID: "110248495921238986420"}}
+	withSync(t)
+	if err := providersStartable(mode, imageOf(prod)); !errors.Is(err, providers.ErrConfig) {
+		t.Fatalf("production started in staging mode: %v", err)
+	}
+	if err := providersStartable(mode, imageOf(stg)); err != nil {
+		t.Fatalf("staging in staging mode: %v", err)
+	}
+	var logs bytes.Buffer
+	prod.domain, prod.acmeDirectory, prod.providers = "permaily.test", "unused", mode
+	if err := run(prod, slog.New(slog.NewJSONHandler(&logs, nil))); !errors.Is(err, providers.ErrConfig) || logs.Len() != 0 {
+		t.Fatalf("production ran in staging mode: %v %s", err, logs.String())
+	}
+	eif, err := os.ReadFile("../../nix/eif.nix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flake, err := os.ReadFile("../../flake.nix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(eif), "lib.assertMsg (!stagingMode || staging)") || !strings.Contains(string(eif), "stagingModeArg") ||
+		!strings.Contains(string(flake), "staging-mode-refused") || !strings.Contains(string(ci), ".#staging-mode-refused") {
+		t.Fatal("nix/eif.nix no longer refuses the staging mode in a production image, or CI no longer builds that refusal")
 	}
 }

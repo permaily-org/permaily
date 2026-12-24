@@ -44,7 +44,29 @@ type Config struct {
 	// connection may be made with (ADR 0042, "Staging before the opening
 	// release"); every other identity is refused after the exchange.
 	TestSubjects []Subject
+	// StagingMode is the explicit, compiled staging mode (ADR 0042, "Changed
+	// while building pull request 9, first half", item 13): the one way an
+	// image is open with no legal determination. Check allows it only in a
+	// staging image (Image) that is open, lists test subjects, keeps every
+	// use closed and compiles no determination; /status publishes it, and
+	// the production verifier refuses every image that has it.
+	StagingMode bool
 }
+
+// Image is what Check needs of the rest of an image's configuration:
+// whether its provenance (the releases that may receive its root secret)
+// and its storage (its table and buckets) are the staging deployment's.
+type Image struct {
+	StagingProvenance bool
+	StagingStorage    bool
+}
+
+// Production is an image of the production deployment: neither its
+// provenance nor its storage staging's.
+var Production = Image{}
+
+// staging says img is wholly the staging deployment's.
+func (img Image) staging() bool { return img.StagingProvenance && img.StagingStorage }
 
 // Uses are the two bits a determination may open for a kind (ADR 0042,
 // choice 39), and DKIM's lookups (question 9).
@@ -80,13 +102,16 @@ var (
 // rules for what an image may compile.
 var ErrConfig = errors.New("providers: the image's providers configuration is not one ADR 0042 allows")
 
-// Check says whether c is a configuration an image may compile, failing
+// Check says whether c is a configuration img may compile, failing
 // closed: every provider kind's uses named; nothing open while the barrier
 // is closed; Outlook's uses closed while Outlook is off; an open image with
-// Google's client identifier and at least one determination (T144); Outlook
-// open only in an open image with Microsoft's client identifier (T200);
-// each value well-formed, and each test subject named once.
-func (c Config) Check() error {
+// Google's client identifier and at least one determination (T144), or,
+// with no determination, the staging mode; the staging mode only in an
+// open staging image (staging's provenance and storage) with test subjects,
+// every use closed and no determination; Outlook open only in an open
+// image with Microsoft's client identifier (T200); each value well-formed,
+// and each test subject named once.
+func (c Config) Check(img Image) error {
 	fail := func(why string) error { return fmt.Errorf("%w: %s", ErrConfig, why) }
 	if len(c.Uses) != len(contracts.MailboxProviderKinds) {
 		return fail("uses names other kinds than gmail, outlook and imap")
@@ -109,8 +134,25 @@ func (c Config) Check() error {
 			return fail("a determination is not a date and a SHA-256")
 		}
 	}
-	if c.Open && (c.GoogleClientID == "" || len(c.Determination) == 0) {
-		return fail("an open image needs Google's client identifier and the owner's determination")
+	if c.StagingMode {
+		switch {
+		case !img.staging():
+			return fail("the staging mode is only for an image of the staging deployment, its provenance and its storage")
+		case !c.Open:
+			return fail("the staging mode is only for an open staging image")
+		case len(c.TestSubjects) == 0:
+			return fail("the staging mode needs test subjects")
+		case len(c.Determination) != 0:
+			return fail("the staging mode compiles no determination")
+		}
+		for _, k := range contracts.MailboxProviderKinds {
+			if c.Uses[k] != (Uses{}) {
+				return fail("the staging mode keeps every use closed")
+			}
+		}
+	}
+	if c.Open && (c.GoogleClientID == "" || len(c.Determination) == 0 && !c.StagingMode) {
+		return fail("an open image needs Google's client identifier and the owner's determination, or the staging mode")
 	}
 	if c.OutlookOpen && (!c.Open || c.MicrosoftClientID == "") {
 		return fail("Outlook opens only in an open image with Microsoft's client identifier")

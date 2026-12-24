@@ -27,6 +27,8 @@
 #   PERMAILY_API          base URL of the enclave (default https://api.permaily.com)
 #   PERMAILY_ADMIN_TOKEN  admin token (default: ~/.config/permaily/admin-token)
 #   PERMAILY_CA_FILE      extra CA certificate, for a staging image
+#   PERMAILY_STAGING=1    a staging image in the providers' staging mode, with PERMAILY_STAGING_TEST_SUBJECTS
+#                         and PERMAILY_STAGING_READY: verified as staging, never as production (scripts/attested.sh)
 #   PERMAILY_PCRS         pcrs.json of the release the enclave runs, and/or PERMAILY_RELEASE, its tag
 #                         (alone, the release's pcrs.json authenticated by its build provenance, that very file):
 #                         nothing is sent before permaily-verify attests the enclave against it
@@ -39,7 +41,7 @@
 # unless PERMAILY_VERIFY and PERMAILY_PCRS are both set.
 set -euo pipefail
 
-usage() { sed -n '2,39p' "$0"; exit 2; }
+usage() { sed -n '2,41p' "$0"; exit 2; }
 
 action=${1:-list}
 provider=${2:-}

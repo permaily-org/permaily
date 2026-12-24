@@ -227,7 +227,7 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 				// compiles.
 				lookup := msgauth.DoH{Client: egress, Endpoint: cfg.dohEndpoint}.LookupTXT
 				if p.providers, err = composeProviders(providersParts{
-					cfg: cfg.providers, staging: cfg.releases.RefPrefix != "", dial: providerEgressDial(cfg.egressPort),
+					cfg: cfg.providers, image: imageOf(cfg), dial: providerEgressDial(cfg.egressPort),
 					apps: p.accounts, entries: awsStore, keys: root, redirect: "https://" + hosts.App + httpapi.MailConnectCallback,
 					lookup: lookup, log: log,
 				}); err != nil {

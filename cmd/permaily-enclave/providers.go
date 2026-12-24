@@ -90,20 +90,40 @@ var newProviderSync func(providerSyncParts) (providerSync, error)
 var errNoProviderSync = errors.New("providers: this image composes no sync engine, so its providers.open and providers.outlook_open must be false")
 
 // providersStartable is the start check (ADR 0042, H15): the image's
-// providers configuration is one ADR 0042 allows, and dormant unless a
-// sync engine is composed. A configuration made without the flags, as a
+// providers configuration is one ADR 0042 allows for img (the staging mode
+// only in a staging image), and dormant unless a sync engine is composed. A configuration made without the flags, as a
 // test makes one, is providers.Closed()'s.
-func providersStartable(p providers.Config) error {
+func providersStartable(p providers.Config, img providers.Image) error {
 	if p.Uses == nil {
 		p.Uses = providers.Closed().Uses
 	}
-	if err := p.Check(); err != nil {
+	if err := p.Check(img); err != nil {
 		return err
 	}
 	if !p.Dormant() && newProviderSync == nil {
 		return errNoProviderSync
 	}
 	return nil
+}
+
+// The staging deployment's provenance and storage, as deploy/enclave.json's
+// staging object compiles them (TestTheStagingImageIsStagings holds them
+// to it).
+const (
+	stagingWorkflow  = ".github/workflows/staging-image.yml"
+	stagingRefPrefix = "refs/heads/staging/"
+)
+
+// imageOf says whether cfg's provenance and storage are the staging
+// deployment's: releases of the staging-image workflow on a staging/
+// branch, and no ref of production's; the staging table and buckets. Only
+// such an image may compile the staging mode.
+func imageOf(cfg config) providers.Image {
+	return providers.Image{
+		StagingProvenance: cfg.releases.Ref == "" && cfg.releases.RefPrefix == stagingRefPrefix && cfg.releases.Workflow == stagingWorkflow,
+		StagingStorage: strings.HasSuffix(cfg.dynamoTable, "-staging") && strings.Contains(cfg.s3Bucket, "-staging-") &&
+			strings.Contains(cfg.anchorBucket, "-staging-"),
+	}
 }
 
 // imapListed is the closed IMAP list the image's egress policy holds: every
@@ -123,10 +143,11 @@ func imapListed() (names []string, ids map[string]string) {
 // providersParts is what composeProviders is given.
 type providersParts struct {
 	cfg providers.Config
-	// staging says the image is a staging image (a test image: its
-	// releases are a ref prefix's, -release-ref-prefix): a connection whose
-	// identity is not a test subject is refused (choice 33).
-	staging bool
+	// image is whether the image's provenance and storage are staging's
+	// (imageOf): its staging mode is allowed only then, and a staging
+	// image refuses a connection whose identity is not a test subject
+	// (choice 33).
+	image providers.Image
 	// dial reaches the host's CONNECT proxy (enclave.ProviderEgressDial on
 	// vsock 8000 in the image; dev mode's own); roots verify every
 	// destination, nil for the image's.
@@ -195,7 +216,7 @@ func composeProviders(p providersParts) (*composedProviders, error) {
 	if p.cfg.Uses == nil {
 		p.cfg.Uses = providers.Closed().Uses
 	}
-	if err := providersStartable(p.cfg); err != nil {
+	if err := providersStartable(p.cfg, p.image); err != nil {
 		return nil, err
 	}
 	if p.dial == nil || p.apps == nil || p.entries == nil || p.keys == nil || p.redirect == "" {
@@ -215,7 +236,7 @@ func composeProviders(p providersParts) (*composedProviders, error) {
 	ec := egress.Config{Dial: p.dial, Roots: p.roots, Log: p.log}
 	tr := policy.Transport(ec)
 	c := &composedProviders{
-		cfg: p.cfg, staging: p.staging, policy: policy, imapIDs: ids, http: failures{tr}, lookup: p.lookup,
+		cfg: p.cfg, staging: p.image.StagingProvenance, policy: policy, imapIDs: ids, http: failures{tr}, lookup: p.lookup,
 		adapters: map[contracts.MailboxKind]providers.Adapter{},
 		slots:    make(chan struct{}, connectSlots), slotWait: connectSlotWait, log: p.log, now: p.now,
 	}
@@ -435,7 +456,7 @@ func (c *composedProviders) ready(ctx context.Context) bool {
 // an address, an account, a mailbox or a provider's words.
 func (c *composedProviders) status(ctx context.Context) *attestation.ProvidersStatus {
 	st := &attestation.ProvidersStatus{
-		Open: c.cfg.Open, OutlookOpen: c.cfg.OutlookOpen, Determination: []attestation.ProvidersDetermination{},
+		Open: c.cfg.Open, OutlookOpen: c.cfg.OutlookOpen, StagingMode: c.cfg.StagingMode, Determination: []attestation.ProvidersDetermination{},
 		Uses: map[string]attestation.ProvidersUses{}, Ready: c.ready(ctx), Kinds: map[string]attestation.ProvidersKind{},
 		Scopes:   map[string]attestation.ProvidersScopes{},
 		ReadOnly: true, PollSeconds: attestation.ProvidersPollSeconds,

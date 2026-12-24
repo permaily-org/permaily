@@ -142,3 +142,78 @@ func TestT53ProvidersCheckRefusesEachDifference(t *testing.T) {
 		}
 	}
 }
+
+// stagingPublished is what an open staging image in the staging mode
+// publishes, and stagingPinned what a staging verification pins of it.
+func stagingPublished() *ProvidersStatus {
+	p := providersPublished()
+	p.Open, p.StagingMode, p.TestSubjects, p.Ready = true, true, 3, false
+	return p
+}
+
+func stagingPinned() ProvidersStagingPin {
+	pin := providersPinned()
+	return ProvidersStagingPin{TestSubjects: 3, Ready: false, Egress: pin.Egress, ReadOnlyScopes: pin.ReadOnlyScopes}
+}
+
+// The staging mode (ADR 0042, item 13): the production verifier refuses
+// every image in it, whatever else it says; a staging verification, asked
+// for, pins the mode, open, no determination, every use closed, the number
+// of test subjects and readiness, and checks the egress, the scopes and
+// the constants as production's does. Each refusal one part at a time.
+func TestProvidersStagingCheck(t *testing.T) {
+	if err := stagingPublished().Check(providersPinned()); err == nil || !strings.Contains(err.Error(), "staging mode") {
+		t.Fatalf("production verified a staging image: %v", err)
+	}
+	dormantMode := providersPublished()
+	dormantMode.StagingMode = true
+	if err := dormantMode.Check(providersPinned()); err == nil || !strings.Contains(err.Error(), "staging mode") {
+		t.Fatalf("production verified an image in staging mode: %v", err)
+	}
+	if err := stagingPublished().CheckStaging(stagingPinned()); err != nil {
+		t.Fatalf("a staging image: %v", err)
+	}
+	var nothing *ProvidersStatus
+	if err := nothing.CheckStaging(stagingPinned()); err == nil {
+		t.Fatal("nothing passed")
+	}
+	for name, tc := range map[string]struct {
+		breakIt func(*ProvidersStatus)
+		says    string
+	}{
+		"not in staging mode": {func(p *ProvidersStatus) { p.StagingMode = false }, "not in the staging mode"},
+		"dormant":             {func(p *ProvidersStatus) { p.Open = false }, "providers.open is false"},
+		"outlook open":        {func(p *ProvidersStatus) { p.OutlookOpen = true }, "providers.outlook_open is true"},
+		"a determination": {func(p *ProvidersStatus) {
+			p.Determination = []ProvidersDetermination{{Date: "2027-01-15", SHA256: strings.Repeat("0", 64)}}
+		}, "compiles a determination"},
+		"the model open":      {func(p *ProvidersStatus) { p.Uses["gmail"] = ProvidersUses{Model: true} }, "the uses of gmail"},
+		"vendors open":        {func(p *ProvidersStatus) { p.Uses["imap"] = ProvidersUses{Vendors: true} }, "the uses of imap"},
+		"DKIM approved":       {func(p *ProvidersStatus) { p.Uses["gmail"] = ProvidersUses{DKIM: true} }, "the uses of gmail"},
+		"a kind missing":      {func(p *ProvidersStatus) { delete(p.Uses, "outlook") }, "the uses name 2 kinds"},
+		"other test subjects": {func(p *ProvidersStatus) { p.TestSubjects = 4 }, "4 test subjects, not 3"},
+		"no test subjects":    {func(p *ProvidersStatus) { p.TestSubjects = 0 }, "0 test subjects, not 3"},
+		"ready":               {func(p *ProvidersStatus) { p.Ready = true }, "ready is true, not false"},
+		"not read-only":       {func(p *ProvidersStatus) { p.ReadOnly = false }, "read_only is false"},
+		"push":                {func(p *ProvidersStatus) { p.Push = true }, "push is true"},
+		"polled more often":   {func(p *ProvidersStatus) { p.PollSeconds = 60 }, "more often than every 300"},
+		"a destination extra": {func(p *ProvidersStatus) {
+			p.Egress.Destinations = append(p.Egress.Destinations, ProvidersDestination{Host: "evil.example", Port: 443, HTTP: "h2"})
+		}, "holds evil.example"},
+		"graph while off": {func(p *ProvidersStatus) {
+			p.Egress.Destinations = append(p.Egress.Destinations, ProvidersDestination{Host: "graph.microsoft.com", Port: 443, HTTP: "h2"})
+		}, "while Outlook is off"},
+		"an IMAP host missing": {func(p *ProvidersStatus) { p.Egress.IMAP = nil }, "does not hold IMAP host"},
+		"a scope that writes": {func(p *ProvidersStatus) {
+			s := p.Scopes["gmail"]
+			s.May = append(s.May, "https://mail.google.com/")
+			p.Scopes["gmail"] = s
+		}, `"https://mail.google.com/"`},
+	} {
+		p := stagingPublished()
+		tc.breakIt(p)
+		if err := p.CheckStaging(stagingPinned()); err == nil || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: %v, want it to say %q", name, err, tc.says)
+		}
+	}
+}

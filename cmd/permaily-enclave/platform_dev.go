@@ -501,7 +501,7 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 		lookup = mp.lookup
 	}
 	if p.providers, err = composeProviders(providersParts{
-		cfg: cfg.providers, staging: cfg.releases.RefPrefix != "", dial: mp.dialer(), roots: mp.roots,
+		cfg: cfg.providers, image: imageOf(cfg), dial: mp.dialer(), roots: mp.roots,
 		apps: p.accounts, entries: mem, keys: local, redirect: appURL + httpapi.MailConnectCallback,
 		lookup: lookup, googleKeys: mp.googleKeys, microsoftKeys: mp.microsoftKeys, log: log, now: devClock,
 	}); err != nil {

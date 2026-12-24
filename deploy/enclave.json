@@ -27,6 +27,7 @@
   "providers": {
     "open": false,
     "outlook_open": false,
+    "staging_mode": false,
     "uses": {
       "gmail": { "model": false, "vendors": false, "dkim": false },
       "outlook": { "model": false, "vendors": false, "dkim": false },
