@@ -549,7 +549,7 @@ func TestT54EveryKindsLife(t *testing.T) {
 				time.Sleep(100 * time.Millisecond)
 			}
 			if n := pw.outboxHas("ana@example.org", "Permaily can't read one of your mailboxes"); n != told {
-				t.Fatalf("%s: told %d times of %d breaks", l.kind, n, told)
+				t.Fatalf("%s: told %d times of %d breaks (the queue: %+v)", l.kind, n, told, *pw.p.notices.status())
 			}
 			heal()
 			if again := l.connect(id); again != id {

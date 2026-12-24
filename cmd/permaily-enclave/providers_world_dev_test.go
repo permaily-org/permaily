@@ -122,7 +122,7 @@ func startProvidersLookup(t *testing.T, shared *devStorage, pc providers.Config,
 		adminTokenSHA256: hex.EncodeToString(sum[:]), providers: pc, clientPort: 8443,
 		// The poller's passes are the test's (engine).
 		providersManual: true,
-		model: modelConfig{organization: "org-prov-7f3a", project: "proj-prov-7f3a"},
+		model:           modelConfig{organization: "org-prov-7f3a", project: "proj-prov-7f3a"},
 	}
 	for _, setup := range setups {
 		if setup != nil {

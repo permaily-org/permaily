@@ -21,10 +21,10 @@ import (
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/keys"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/egress"
 	"github.com/permaily-org/permaily/internal/providers/oauth"
-	"github.com/permaily-org/permaily/internal/keys"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/services/mailboxes/mailboxestest"
 	"github.com/permaily-org/permaily/internal/services/notices"
@@ -488,7 +488,7 @@ func TestEveryEgressConnectionHoldsAReservation(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
 	fail := errors.New("no proxy")
-	var next net.Conn = a
+	next := a
 	dial := reservedDial(func(context.Context) (net.Conn, error) {
 		if next == nil {
 			return nil, fail
@@ -684,4 +684,33 @@ func testMailboxes(t *testing.T) *mailboxes.Service {
 		t.Fatal(err)
 	}
 	return svc
+}
+
+// The composed egress's HTTPS transport dials only once it holds one of the
+// pool's connection reservations, and gives it back when the dial fails;
+// the IMAP dial takes none (its session is the engine's own class).
+func TestTheComposedTransportReservesBeforeItDials(t *testing.T) {
+	var c *composedProviders
+	held := -1
+	dial := func(context.Context) (net.Conn, error) {
+		held, _ = c.pool.Held(providersync.ClassConnection)
+		return nil, errors.New("no proxy here")
+	}
+	var err error
+	c, err = composeProviders(providersParts{cfg: openProviders(), dial: dial, apps: &testApps{}, entries: store.NewMemory(), keys: rootKeys{"r"}, redirect: "https://app/cb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.http.RoundTrip(httpRequest(t, "https://gmail.googleapis.com/gmail/v1/users/me/profile")); err == nil {
+		t.Fatal("the call went through")
+	}
+	if n, _ := c.pool.Held(providersync.ClassConnection); held != 1 || n != 0 {
+		t.Fatalf("held %d at the dial, %d after", held, n)
+	}
+	held = -1
+	names, _ := imapListed()
+	_, _ = imapDial(c.policy.IMAP(egress.Config{Dial: dial}))(context.Background(), names[0])
+	if held != 0 {
+		t.Fatalf("an IMAP dial held %d connection reservations", held)
+	}
 }
