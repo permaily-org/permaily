@@ -33,6 +33,7 @@ func (st *step) reconcile() (bool, error) {
 	var ws []*work
 	for i := range page {
 		c := &page[i]
+		st.finishPersons(c)
 		switch {
 		case !claimHeld(c):
 			// Nothing held: excluded, gone, or the person deleted the copy.

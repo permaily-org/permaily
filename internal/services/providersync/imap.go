@@ -406,6 +406,7 @@ func (st *step) imapPresence(fe *foldEntry) (done, effected bool, err error) {
 // its copy readable.
 func (st *step) settleClaims(cs []mailboxes.ProviderClaim) error {
 	for _, c := range cs {
+		st.finishPersons(&c)
 		if c.State == mailboxes.ClaimStored || !claimHeld(&c) {
 			continue
 		}

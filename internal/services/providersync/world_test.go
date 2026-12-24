@@ -412,6 +412,7 @@ func (w *world) enclaveWith(change func(*providersync.Config)) *enclave {
 		Tokens:   w.tokens, Notices: w.queue, Clock: w.clock, Ready: w.ready,
 		IMAPHosts: []providers.IMAPHost{{ID: providerstest.FakeIMAPHost, Brand: "Fastmail", Host: "imap.fastmail.com", FailureDomain: "fastmail"}},
 		Index:     w.index,
+		Reader:    inbox.NewReaderAt(w.st, w.clock.Now),
 		Log:       slog.New(slog.NewJSONHandler(w.logs, nil)),
 	}
 	if change != nil {

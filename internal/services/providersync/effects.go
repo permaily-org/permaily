@@ -120,6 +120,7 @@ func (st *step) open(w *work) error {
 	}
 	w.c = c
 	if c.Deleted {
+		st.finishPersons(c)
 		w.terminal = true
 		return nil
 	}
@@ -414,6 +415,40 @@ func (st *step) fetch(w *work) error {
 		return errWait
 	}
 	return st.refused(w, err)
+}
+
+// finishPersons finishes a person's delete whose claim was written Deleted
+// and whose copy is still there (the delete's answer lost after the claim's
+// write, so its mark and its copy's deletion never came): one store read of
+// the item, then inbox's Delete when it is there, and no provider call. A
+// claim found with no copy is remembered, so an ordinary Deleted claim
+// costs that read once in this enclave.
+func (st *step) finishPersons(c *mailboxes.ProviderClaim) {
+	r := st.e.cfg.Reader
+	if r == nil || !c.Deleted || st.alive() != nil {
+		return
+	}
+	k := st.id() + "\x00" + c.Key + "\x00" + c.Message
+	st.e.mu.Lock()
+	done := st.e.personDone[k]
+	st.e.mu.Unlock()
+	if done {
+		return
+	}
+	_, err := r.History(st.ctx, st.box.Box, c.Message)
+	switch {
+	case errors.Is(err, contracts.ErrNotFound):
+	case err != nil:
+		return
+	default:
+		if _, err := r.Delete(st.ctx, st.box.Box, []string{c.Message}); err != nil {
+			return
+		}
+		st.e.count("person_delete_finished")
+	}
+	st.e.mu.Lock()
+	st.e.personDone[k] = true
+	st.e.mu.Unlock()
 }
 
 // refused answers a write of w's claim the service refused: another write

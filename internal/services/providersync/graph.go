@@ -627,6 +627,7 @@ func (st *step) openAway(a *awayItem) error {
 		return nil
 	}
 	a.w = &work{o: c.Occurrence, op: opAway, pass: passAway}
+	st.finishPersons(c)
 	if !claimHeld(c) {
 		ent, v, err := st.readAway(a.key)
 		if err != nil {

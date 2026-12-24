@@ -1,6 +1,8 @@
 package providersync_test
 
 import (
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -9,6 +11,8 @@ import (
 	"github.com/permaily-org/permaily/internal/providers/providerstest"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/services/providersync"
+	"github.com/permaily-org/permaily/internal/services/providersync/providersynctest"
+	"github.com/permaily-org/permaily/internal/store"
 )
 
 // Choice 11, with the floor's durable record of the person's delete: a
@@ -125,4 +129,71 @@ func TestThePersonsDeleteHolds(t *testing.T) {
 		// person deleted here and then moved there is a new message, copied
 		// as one. Nothing compares content to carry an identity.
 	})
+}
+
+// A person's delete whose claim write landed and whose answer was an error
+// leaves the claim Deleted, the copy there and no mark (the floor's note,
+// "Changed while building pull request 1"): the next step that meets the
+// claim finishes the delete through inbox's Delete, one store read and no
+// provider call; with the person retrying at the same moment, through two
+// enclaves, the copy goes once; an ordinary Deleted claim costs nothing
+// after the first look.
+func TestAPersonsDeleteLeftHalfDoneIsFinished(t *testing.T) {
+	w, a, b, id := gmailWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	box, err := a.mb.Open(bg, caller(), id, mailboxes.AccessDeleteMessages)
+	must(t, err)
+	reader := inbox.NewReaderAt(w.st, w.clock.Now)
+	msg := w.claim(a, id, o).Message
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider})
+	go func() { cut.Wait(t); cut.Ambiguous(providersynctest.ErrCut) }()
+	if _, err := reader.Delete(bg, box, []string{msg}); err == nil {
+		t.Fatal("the delete's lost answer was not an error")
+	}
+	if c := w.claim(a, id, o); c == nil || !c.Deleted || len(w.messages(id)) != 1 {
+		t.Fatalf("not half done: %+v, %d copies", c, len(w.messages(id)))
+	}
+	// The person retries while two enclaves meet the claim.
+	w.fake.Relabel(o, "STARRED", "INBOX")
+	asked := w.askedAbout(o)
+	var wg sync.WaitGroup
+	for _, f := range []func(){
+		func() { a.PollNow(bg, id) },
+		func() { b.PollNow(bg, id) },
+		func() { _, _ = reader.Delete(bg, box, []string{msg}) },
+	} {
+		wg.Add(1)
+		go func() { defer wg.Done(); f() }()
+	}
+	wg.Wait()
+	w.settle(a, id, 2)
+	if n := len(w.messages(id)); n != 0 {
+		t.Fatalf("%d copies: the person's delete was not finished", n)
+	}
+	if w.askedAbout(o) != asked {
+		t.Fatal("finishing the person's delete asked the provider")
+	}
+	// After each enclave's first look, an ordinary Deleted claim costs no
+	// read.
+	w.fake.Relabel(o, "INBOX")
+	w.poll(a, id)
+	w.poll(b, id)
+	w.fake.Relabel(o, "STARRED")
+	before := 0
+	for _, op := range w.st.Ops() {
+		if op.Step == store.StepRead && strings.HasPrefix(op.Key, "msg#") {
+			before++
+		}
+	}
+	w.poll(a, id)
+	after := 0
+	for _, op := range w.st.Ops() {
+		if op.Step == store.StepRead && strings.HasPrefix(op.Key, "msg#") {
+			after++
+		}
+	}
+	if after != before {
+		t.Fatalf("%d item reads for a Deleted claim already looked at", after-before)
+	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/envelope"
+	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/services/notices"
@@ -53,6 +54,11 @@ type Config struct {
 	// the image (Google's for Gmail; Microsoft's for Outlook): a kind not
 	// ready is provider_off, polled for nothing. Nil: every kind is.
 	Ready func(contracts.MailboxKind) bool
+	// Reader is the inbox's reader on the same storage: it finishes a
+	// person's delete whose claim was written Deleted and whose copy is
+	// still there (an answer lost after the claim's write). Nil finishes
+	// none.
+	Reader inbox.Reader
 	// Index lists mailbox identifiers from ADR 0026's index after after,
 	// at most limit, in order: the repair's walk.
 	Index func(ctx context.Context, after string, limit int) ([]string, error)
@@ -98,6 +104,9 @@ type Engine struct {
 	// logged).
 	limits     map[string]int
 	unreadable map[string]int
+	// personDone are the claims the person deleted whose copy this
+	// enclave found gone (or deleted): looked at once.
+	personDone map[string]bool
 	work       sync.WaitGroup
 }
 
@@ -131,7 +140,7 @@ func New(cfg Config) (*Engine, error) {
 	return &Engine{
 		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
 		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
-		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{},
+		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, personDone: map[string]bool{},
 	}, nil
 }
 
