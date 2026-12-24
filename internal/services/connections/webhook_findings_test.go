@@ -37,7 +37,7 @@ func TestReview200Finding1ClosingFence(t *testing.T) {
 	if err != nil || ev.Match == nil {
 		t.Fatalf("%+v %v", ev, err)
 	}
-	sub, p, err := b.s.Admit(ctx, c)
+	sub, p, err := b.s.Admit(ctx, c, nil)
 	if err != nil || p == nil || !sub.Calls {
 		t.Fatalf("%+v %v", sub, err)
 	}
@@ -50,7 +50,7 @@ func TestReview200Finding1ClosingFence(t *testing.T) {
 	if _, _, err := b.s.authority(ctx, g, false); err == nil {
 		t.Fatal("the vendor's read was allowed")
 	}
-	sub, p, err = b.s.Admit(ctx, c)
+	sub, p, err = b.s.Admit(ctx, c, nil)
 	if p != nil {
 		p.Finish()
 		t.Fatal("a permit past the fence")
@@ -107,7 +107,7 @@ func TestReview200Finding1RefusedList(t *testing.T) {
 	if _, _, err := b.s.authority(ctx, g, true); err == nil {
 		t.Fatal("the vendor's read was allowed")
 	}
-	sub, p, err := b.s.Admit(ctx, c)
+	sub, p, err := b.s.Admit(ctx, c, nil)
 	if p != nil {
 		p.Finish()
 		t.Fatal("a permit over a refused list")
@@ -146,7 +146,7 @@ func TestReview200Finding1WriteByFromList(t *testing.T) {
 	delete(e.s.conns, c)
 	clear(e.s.stand)
 	e.s.mu.Unlock()
-	sub, p, err := e.s.Admit(ctx, c)
+	sub, p, err := e.s.Admit(ctx, c, nil)
 	if err != nil || p == nil {
 		t.Fatalf("%+v %v", sub, err)
 	}
@@ -239,7 +239,7 @@ func TestReview200Finding2RuleBetweenRecheckAndAdmit(t *testing.T) {
 		t.Fatalf("recheck %v %v", ok, err)
 	}
 	w.holdAll(e, account)
-	sub, p, err := e.s.Admit(ctx, c)
+	sub, p, err := e.s.Admit(ctx, c, nil)
 	if p != nil {
 		defer p.Finish()
 	}

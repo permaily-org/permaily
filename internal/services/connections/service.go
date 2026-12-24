@@ -108,6 +108,11 @@ func New(cfg Config) (*Service, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
+	if cfg.Discloser != nil {
+		// Every read asks the model only for a box the image leaves open
+		// to it (ADR 0042, G7).
+		cfg.Discloser = modelGated{cfg.Discloser}
+	}
 	s := &Service{
 		cfg: cfg, revoked: map[string]int{}, conns: map[string]cachedConn{}, lists: map[string]cachedList{},
 		stand: map[string]cachedStanding{}, epochs: map[string]uint64{}, scopes: map[string][]*query.Canonical{},

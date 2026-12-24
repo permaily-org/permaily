@@ -47,6 +47,12 @@ type state struct {
 	Failure      contracts.WebhookFailure `json:"failure,omitempty"`
 	// Due is the minute of its due entry (zero: none).
 	Due time.Time `json:"due,omitzero"`
+	// HoldUntil is when its new mail may be evaluated again after a match
+	// not yet frozen was rewound because a source of it could not be
+	// checked (ADR 0042, K9): until then no evaluation runs, and every wake
+	// an evaluation would ask for moves to it. A release that does not know
+	// it evaluates at once, as before.
+	HoldUntil time.Time `json:"hold_until,omitzero"`
 }
 
 // notice is a notice whose first attempt began: its identifier and body

@@ -165,12 +165,12 @@ func (l *lateConnections) Subscription(ctx context.Context, id string) (*webhook
 	return c.Subscription(ctx, id)
 }
 
-func (l *lateConnections) Admit(ctx context.Context, id string) (*webhooks.Subscription, webhooks.Permit, error) {
+func (l *lateConnections) Admit(ctx context.Context, id string, m *webhooks.Match) (*webhooks.Subscription, webhooks.Permit, error) {
 	c, err := l.get()
 	if err != nil {
 		return nil, nil, err
 	}
-	return c.Admit(ctx, id)
+	return c.Admit(ctx, id, m)
 }
 
 func (l *lateConnections) Pending(ctx context.Context, id string, after webhooks.Progress) (*webhooks.Evaluation, error) {

@@ -411,7 +411,7 @@ func TestK18ARevocationBetweenAdmitAndTheWriteSendsNoRequest(t *testing.T) {
 		NewMail: true, Mailboxes: []string{"mbx_1"}, MadeAt: time.Now(), State: contracts.WebhookOn,
 	}
 	fake.Make(sub)
-	_, p, err := fake.Admit(ctx, sub.Connection)
+	_, p, err := fake.Admit(ctx, sub.Connection, nil)
 	if err != nil || p == nil {
 		t.Fatalf("no permit: %v", err)
 	}
@@ -434,7 +434,7 @@ func TestK18ARevocationBetweenAdmitAndTheWriteSendsNoRequest(t *testing.T) {
 
 	// Revoked before the permit starts: it never starts, so nothing calls.
 	fake.Make(webhooks.Subscription{Connection: "con_2", Account: "acc_1", ID: sub.ID, ClientID: sub.ClientID, URL: sub.URL, NewMail: true, MadeAt: time.Now()})
-	_, p, err = fake.Admit(ctx, "con_2")
+	_, p, err = fake.Admit(ctx, "con_2", nil)
 	if err != nil || p == nil {
 		t.Fatalf("no permit: %v", err)
 	}
