@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/emersion/go-message"
@@ -469,6 +470,55 @@ func (r *storeReader) markGone(ctx context.Context, b Box, id string) error {
 		return err
 	}
 	return errMarkContended
+}
+
+// Gone implements Reader.
+func (r *storeReader) Gone(ctx context.Context, b Box, id string) (bool, error) {
+	if !isMessageIDShape(id) {
+		return false, contracts.ErrNotFound
+	}
+	_, err := r.st.GetEntry(ctx, GonePartition, GoneKey(b.MailboxID, id))
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	}
+	return false, err
+}
+
+// errClaimUnreadable is a provider claim that does not open under its
+// mailbox's key: nothing can be said of it.
+var errClaimUnreadable = errors.New("inbox: a message's provider claim does not open")
+
+// Mirrored implements Reader.
+func (r *storeReader) Mirrored(ctx context.Context, b Box, id string) (bool, error) {
+	_, meta, err := r.item(ctx, b, id)
+	if err != nil {
+		return false, err
+	}
+	if !strings.HasPrefix(meta.Claim, KeySeenProvider) {
+		return false, nil // forwarded mail, or stored before claims were named
+	}
+	e, err := r.st.GetEntry(ctx, boxPartition(b.MailboxID), meta.Claim)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	s, err := OpenSeen(b, e)
+	if err != nil {
+		return false, errClaimUnreadable
+	}
+	if s.Message != id {
+		return true, nil
+	}
+	switch s.State {
+	case SeenDeleting, SeenGone, SeenExcluded:
+		return true, nil
+	}
+	return false, nil
 }
 
 // markTries is how many times markGone writes a mark that changes or goes

@@ -16,6 +16,7 @@ import (
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/keys"
+	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/services/mailboxes/mailboxestest"
 	"github.com/permaily-org/permaily/internal/store"
@@ -79,6 +80,9 @@ type world struct {
 	notices  *mailboxestest.Notices
 	logs     *lockedBuffer
 	auth     inbox.Authenticator
+	// providers is the image's providers configuration each enclave made
+	// from now on compiles (ADR 0042): the zero value is a dormant image's.
+	providers providers.Config
 	// interrupt, when set, is the store's Interrupt (store.Memory has one for
 	// both enclaves).
 	mu        sync.Mutex
@@ -169,7 +173,7 @@ func (w *world) enclave() *enclave {
 	records := &hooked{Anchored: &store.Anchored{Records: w.mem, Commits: w.commits, OnlyNewest: true, Strict: true, Now: w.clock.now}}
 	s, err := mailboxes.New(mailboxes.Config{
 		Records: records, Storage: w.mem, Keys: w.keys, Accounts: w.accounts, Notifier: w.notices,
-		Auth: w.auth, Domain: domain, Now: w.clock.now,
+		Auth: w.auth, Domain: domain, Now: w.clock.now, Providers: w.providers,
 		Log: slog.New(slog.NewJSONHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
 	if err != nil {

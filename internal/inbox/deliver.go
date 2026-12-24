@@ -63,6 +63,52 @@ func SeenKey(mailboxKey []byte, from string, raw []byte) (string, error) {
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
+// ProviderSeenKey is the name of a provider message's claim in a mailbox,
+// after KeySeen (ADR 0042, "Records and layout"): "p", the hex HMAC of the
+// occurrence's scope, ".", the hex HMAC of its identifier within the scope,
+// each under the key SeenKey's names are under. So the claims of one scope
+// share ProviderSeenPrefix, and whoever reads the table sees how many a
+// scope has, never a folder or an identifier.
+func ProviderSeenKey(mailboxKey []byte, scope, identifier string) (string, error) {
+	prefix, err := ProviderSeenPrefix(mailboxKey, scope)
+	if err != nil {
+		return "", err
+	}
+	k, err := hkdf.Key(sha256.New, mailboxKey, nil, seenPurpose, sha256.Size)
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, k)
+	mac.Write([]byte(identifier))
+	return prefix + hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+// ProviderSeenPrefix is what the names of every claim of one scope start
+// with, after KeySeen: "p", the hex HMAC of the scope, and ".".
+func ProviderSeenPrefix(mailboxKey []byte, scope string) (string, error) {
+	k, err := hkdf.Key(sha256.New, mailboxKey, nil, seenPurpose, sha256.Size)
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, k)
+	mac.Write([]byte(scope))
+	return "p" + hex.EncodeToString(mac.Sum(nil)) + ".", nil
+}
+
+// OpenSeen opens a seen# entry of the box: the claim or the mark it holds.
+func OpenSeen(b Box, e *store.Entry) (*SeenEntry, error) {
+	var s SeenEntry
+	if err := openJSON(b, e.Value, PurposeSeen, e.Key, &s, envelope.OpenText); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// SealSeen is the sealed value of a seen# entry of the box at key.
+func SealSeen(b Box, key string, s *SeenEntry) ([]byte, error) {
+	return sealJSON(b, s, PurposeSeen, key)
+}
+
 // Writer writes deliveries into mailboxes.
 type Writer struct {
 	Entries store.Entries

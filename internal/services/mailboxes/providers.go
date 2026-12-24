@@ -30,9 +30,7 @@ import (
 // matches route with about or mentions, rules' criteria preview, the
 // removal preview. For a provider mailbox it is refused with
 // contracts.ErrSourceClosed when the image's providers.uses[kind].model is
-// closed; for forwarding it is AccessSearch's row. Until pull request 1
-// moves those routes to it, nothing opens with it, and the table refuses
-// it.
+// closed; for forwarding it is AccessSearch's row (pull request 1).
 const AccessModel Access = AccessConnection + 1
 
 // The entries of a provider mailbox's partition (pk=inbox.Partition(id)),

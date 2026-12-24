@@ -128,10 +128,14 @@ type Accounts interface {
 //	AccessDownload        yes             yes                yes
 //	AccessDeleteMessages  yes             account_closing    terms_needed
 //	AccessConnection      yes             account_closing    yes
+//	AccessModel           yes             yes                terms_needed
 //
 // An account both closing and not agreed may do what both columns allow; a
 // refusal is account_closing when the closing column refuses, otherwise
-// terms_needed.
+// terms_needed. A provider mailbox has one more column (ADR 0042, "The
+// owner's legal gate"): AccessModel is refused contracts.ErrSourceClosed
+// when the image closes the model's use of its kind, and AccessConnection
+// when it closes the vendors'; the other accesses never are.
 type Access int
 
 const (
