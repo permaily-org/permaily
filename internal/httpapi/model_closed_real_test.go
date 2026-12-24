@@ -96,10 +96,12 @@ func TestT84TheModelsRoutesRefuseAClosedProvider(t *testing.T) {
 		} {
 			rec := a.call("POST", call[0], call[1], nil)
 			var e struct {
-				Error string `json:"error"`
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
 			}
 			_ = json.Unmarshal(rec.Body.Bytes(), &e)
-			if rec.Code < 400 || e.Error != "source_closed" {
+			if rec.Code < 400 || e.Error.Code != "source_closed" {
 				t.Errorf("%s%s: %d %s", name, model, rec.Code, rec.Body.String())
 			}
 		}
