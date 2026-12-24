@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/domain"
+	"github.com/permaily-org/permaily/internal/msgauth"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 )
@@ -62,11 +64,31 @@ type provWorld struct {
 	logs   *lockedBuffer
 	p      *platform
 	dials  *countingDial
+	// headers are put before every message connectProvider imports.
+	headers string
+}
+
+// startProvidersWith runs one dev enclave with pc over a new storage,
+// DKIM's lookups told to asked and answered with no record.
+func startProvidersWith(t *testing.T, pc providers.Config, asked func(name string)) *provWorld {
+	t.Helper()
+	w := startProvidersLookup(t, nil, pc, func(_ context.Context, name string) ([]string, error) {
+		asked(name)
+		return nil, errors.New("no record")
+	})
+	return w
 }
 
 // startProviders runs one dev enclave with pc over shared (a new storage
 // when nil); setup may change its configuration.
 func startProviders(t *testing.T, shared *devStorage, pc providers.Config, setup func(*config)) *provWorld {
+	t.Helper()
+	return startProvidersLookup(t, shared, pc, nil, setup)
+}
+
+// startProvidersLookup is startProviders with DKIM's lookup (nil: the
+// system's).
+func startProvidersLookup(t *testing.T, shared *devStorage, pc providers.Config, lookup msgauth.LookupTXT, setups ...func(*config)) *provWorld {
 	t.Helper()
 	if shared == nil {
 		var err error
@@ -77,7 +99,7 @@ func startProviders(t *testing.T, shared *devStorage, pc providers.Config, setup
 	devShared.Store(shared)
 	t.Cleanup(func() { devShared.Store(nil) })
 	dials := &countingDial{}
-	devMailProviders.Store(&devMailProvider{dial: dials.dial})
+	devMailProviders.Store(&devMailProvider{dial: dials.dial, lookup: lookup})
 	t.Cleanup(func() { devMailProviders.Store(nil) })
 	sum := sha256.Sum256([]byte(provAdmin))
 	cfg := config{
@@ -85,8 +107,10 @@ func startProviders(t *testing.T, shared *devStorage, pc providers.Config, setup
 		adminTokenSHA256: hex.EncodeToString(sum[:]), providers: pc, clientPort: 8443,
 		model: modelConfig{organization: "org-prov-7f3a", project: "proj-prov-7f3a"},
 	}
-	if setup != nil {
-		setup(&cfg)
+	for _, setup := range setups {
+		if setup != nil {
+			setup(&cfg)
+		}
 	}
 	w := &provWorld{t: t, cfg: cfg, shared: shared, logs: &lockedBuffer{}, dials: dials}
 	before := len(devPlatforms.all())
@@ -290,7 +314,7 @@ func (w *provWorld) connectProvider(account string, kind contracts.MailboxKind, 
 	if err != nil || !c.MayImport() {
 		w.t.Fatalf("claim: %+v %v", c, err)
 	}
-	raw := "From: Kestrel <kestrel@provider.example>\r\nTo: osprey@provider.example\r\nSubject: " + subject + "\r\nDate: " + devClock().Format(time.RFC1123Z) +
+	raw := w.headers + "From: Kestrel <kestrel@provider.example>\r\nTo: osprey@provider.example\r\nSubject: " + subject + "\r\nDate: " + devClock().Format(time.RFC1123Z) +
 		"\r\nMessage-ID: <" + string(kind) + "-1@provider.example>\r\nContent-Type: text/plain\r\n\r\n" + text + "\r\n"
 	if err := w.p.mailboxes.Importer().Import(ctx, b, c, mailboxes.ImportMessage{Raw: []byte(raw), Origin: mailboxes.OriginLive, CheckedIn: "n1"}); err != nil {
 		w.t.Fatalf("import: %v", err)

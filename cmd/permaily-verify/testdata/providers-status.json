@@ -31,18 +31,9 @@
   },
   "scopes": {
     "gmail": {
-      "requested": [
-        "openid",
-        "email",
-        "https://www.googleapis.com/auth/gmail.readonly"
-      ],
-      "must": [
-        "https://www.googleapis.com/auth/gmail.readonly"
-      ],
-      "may": [
-        "email",
-        "openid"
-      ]
+      "requested": ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly"],
+      "must": ["https://www.googleapis.com/auth/gmail.readonly"],
+      "may": ["email", "openid"]
     },
     "outlook": {
       "requested": [
@@ -52,23 +43,15 @@
         "offline_access",
         "https://graph.microsoft.com/Mail.Read"
       ],
-      "must": [
-        "mail.read"
-      ],
-      "may": [
-        "user.read"
-      ]
+      "must": ["mail.read"],
+      "may": ["user.read"]
     }
   },
   "read_only": true,
   "push": false,
   "revokes": false,
   "poll_seconds": 300,
-  "history_days": [
-    0,
-    30,
-    90
-  ],
+  "history_days": [0, 30, 90],
   "client_ids": {
     "google": "",
     "microsoft": ""

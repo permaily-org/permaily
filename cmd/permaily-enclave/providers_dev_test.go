@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/oauth"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/pkg/attestation"
@@ -135,3 +138,47 @@ func TestT71TheDormantImageConnectsNothing(t *testing.T) {
 		}
 	}
 }
+
+// T169's DKIM half (ADR 0042, question 9), over the composed image: a
+// provider message with two DKIM signatures goes through the real Import;
+// with the kind's dkim use closed (every release up to the opening one)
+// the resolver is never asked and the copy has no DKIM result; with it
+// open, it is asked once a signature.
+func TestT169DKIMFollowsTheImagesUse(t *testing.T) {
+	for _, dkim := range []bool{false, true} {
+		var mu sync.Mutex
+		var asked []string
+		withSync(t)
+		pc := openProviders()
+		pc.Uses[contracts.MailboxGmail] = providers.Uses{DKIM: dkim}
+		devMailProviders.Store(nil)
+		w := startProvidersWith(t, pc, func(name string) {
+			mu.Lock()
+			asked = append(asked, name)
+			mu.Unlock()
+		})
+		w.headers = "DKIM-Signature: v=1; a=rsa-sha256; d=signer-one.example; s=sel1; c=relaxed/relaxed; h=from:subject; bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=; b=AAAA\r\n" +
+			"DKIM-Signature: v=1; a=rsa-sha256; d=signer-two.example; s=sel2; c=relaxed/relaxed; h=from:subject; bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=; b=AAAA\r\n"
+		_, account := w.signUp("dkim@example.org")
+		mbx, msg := w.connectProvider(account, contracts.MailboxGmail, "Signed ledger", "Signed twice.")
+		mu.Lock()
+		got := slices.Clone(asked)
+		mu.Unlock()
+		box, err := w.p.mailboxes.Open(context.Background(), mailboxes.Caller{Account: account}, mbx, mailboxes.AccessReadMessage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := w.p.reader.Get(context.Background(), box, msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case !dkim && (len(got) != 0 || len(m.Auth) != 0):
+			t.Errorf("dkim closed: asked %v, results %+v", got, m.Auth)
+		case dkim && (!slices.Equal(sorted(got), []string{"sel1._domainkey.signer-one.example", "sel2._domainkey.signer-two.example"}) || len(m.Auth) != 2):
+			t.Errorf("dkim open: asked %v, results %+v", got, m.Auth)
+		}
+	}
+}
+
+func sorted(s []string) []string { s = slices.Clone(s); slices.Sort(s); return s }
