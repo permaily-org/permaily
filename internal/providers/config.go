@@ -1,8 +1,6 @@
 package providers
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -122,13 +120,13 @@ func (c Config) Check() error {
 	}
 	seen := map[string]bool{}
 	for _, s := range c.TestSubjects {
-		if s.Check() != nil || seen[s.String()] {
+		if s.Check() != nil || seen[s.Canonical()] {
 			return fail("a test subject is malformed or repeated")
 		}
 		if s.Kind == contracts.MailboxOutlook && !c.OutlookOpen {
 			return fail("an Outlook test subject while Outlook is off")
 		}
-		seen[s.String()] = true
+		seen[s.Canonical()] = true
 	}
 	return nil
 }
@@ -150,13 +148,8 @@ func Closed() Config {
 
 // strictJSON reads data into v, refusing unknown fields and trailing data.
 func strictJSON(data string, v any) error {
-	dec := json.NewDecoder(bytes.NewReader([]byte(data)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
+	if err := UnmarshalStrict([]byte(data), v); err != nil {
 		return fmt.Errorf("%w: %w", ErrConfig, err)
-	}
-	if dec.More() {
-		return fmt.Errorf("%w: trailing data", ErrConfig)
 	}
 	return nil
 }

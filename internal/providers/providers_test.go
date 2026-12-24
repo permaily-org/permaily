@@ -247,7 +247,7 @@ func TestSubjects(t *testing.T) {
 		{Kind: imap, Host: "fastmail", ID: "me@fastmail.com"},
 	}
 	for _, s := range good {
-		back, err := ParseSubject(s.String())
+		back, err := ParseSubject(s.Canonical())
 		if err != nil || back != s {
 			t.Errorf("%s: %+v %v", s, back, err)
 		}
