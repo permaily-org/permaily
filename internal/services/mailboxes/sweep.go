@@ -75,9 +75,13 @@ func (s *Service) Sweep(ctx context.Context) error {
 // (inbox.GonePartition), from where this enclave's last sweep stopped: for
 // each written at least SweepGrace ago (its UpdatedAt, when the deletion
 // started), when every Keep that read the message before the mark has
-// ended, it deletes the message's dec# entry once more, for a Keep that
-// stopped between its write and its read of the mark, and only once that
-// succeeded the mark, as it was read. A mark whose cleanup fails stays for a
+// ended, and every writer that may still write the message took its claim
+// before the delete's write of it and has ended too (ADR 0042, "Storing",
+// H1), it deletes, by the identifiers the mark's key names and with no key
+// of the mailbox, the message's raw object and item (DeleteMessage, not
+// found counting as done), its txt#, confirm# and dec# entries once more,
+// for a Keep or a writer that stopped between its write and its read of the
+// mark, and only once all of those succeeded the mark, as it was read. A mark whose cleanup fails stays for a
 // later sweep; so does one that is not old enough. The marks expire with
 // their messages, so an outage longer than any grace leaves them, and their
 // work, to the next sweep. A key this deployment does not write is left
@@ -103,7 +107,7 @@ func (s *Service) sweepGone(ctx context.Context) error {
 		if !ok || !validMailboxID(mailbox) || !inbox.IsMessageID(id) || now.Sub(e.UpdatedAt) < SweepGrace {
 			continue
 		}
-		if err := s.cfg.Storage.DeleteEntry(ctx, inbox.Partition(mailbox), inbox.KeyDecision+id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err := s.deleteAgain(ctx, mailbox, id); err != nil {
 			errs = append(errs, err)
 			continue // the mark stays: it is that work's only record
 		}
@@ -115,6 +119,21 @@ func (s *Service) sweepGone(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// deleteAgain is the sweep's second deletion of a deleted message (H1): the
+// raw object and the item, then its txt#, confirm# and dec# entries, each
+// already gone counting as done.
+func (s *Service) deleteAgain(ctx context.Context, mailbox, id string) error {
+	if err := s.cfg.Storage.DeleteMessage(ctx, mailbox, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	for _, key := range []string{inbox.KeySearch + id, inbox.KeyConfirm + id, inbox.KeyDecision + id} {
+		if err := s.cfg.Storage.DeleteEntry(ctx, inbox.Partition(mailbox), key); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
 }
 
 // goneCursor is where an enclave's next sweep goes on through the marks of
@@ -247,11 +266,13 @@ func (s *Service) forget(ctx context.Context, e *store.Entry) error {
 }
 
 // partitionPrefixes are the keys of a mailbox's partition that are entries
-// (inbox.Writer, the kept decisions, the settings). Its messages (msg#) are deleted only through
-// the message path, the raw object first: on AWS a listing of entries without
-// a prefix reads the message rows too, and deleting those as entries would
-// leave their raw objects.
-var partitionPrefixes = []string{inbox.KeySearch, inbox.KeyConfirm, inbox.KeyDecision, inbox.KeySeen, inbox.KeySettings}
+// (inbox.Writer, the kept decisions, the settings, and a provider mailbox's
+// grant, sync state, folder cursors and copies kept away, ADR 0042; its
+// provider claims are seen# entries). Its messages (msg#) are deleted only
+// through the message path, the raw object first: on AWS a listing of
+// entries without a prefix reads the message rows too, and deleting those as
+// entries would leave their raw objects.
+var partitionPrefixes = []string{inbox.KeySearch, inbox.KeyConfirm, inbox.KeyDecision, inbox.KeySeen, inbox.KeySettings, KeyGrant, KeySync, KeyFold, KeyAway}
 
 // clean deletes a mailbox's messages, a page at a time (the raw object, then
 // the item), then its entries, kind by kind, within sweepPages pages in all:

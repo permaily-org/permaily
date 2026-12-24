@@ -80,6 +80,9 @@ type Config struct {
 type Service struct {
 	cfg    Config
 	writer inbox.Writer
+	// reader is the inbox's Reader on the same storage: the writer's and a
+	// mirrored deletion's Delete (ADR 0042).
+	reader inbox.Reader
 	kick   chan struct{}
 
 	mu sync.Mutex
@@ -110,7 +113,8 @@ func New(cfg Config) (*Service, error) {
 	}
 	cfg.Domain = strings.ToLower(cfg.Domain)
 	s := &Service{cfg: cfg, kick: make(chan struct{}, 1), delivered: map[string][]delivery{}, settings: map[string][]time.Time{}}
-	s.writer = inbox.Writer{Entries: cfg.Storage, Parts: cfg.Storage, Now: s.now, SeenFor: SeenFor, ClaimStale: ClaimStale}
+	s.reader = inbox.NewReaderAt(cfg.Storage, s.now)
+	s.writer = inbox.Writer{Entries: cfg.Storage, Parts: cfg.Storage, Now: s.now, SeenFor: SeenFor, ClaimStale: ClaimStale, Deleter: s.reader}
 	return s, nil
 }
 

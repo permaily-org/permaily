@@ -403,10 +403,24 @@ func (r *storeReader) Delete(ctx context.Context, b Box, ids []string) (int, err
 			continue
 		}
 		seen[id] = true
-		if err := r.markGone(ctx, b, id); err != nil {
+		m, err := r.st.Item(ctx, b.MailboxID, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			m = nil
+		case err != nil:
 			return deleted, err
 		}
-		err := r.st.DeleteMessage(ctx, b.MailboxID, id)
+		if m != nil {
+			if meta, err := openMeta(b, m); err == nil && strings.HasPrefix(meta.Claim, KeySeen) {
+				if err := r.storedClaim(ctx, b, meta.Claim, id); err != nil {
+					return deleted, err
+				}
+			}
+			if err := r.markGone(ctx, b, id, m); err != nil {
+				return deleted, err
+			}
+		}
+		err = r.st.DeleteMessage(ctx, b.MailboxID, id)
 		switch {
 		case err == nil:
 			deleted++
@@ -440,14 +454,7 @@ func (r *storeReader) Delete(ctx context.Context, b Box, ids []string) (int, err
 // it, or another deletion wrote it) is tried again from the start: the
 // message is deleted only once this deletion's own write succeeded, and
 // after markTries tries the deletion fails.
-func (r *storeReader) markGone(ctx context.Context, b Box, id string) error {
-	m, err := r.st.Item(ctx, b.MailboxID, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+func (r *storeReader) markGone(ctx context.Context, b Box, id string, m *store.Message) error {
 	key := GoneKey(b.MailboxID, id)
 	for range markTries {
 		mark := &store.Entry{Partition: GonePartition, Key: key, Value: goneMark(), ExpiresAt: m.ExpiresAt, UpdatedAt: r.now()}
@@ -520,6 +527,50 @@ func (r *storeReader) Mirrored(ctx context.Context, b Box, id string) (bool, err
 	}
 	return false, nil
 }
+
+// storedClaim is a person's delete's first write (ADR 0042, "Storing",
+// G1): the claim that fixed the message (StoredMeta.Claim), when it is still
+// importing and names this message, is written stored at the version read,
+// so no writer that takes it over later writes the message again; nothing
+// is deleted until that write succeeded or found the claim stored, in
+// another state, naming another message, or gone. A write that fails
+// because the claim changed in between is tried again as markGone's is;
+// any other failure, an ambiguous answer included, fails the delete before
+// anything is deleted, and its retry reads the claim again.
+func (r *storeReader) storedClaim(ctx context.Context, b Box, key, id string) error {
+	partition := boxPartition(b.MailboxID)
+	for range markTries {
+		e, err := r.st.GetEntry(ctx, partition, key)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		s, err := OpenSeen(b, e)
+		if err != nil || s.Message != id || s.Stored || (s.State != "" && s.State != SeenImporting) {
+			return nil
+		}
+		s.Stored, s.StoredAt = true, r.now().UTC()
+		if s.State != "" {
+			s.State, s.ExcludedWhy, s.CheckedIn, s.ReconciledIn = SeenStored, "", "", ""
+		}
+		sealed, err := SealSeen(b, key, s)
+		if err != nil {
+			return err
+		}
+		err = r.st.PutEntry(ctx, &store.Entry{Partition: partition, Key: key, Value: sealed, Version: e.Version, ExpiresAt: e.ExpiresAt, UpdatedAt: r.now()})
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+			continue
+		}
+		return err
+	}
+	return errClaimContended
+}
+
+// errClaimContended is a deletion's answer when the message's claim changed
+// markTries times while it was written stored: nothing of it is deleted.
+var errClaimContended = fmt.Errorf("inbox: the claim of a deletion changed %d times while it was written: %w", markTries, store.ErrConflict)
 
 // markTries is how many times markGone writes a mark that changes or goes
 // while it is written before the deletion fails.

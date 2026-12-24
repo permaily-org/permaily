@@ -280,12 +280,14 @@ func TestA41TheSweepGoesOnThroughTheMarks(t *testing.T) {
 	}
 }
 
-// A41: a mark never makes a message that still exists lose more than its
-// kept answers: one put in the table by hand for a message that is there
-// takes its dec# entry and nothing else; marks this deployment does not
-// write are left alone, and a listing of the marks that fails is the
-// sweep's error.
-func TestA41AMarkTakesNothingButKeptAnswers(t *testing.T) {
+// A41, as ADR 0042 changes it (H1): the sweep's pass over a mark deletes
+// the message's parts once more, the raw object and the item, txt#,
+// confirm# and dec#, before the mark, so a mark put in the table by hand for
+// a message that is there takes what a delete of it takes (whoever writes
+// the table can delete those anyway); marks this deployment does not write
+// are left alone, and a listing of the marks that fails is the sweep's
+// error.
+func TestA41AMarkTakesTheMessagesParts(t *testing.T) {
 	w := newWorld(t)
 	e := w.enclave()
 	b := boxOf(t, "mbx_"+strings.Repeat("c", 26))
@@ -302,14 +304,17 @@ func TestA41AMarkTakesNothingButKeptAnswers(t *testing.T) {
 	if w.decisions(b.MailboxID) != 0 {
 		t.Fatal("the decision stays")
 	}
-	if _, err := w.mem.Item(ctx, b.MailboxID, id); err != nil {
-		t.Fatalf("the message went: %v", err)
+	if _, err := w.mem.Item(ctx, b.MailboxID, id); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the message stays: %v", err)
 	}
-	if _, err := w.mem.GetEntry(ctx, inbox.Partition(b.MailboxID), inbox.KeySearch+id); err != nil {
-		t.Fatalf("its search entry went: %v", err)
+	if _, err := w.mem.ReadRaw(ctx, b.MailboxID, id, 1<<20); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("its raw object stays: %v", err)
 	}
-	if got := len(w.mem.AllEntries()); got != before-1+3 {
-		t.Fatalf("%d entries, want %d", got, before-1+3)
+	if _, err := w.mem.GetEntry(ctx, inbox.Partition(b.MailboxID), inbox.KeySearch+id); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("its search entry stays: %v", err)
+	}
+	if got := len(w.mem.AllEntries()); got != before-2+3 {
+		t.Fatalf("%d entries, want %d", got, before-2+3)
 	}
 	if n := len(w.marks()); n != 3 {
 		t.Fatalf("%d marks left, want the three junk ones", n)
@@ -363,7 +368,9 @@ func (w *world) keptAfterTheDeletion(b inbox.Box, id string) {
 // deletion tried again reads the mark of the first, the sweep then deletes
 // that mark (its grace passed) before the deletion writes it again at the
 // version read: the deletion writes it anew before it deletes the message,
-// and a Keep that read the message before finds it.
+// and a Keep that read the message before finds it. From ADR 0042 on (H1)
+// the sweep's pass deleted the message itself first, so the deletion tried
+// again finds none left to count.
 func TestA41AMarkSweptAfterTheRetrysReadIsWrittenAnew(t *testing.T) {
 	w := newWorld(t)
 	e := w.enclave()
@@ -387,8 +394,11 @@ func TestA41AMarkSweptAfterTheRetrysReadIsWrittenAnew(t *testing.T) {
 	})
 	n, err := r.Delete(ctx, b, []string{id})
 	w.setInterrupt(nil)
-	if err != nil || n != 1 {
+	if err != nil || n != 0 {
 		t.Fatalf("the deletion tried again = %d, %v", n, err)
+	}
+	if _, err := w.mem.Item(ctx, b.MailboxID, id); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the message stays: %v", err)
 	}
 	w.keptAfterTheDeletion(b, id)
 	mark, ok := w.marks()[inbox.GoneKey(b.MailboxID, id)]
@@ -398,9 +408,11 @@ func TestA41AMarkSweptAfterTheRetrysReadIsWrittenAnew(t *testing.T) {
 }
 
 // A41 (the review of pull request 116, its second finding): two sweeps and
-// a deletion tried again. Sweep A reads the old mark and deletes its dec#;
-// before A deletes the mark, sweep B deletes it, and the deletion tried
-// again writes a new one, with the same version, and deletes the message.
+// a deletion tried again. Sweep A reads the old mark and deletes its dec#
+// (and, from ADR 0042 on, the message's parts, H1); before A deletes the
+// mark, sweep B deletes it, a late writer's parts land again (ADR 0042,
+// T153), and the deletion tried again writes a new one, with the same
+// version, and deletes the message.
 // A's deletion of the mark as it read it leaves the new one, whose grace has
 // not passed; a Keep that read the message before finds it, and a sweep
 // after its grace deletes it.
@@ -417,6 +429,10 @@ func TestA41AnOldSweepLeavesANewMark(t *testing.T) {
 			w.setInterrupt(nil)
 			if err := other.Sweep(ctx); err != nil {
 				t.Error(err)
+			}
+			late := inboxtest.Message{ID: id, Seen: "late", ReceivedAt: start, RetentionDays: 30, Raw: []byte("Subject: hi\r\n\r\nhello"), Meta: inbox.StoredMeta{Subject: "hi"}}
+			if err := inboxtest.Seed(ctx, w.mem, w.mem, b, late); err != nil {
+				t.Errorf("the late writer: %v", err)
 			}
 			if n, err := r.Delete(ctx, b, []string{id}); err != nil || n != 1 {
 				t.Errorf("the deletion tried again = %d, %v", n, err)
