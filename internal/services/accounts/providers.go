@@ -657,6 +657,25 @@ func (s *Service) linkSignedIn(ctx context.Context, t *tripDoc, who *idp.Identit
 
 // sessionOpen reports whether a session of an account is still running.
 func (s *Service) sessionOpen(ctx context.Context, accountID, id string) (bool, error) {
+	return s.sessionStands(ctx, accountID, id, nil)
+}
+
+// SessionOpen reports whether a session of an account is still running, and
+// is still of the sign-out generation it had when signOuts was read
+// (Authenticated.SignOuts): the check connecting a mailbox makes
+// immediately before its commit (ADR 0042, "The trip", step 6), as a
+// provider's link makes it. A session signed out, expired, removed, or of
+// an account that signed every device out since, is not open.
+func (s *Service) SessionOpen(ctx context.Context, accountID, id string, signOuts int) (bool, error) {
+	if !validID("acc", accountID) || !validID("ses", id) {
+		return false, nil
+	}
+	return s.sessionStands(ctx, accountID, id, &signOuts)
+}
+
+// sessionStands reports whether a session of an account is still running,
+// of the generation given when one is.
+func (s *Service) sessionStands(ctx context.Context, accountID, id string, signOuts *int) (bool, error) {
 	e, err := s.cfg.Entries.GetEntry(ctx, accountPartition(accountID), sessionPrefix+id)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
@@ -669,7 +688,7 @@ func (s *Service) sessionOpen(ctx context.Context, accountID, id string) (bool, 
 		return false, err
 	}
 	session := s.readSession(key, e, accountID)
-	if session == nil {
+	if session == nil || signOuts != nil && session.SignOuts != *signOuts {
 		return false, nil
 	}
 	// Signed out since, with every other device, it is no longer open.
@@ -955,7 +974,9 @@ func (s *Service) changeApps(ctx context.Context, edit func(map[idp.Provider]app
 
 // app returns the application of a provider, and whether the provider is on.
 func (s *Service) app(ctx context.Context, p idp.Provider) (idp.App, bool, error) {
-	if s.cfg.Providers == nil {
+	// The record holds the mail applications too (MailApp): none of them
+	// signs anyone in.
+	if s.cfg.Providers == nil || !slices.Contains(idp.Providers, p) {
 		return idp.App{}, false, nil
 	}
 	s.appsMu.Lock()
@@ -1054,6 +1075,110 @@ func (s *Service) removeProviderApp(ctx context.Context, by *acting, provider st
 		s.cfg.Log.Info("accounts: a provider's application was removed", "provider", provider)
 		s.acted(ActionProviderAppRemove, 1)
 		s.logged(ctx, by, logDoc{Kind: ActionProviderAppRemove, Provider: provider})
+	}
+	return err
+}
+
+// ---- the mail applications ----
+
+// The mail applications (ADR 0042, "The applications"): a Google Cloud
+// project and a Microsoft application of their own, separate from signing
+// in's, whose client identifiers are in the image and whose secrets the
+// operator gives over the attested connection (scripts/provider.sh, ADR
+// 0029). They are kept in the providers' applications' record beside
+// signing in's, under these names, which no sign-in provider has: a release
+// that does not know them keeps them as it rewrites the record. None of
+// them signs anyone in (app), and the admin panel neither lists nor sets
+// them.
+const (
+	MailAppGoogle    = "google-mail"
+	MailAppMicrosoft = "microsoft-mail"
+)
+
+// MailApps are the mail applications' names.
+var MailApps = []string{MailAppGoogle, MailAppMicrosoft}
+
+// MailApp is the mail application set under name: its client identifier
+// and secret, and whether one is set. The connect routes read it at each
+// use (oauth.Apps), within appsFresh of a change made through another
+// enclave.
+func (s *Service) MailApp(ctx context.Context, name string) (clientID, secret string, set bool, err error) {
+	if !slices.Contains(MailApps, name) {
+		return "", "", false, nil
+	}
+	s.appsMu.Lock()
+	defer s.appsMu.Unlock()
+	apps, err := s.loadApps(ctx)
+	if err != nil {
+		return "", "", false, err
+	}
+	a, set := apps[idp.Provider(name)]
+	return a.ClientID, a.ClientSecret, set, nil
+}
+
+// MailAppInfo is what the operator is told of a mail application: its
+// client identifier and when it was set, never its secret;
+// contracts.ErrNotFound when none is set.
+func (s *Service) MailAppInfo(ctx context.Context, name string) (*contracts.ProviderApp, error) {
+	if !slices.Contains(MailApps, name) {
+		return nil, contracts.ErrNotFound
+	}
+	s.appsMu.Lock()
+	defer s.appsMu.Unlock()
+	apps, err := s.loadApps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	a, set := apps[idp.Provider(name)]
+	if !set {
+		return nil, contracts.ErrNotFound
+	}
+	return &contracts.ProviderApp{Provider: name, ClientID: a.ClientID, SetAt: a.SetAt}, nil
+}
+
+// SetMailApp keeps a mail application's client identifier and secret, in
+// place of the one it had. Whether the identifier is the image's is the
+// operator's route's to check before (httpapi.MailApps), and the connect
+// routes' again at each use: a secret kept for another identifier makes
+// nothing ready.
+func (s *Service) SetMailApp(ctx context.Context, name string, in contracts.ProviderAppSet) (*contracts.ProviderApp, error) {
+	if !slices.Contains(MailApps, name) {
+		return nil, contracts.ErrNotFound
+	}
+	if !domain.ProviderCredential(in.ClientID) || !domain.ProviderCredential(in.ClientSecret) {
+		return nil, contracts.ErrInvalidProviderApp
+	}
+	set := appDoc{ClientID: in.ClientID, ClientSecret: in.ClientSecret, SetAt: s.now().Truncate(time.Second)}
+	if err := s.changeApps(ctx, func(apps map[idp.Provider]appDoc) bool {
+		apps[idp.Provider(name)] = set
+		return true
+	}); err != nil {
+		return nil, err
+	}
+	s.cfg.Log.Info("accounts: a mail application was set", "provider", name)
+	s.acted(ActionProviderAppSet, 1)
+	s.logged(ctx, nil, logDoc{Kind: ActionProviderAppSet, Provider: name})
+	return &contracts.ProviderApp{Provider: name, ClientID: set.ClientID, SetAt: set.SetAt}, nil
+}
+
+// RemoveMailApp takes a mail application away: nothing of its kind is
+// offered or connected from then, and its mailboxes are provider_off (ADR
+// 0042, "The applications"); for Google, no mailbox of any kind is
+// connected until it is set again (joint readiness).
+func (s *Service) RemoveMailApp(ctx context.Context, name string) error {
+	if !slices.Contains(MailApps, name) {
+		return contracts.ErrNotFound
+	}
+	removed := false
+	err := s.changeApps(ctx, func(apps map[idp.Provider]appDoc) bool {
+		_, removed = apps[idp.Provider(name)]
+		delete(apps, idp.Provider(name))
+		return removed
+	})
+	if err == nil && removed {
+		s.cfg.Log.Info("accounts: a mail application was removed", "provider", name)
+		s.acted(ActionProviderAppRemove, 1)
+		s.logged(ctx, nil, logDoc{Kind: ActionProviderAppRemove, Provider: name})
 	}
 	return err
 }
