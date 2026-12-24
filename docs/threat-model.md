@@ -51,7 +51,7 @@ The host proxy only tunnels to:
 | `kms.us-east-2.amazonaws.com:443` | mailbox data keys (Recipient with attestation) |
 | `dynamodb.us-east-2.amazonaws.com:443` | sealed mailbox and message records |
 | `s3.us-east-2.amazonaws.com:443` | sealed raw messages (path-style requests) |
-| `cloudflare-dns.com:443` | DNS-over-HTTPS for DKIM lookups, so the host cannot forge DNS answers |
+| `cloudflare-dns.com:443` | DNS-over-HTTPS for DKIM lookups, so the host cannot forge DNS answers; a reply is read through 256 KiB and refused as a temporary failure unless it is valid UTF-8 with one answer field of at most 16 answers (ADR 0042, "Memory") |
 | `email.us-east-2.amazonaws.com:443` | SES: the service's own mail (sign-in messages), and reading who else could get a copy of it |
 | `oauth2.googleapis.com:443`, `www.googleapis.com:443` | Signing in with Google: the code for an ID token, and the keys it is signed with |
 | `github.com:443`, `api.github.com:443` | Signing in with GitHub: the code for an access token, who holds it and their verified address |
