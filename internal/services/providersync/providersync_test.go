@@ -26,9 +26,9 @@ func goodSync() *SyncState {
 		Reconcile:  &Reconcile{StartedAt: at, Nonce: h('d', 16), After: "seen#p" + h('e', 32)},
 		Away:       &AwayPass{StartedAt: at},
 		Folders:    []FolderState{{Folder: h('1', FolderHMACBytes), Included: true, Cursor: true, Live: true}, {Folder: h('2', FolderHMACBytes)}},
-		NextFolder: 1, Import: ImportCounts{Stored: 2, Bytes: 100, Counted: true, StartedAt: at, StoppedWhy: StoppedTime},
+		NextFolder: 1, Import: ImportCounts{Stored: 2, Bytes: 100, StartedAt: at, StoppedWhy: StoppedTime, Result: &ImportResult{Stored: 2, Bytes: 100, TooLarge: 1, TooComplex: 1}},
 		TooLarge: 1, TooComplex: 1, PartialFolders: true, CaughtUp: true,
-		Tally: &Tally{After: "seen#p" + h('f', 32), StartedAt: at, Stored: 3, Bytes: 30, TooLarge: 1, TooComplex: 1},
+		Tally: &Tally{After: "seen#p" + h('f', 32), StartedAt: at, Stored: 3, Bytes: 30, TooLarge: 1, TooComplex: 1}, TalliedAt: at,
 	}
 }
 
@@ -79,6 +79,7 @@ func TestTheSyncStatesCodec(t *testing.T) {
 		"a walk never begun":         func(s *SyncState) { s.Tally.StartedAt = time.Time{} },
 		"a walk's key outside":       func(s *SyncState) { s.Tally.After = "a b" },
 		"a walk's negative count":    func(s *SyncState) { s.Tally.Bytes = -1 },
+		"a negative result":          func(s *SyncState) { s.Import.Result.TooLarge = -1 },
 		"past 16 KiB": func(s *SyncState) {
 			s.Reconcile.After = strings.Repeat("<", MaxSyncBytes/6+1)
 		},

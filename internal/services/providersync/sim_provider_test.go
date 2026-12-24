@@ -176,13 +176,18 @@ type simProvider struct {
 	// the preflight's bounds, or answered outside their shape (the counts
 	// the person is shown follow them).
 	metLarge, metComplex, metUnreadable map[string]bool
+	// readComplex: every occurrence whose body past the preflight's bounds
+	// the engine read in an included place, whatever the provider lost
+	// since (a reset's enumeration reads and refuses it too): the most a
+	// claim can count too complex.
+	readComplex map[string]bool
 	// seamErrors are breaches of the Source's rules by its caller.
 	seamErrors []string
 	requests   int
 }
 
 func newSimProvider(kind contracts.MailboxKind, sched *simSched) *simProvider {
-	p := &simProvider{kind: kind, sched: sched, msgs: map[string]*simMsg{}, gfold: map[string]*simGFolder{}, ifold: map[string]*simIFolder{}, lists: map[string]*simListing{}, occ: map[string]*simOcc{}, metLarge: map[string]bool{}, metComplex: map[string]bool{}, metUnreadable: map[string]bool{}, validity: 1_700_000_000, seq: 1000}
+	p := &simProvider{kind: kind, sched: sched, msgs: map[string]*simMsg{}, gfold: map[string]*simGFolder{}, ifold: map[string]*simIFolder{}, lists: map[string]*simListing{}, occ: map[string]*simOcc{}, metLarge: map[string]bool{}, metComplex: map[string]bool{}, metUnreadable: map[string]bool{}, readComplex: map[string]bool{}, validity: 1_700_000_000, seq: 1000}
 	switch kind {
 	case contracts.MailboxOutlook:
 		p.gfold[gInbox] = &simGFolder{}
@@ -964,12 +969,11 @@ func (p *simProvider) classNow(folder string) providers.Class {
 }
 
 // countKey is what one count of a message not copied is about: the
-// occurrence, but an IMAP message renumbered by a new UIDVALIDITY in its
-// folder is the same message.
-func (p *simProvider) countKey(o providers.Occurrence, m *simMsg) string {
-	if o.Kind == contracts.MailboxIMAP {
-		return fmt.Sprintf("%s/%d", o.Folder, m.n)
-	}
+// occurrence, which its claim names (ADR 0042, after the third review of
+// #310: the claims are the counts' truth). An IMAP message renumbered by a
+// new UIDVALIDITY is a new occurrence with a claim of its own, as a copy
+// made again after a reset is: nothing names it across the epochs.
+func (p *simProvider) countKey(o providers.Occurrence, _ *simMsg) string {
 	return simOccKey(o)
 }
 
@@ -1300,10 +1304,13 @@ func (s *simSource) Raw(ctx context.Context, o providers.Occurrence, buf []byte)
 		p.metLarge[k] = true
 		return providers.Fetched{}, providers.ErrTooLarge
 	}
-	if oc := p.occ[simOccKey(o)]; m.complex && oc != nil && oc.status == stIncluded && (oc.servedLive || !oc.lost) {
-		// Its preflight refuses it where its place is included (a body in
-		// spam is dropped before the preflight).
-		p.metComplex[k] = true
+	if oc := p.occ[simOccKey(o)]; m.complex && oc != nil && oc.status == stIncluded {
+		p.readComplex[k] = true
+		if oc.servedLive || !oc.lost {
+			// Its preflight refuses it where its place is included (a body
+			// in spam is dropped before the preflight).
+			p.metComplex[k] = true
+		}
 	}
 	n := copy(buf, m.raw)
 	got.Body = buf[:n:n]

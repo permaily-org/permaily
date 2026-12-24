@@ -337,6 +337,9 @@ func (noImporter) OpenProvider(context.Context, string) (mailboxes.ProviderBox, 
 
 type noGrants struct{ mailboxes.GrantStore }
 
+// The history's bounds are decided at a step's start and written at once,
+// before any refusal they cause (D7): a step that cannot write its stop
+// ends; within a step, history stays as the state read says.
 func TestTheHistoryBounds(t *testing.T) {
 	clock := &manualClock{now: time.Unix(1_800_000_000, 0)}
 	e := &Engine{clock: clock, counts: map[string]int64{}}
@@ -346,8 +349,14 @@ func TestTheHistoryBounds(t *testing.T) {
 		StoppedTime:     {Phase: PhaseImporting, Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}},
 	} {
 		st := &step{e: e, sync: &s}
-		if st.historyOpen() || s.Import.StoppedWhy != want || st.historyOpen() {
-			t.Fatalf("%s: %+v", want, s.Import)
+		if !st.historyOpen() {
+			t.Fatalf("%s: stopped before its step's start", want)
+		}
+		if err := st.stopHistory(); !errors.Is(err, errSyncLost) || s.Import.StoppedWhy != want || st.historyOpen() {
+			t.Fatalf("%s: %v %+v", want, err, s.Import)
+		}
+		if err := st.stopHistory(); err != nil {
+			t.Fatalf("%s: a stop decided twice: %v", want, err)
 		}
 	}
 	// The time bound is the import's: once it ended (or during a resync
@@ -357,12 +366,12 @@ func TestTheHistoryBounds(t *testing.T) {
 		{Phase: PhaseResyncing, PhaseBefore: PhaseSyncing, Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}},
 	} {
 		st := &step{e: e, sync: &s}
-		if !st.historyOpen() || s.Import.StoppedWhy != "" {
-			t.Fatalf("%s: %+v", s.Phase, s.Import)
+		if err := st.stopHistory(); err != nil || !st.historyOpen() || s.Import.StoppedWhy != "" {
+			t.Fatalf("%s: %v %+v", s.Phase, err, s.Import)
 		}
 	}
 	s := SyncState{Phase: PhaseResyncing, PhaseBefore: PhaseImporting, Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}}
-	if st := (&step{e: e, sync: &s}); st.historyOpen() {
+	if st := (&step{e: e, sync: &s}); st.stopHistory() == nil || st.historyOpen() {
 		t.Fatal("a resync during the import stops the time bound")
 	}
 }
@@ -425,7 +434,7 @@ func (s *stubImporter) Transit(_ context.Context, _ mailboxes.ProviderBox, c *ma
 	if s.transit != nil {
 		return s.transit
 	}
-	c.State = w.To
+	c.State, c.ExcludedWhy = w.To, w.ExcludedWhy
 	return nil
 }
 
@@ -930,25 +939,41 @@ func TestTheCountsAreTheClaims(t *testing.T) {
 	st.sync = nil
 	st.tally("seen#p1", history.Counts())
 
-	// A walk: the claims' sum replaces an estimate above it while the
-	// import runs, and is its result once it has ended.
+	// A walk: the claims' sum replaces the estimate, and the first after
+	// the import has ended is its result, frozen.
 	claims := []mailboxes.ProviderClaim{history, large}
 	st = stepOf(t, &stubImporter{list: func() ([]mailboxes.ProviderClaim, error) { return claims, nil }})
 	st.sync = &SyncState{Phase: PhaseSyncing, Import: ImportCounts{Stored: 5, Bytes: 50}, TooComplex: 2}
 	if err := st.walkTally(); err != nil {
 		t.Fatal(err)
 	}
-	if s := st.sync; s.Tally != nil || !s.Import.Counted || s.Import.Stored != 1 || s.Import.Bytes != 7 || s.TooLarge != 1 || s.TooComplex != 0 {
+	want := ImportResult{Stored: 1, Bytes: 7, TooLarge: 1}
+	if s := st.sync; s.Tally != nil || s.Import.Result == nil || *s.Import.Result != want || s.Import.Stored != 1 || s.Import.Bytes != 7 || s.TooLarge != 1 || s.TooComplex != 0 {
 		t.Fatalf("after the import's walk: %+v, tally %+v", s.Import, s.Tally)
 	}
-	// After it, a walk raises the estimate and never lowers it.
+	// After it, a walk replaces the estimate, above or below, and the
+	// result stays as it was.
+	claims = []mailboxes.ProviderClaim{history}
 	st.sync.Import.Stored, st.sync.TooLarge = 0, 4
 	st.sync.Tally = &Tally{StartedAt: time.Unix(1, 0)}
 	if err := st.walkTally(); err != nil {
 		t.Fatal(err)
 	}
-	if s := st.sync; s.Import.Stored != 1 || s.TooLarge != 4 {
+	if s := st.sync; s.Import.Stored != 1 || s.TooLarge != 0 || *s.Import.Result != want || !s.TalliedAt.Equal(st.e.now()) {
 		t.Fatalf("after a later walk: %+v, too large %d", s.Import, s.TooLarge)
+	}
+	// The next begins TallyEvery after the last ended, not before.
+	clock := st.e.clock.(*manualClock)
+	clock.now = clock.now.Add(TallyEvery - time.Second)
+	if err := st.walkTally(); err != nil || !st.sync.TalliedAt.Before(st.e.now().Add(-time.Minute)) {
+		t.Fatalf("walked again before TallyEvery: %v", err)
+	}
+	clock.now = clock.now.Add(time.Second)
+	ctx, cancel := withDeadline(context.Background(), clock, clock.Now().Add(time.Minute))
+	defer cancel()
+	st.ctx = ctx
+	if err := st.walkTally(); err != nil || !st.sync.TalliedAt.Equal(st.e.now()) {
+		t.Fatalf("no walk TallyEvery after the last: %v", err)
 	}
 	// Nothing to walk while importing; a failed page is the step's error.
 	sentinel := errors.New("the store failed")
@@ -984,6 +1009,28 @@ func TestTheCountsAreTheClaims(t *testing.T) {
 	}
 	if s := st.sync; s.TooLarge != 2 || s.Import.Stored != 0 {
 		t.Fatalf("after the takeovers: %+v, too large %d", s.Import, s.TooLarge)
+	}
+}
+
+// A takeover of a claim excluded for its message's bytes, refused now for
+// its place or date, keeps the bytes' reason: the claim still counts the
+// message the person was told could not be copied (found by the
+// simulation). Any other refusal writes its own.
+func TestARefusalKeepsTheReasonItsTakeoverReplaced(t *testing.T) {
+	for _, c := range []struct {
+		replaced mailboxes.ClaimCounts
+		want     string
+	}{
+		{mailboxes.ClaimCounts{TooComplex: 1}, mailboxes.ExcludedTooComplex},
+		{mailboxes.ClaimCounts{TooLarge: 1}, mailboxes.ExcludedTooLarge},
+		{mailboxes.ClaimCounts{Stored: 1, Bytes: 9}, mailboxes.ExcludedPlace},
+	} {
+		st := stepOf(t, &stubImporter{})
+		st.sync = &SyncState{}
+		w := &work{c: &mailboxes.ProviderClaim{Key: "seen#p1", State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredFresh, Replaced: c.replaced}}
+		if err := st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace); err != nil || w.c.ExcludedWhy != c.want {
+			t.Errorf("replaced %+v: %v, excluded %q", c.replaced, err, w.c.ExcludedWhy)
+		}
 	}
 }
 

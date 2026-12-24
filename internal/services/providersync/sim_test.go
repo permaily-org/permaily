@@ -62,48 +62,9 @@ func (r *simResult) unknown() []simFinding {
 // simulation found and reported (docs/testing.md, "The simulation"), so
 // that the short run fails only on something new. The pinned scripts
 // (sim_pinned_test.go) reproduce each.
-func simKnown(kind contracts.MailboxKind, f simFinding) string {
-	switch {
-	case f.Rule == "counts" && strings.Contains(f.Detail, "shows") && simCountOver(f.Detail):
-		// D2: a message not copied is counted again at every retry.
-		return "D2"
-	case f.Rule == "counts" && strings.Contains(f.Detail, "shows"):
-		// Fewer than met: lost.
-		return "D3"
-	case kind == contracts.MailboxIMAP && f.Rule == "deleting-without-evidence":
-		// D4: a stale import's takeover answered not found under a greater
-		// UIDVALIDITY deletes a published copy G2 retains.
-		return "D4"
-	case kind == contracts.MailboxIMAP && f.Rule == "kept" && strings.Contains(f.Detail, "its epoch is gone and the new one admits it"):
-		// D5's other face: G2's end never seen, the old epoch's copy held
-		// beside the new one's.
-		return "D5"
-	case kind != contracts.MailboxOutlook && f.Rule == "owed" && strings.Contains(f.Detail, "is still importing"):
-		// D6: a claim left importing for ever once its listing stopped
-		// (the history's time bound ended the backfill).
-		return "D6"
-	case kind == contracts.MailboxIMAP && f.Rule == "owed" && strings.Contains(f.Detail, "owes a reconciliation"):
-		// D5 again: the reconciliation waits for ever on those copies.
-		return "D5"
-	case f.Rule == "old-epoch-rechecked":
-		// D5: an old epoch's copy in a folder no enumeration reads is
-		// checked again at every pass instead of retained.
-		return "D5"
-	case kind == contracts.MailboxOutlook && (f.Rule == "kept" || f.Rule == "owed") && !strings.Contains(f.Detail, "deleted by the person"):
-		// D1: a Graph round started again from its first page forgets
-		// what the earlier attempt held or opened.
-		return "D1"
-	}
+func simKnown(contracts.MailboxKind, simFinding) string {
+	// None: D1 to D7 are fixed, each pinned with want "".
 	return ""
-}
-
-// simCountOver says a counts finding shows more than the engine met.
-func simCountOver(detail string) bool {
-	var shows, met int
-	if _, err := fmt.Sscanf(detail[strings.Index(detail, "shows"):], "shows %d, the engine met %d", &shows, &met); err != nil {
-		return false
-	}
-	return shows > met
 }
 
 // firstRule is the rule of the first finding.
@@ -246,14 +207,11 @@ func TestSimDeterministic(t *testing.T) {
 		sc := generate(7, kind, 24)
 		a := runSim(t, sc, false)
 		b := runSim(t, sc, false)
-		switch {
-		case a.trace == b.trace && a.steps == b.steps:
-		case kind != contracts.MailboxGmail:
-			// The engine reads a Graph or IMAP mailbox's fold# entries in
-			// map order at each poll's first step (step.go, sumFolds), an
-			// order no seed commands; reported, left to the engine.
-			t.Logf("%s: two plays of one seed differ (the engine's map order): %x, %x", kind, a.trace, b.trace)
-		default:
+		// Every kind replays exactly: the engine no longer reads its
+		// fold# entries in map order (sumFolds went with the counts'
+		// ruling), and an enclave's repair and sweep are told apart from
+		// its polls (withRole).
+		if a.trace != b.trace || a.steps != b.steps {
 			t.Errorf("%s: two plays of one seed differ: %x after %d decisions, %x after %d", kind, a.trace, a.steps, b.trace, b.steps)
 		}
 	}

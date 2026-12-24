@@ -243,7 +243,7 @@ func (o *simOracle) claimWritten(op simOp) {
 	v.prevSeq, v.lastSeq, v.prevState = v.lastSeq, o.seq, v.state
 	v.state, v.deleted, v.message, v.version = c.State, c.Deleted, c.Message, c.Version
 	if o.r.sched.keep {
-		o.r.sched.record = append(o.r.sched.record, fmt.Sprintf("  claim of %s by %s: %s (deleted %v, kept %v, acquired %s, date %s)", o.name(v.occ), op.actor, c.State, c.Deleted, c.Kept, c.Acquired, c.Date.UTC().Format(time.RFC3339)))
+		o.r.sched.record = append(o.r.sched.record, fmt.Sprintf("  claim of %s by %s: %s%s (deleted %v, kept %v, acquired %s, date %s)", o.name(v.occ), op.actor, c.State, strings.TrimSuffix(" "+c.ExcludedWhy+c.Refused, " "), c.Deleted, c.Kept, c.Acquired, c.Date.UTC().Format(time.RFC3339)))
 	}
 	if c.Message != "" {
 		if it := o.items[c.Message]; it == nil {
@@ -606,7 +606,6 @@ func (o *simOracle) admittedByDate(d time.Time) bool {
 
 // expect is what the record makes of oc at the end, and why.
 func (o *simOracle) expect(oc *simOcc, c mailboxes.ProviderClaim, view contracts.MailboxSync) (simExpect, string) {
-	sc := o.r.script
 	if c.Deleted {
 		return expMustNot, "the person deleted it"
 	}
@@ -657,6 +656,13 @@ func (o *simOracle) expect(oc *simOcc, c mailboxes.ProviderClaim, view contracts
 	if c.Key != "" && !c.ReceivedAt.IsZero() && c.State == mailboxes.ClaimStored && c.ExpiresAt.Before(time.Now().Add(time.Hour)) {
 		return expEither, "retention_passing"
 	}
+	return o.admission(oc, view)
+}
+
+// admission is what the admission rule says of an occurrence the engine
+// may read: bound to admit it, free to, or bound not to.
+func (o *simOracle) admission(oc *simOcc, view contracts.MailboxSync) (simExpect, string) {
+	sc := o.r.script
 	if oc.servedLive {
 		return expMust, "told as live"
 	}
@@ -776,31 +782,47 @@ func (o *simOracle) syncView() (contracts.MailboxSync, *providersync.SyncState) 
 	return contracts.MailboxSync{TooLarge: s.TooLarge, TooComplex: s.TooComplex, PartialFolders: s.PartialFolders, CaughtUp: s.CaughtUp, Imported: contracts.MailboxImported{Stored: s.Import.Stored, Bounded: s.Import.StoppedWhy != ""}}, s
 }
 
-// checkCounts: what the person is shown of messages not copied agrees with
-// what the engine met: each message whose bytes it was answered too large
-// for (or, for IMAP, listed past the bound where it would be admitted)
-// counted once in too_large; each it read past the preflight's bounds once
-// in too_complex, with those whose reads kept answering outside their shape
-// counted there at most once.
+// checkCounts: what the person is shown of messages not copied is what the
+// claims count (ADR 0042, "After the third review of #310": the claims are
+// the counts' one durable truth, "Too large": "the claim counts it"): each
+// claim that ended its message too large or too complex once, the shown
+// total right again after the last walk; and no claim counts a message the
+// provider did not answer so: those whose bytes it was answered too large
+// for (or, for IMAP, listed past the bound), those read past the
+// preflight's bounds, and those whose reads kept answering outside their
+// shape; and each complex body the engine was bound to meet (served live,
+// or before a reset lost its scope) counted.
 func (o *simOracle) checkCounts(view contracts.MailboxSync) {
+	var large, cplx int
+	for _, c := range o.allClaims() {
+		n := c.Counts()
+		large, cplx = large+n.TooLarge, cplx+n.TooComplex
+	}
 	p := o.r.prov
 	p.mu.Lock()
-	large, cplx, unread := len(p.metLarge), len(p.metComplex), len(p.metUnreadable)
-	p.mu.Unlock()
-	// A folder retired between its fold# deletion and the end write that
-	// moves its counts loses them once (G7, named by the record).
-	retired := o.r.stats["step_fdel"]+o.r.stats["step_fpurge"]+o.r.stats["step_fmove"] > 0 && o.r.script.Kind != contracts.MailboxGmail
-	switch {
-	case view.TooLarge < large && retired:
-		o.gap("g7_retired_folder_count_lost")
-	case view.TooLarge != large:
-		o.fail("counts", "P3", "too_large shows %d, the engine met %d messages too large", view.TooLarge, large)
+	metLarge, unread, readComplex := len(p.metLarge), len(p.metUnreadable), len(p.readComplex)
+	var met []*simOcc
+	for k := range p.metComplex {
+		met = append(met, p.occ[k])
 	}
-	switch {
-	case view.TooComplex < cplx && retired:
-		o.gap("g7_retired_folder_count_lost")
-	case view.TooComplex < cplx || view.TooComplex > cplx+unread:
-		o.fail("counts", "P3", "too_complex shows %d, the engine met %d messages too complex and %d unreadable", view.TooComplex, cplx, unread)
+	p.mu.Unlock()
+	// Of the complex bodies it met, those the admission rule bound it to
+	// admit reach the preflight: a message refused by its date, or once a
+	// bound stopped history, is not (the copies' own expectations).
+	metComplex := 0
+	for _, oc := range met {
+		if oc == nil {
+			continue
+		}
+		if exp, _ := o.admission(oc, view); exp == expMust {
+			metComplex++
+		}
+	}
+	if view.TooLarge != large || large > metLarge {
+		o.fail("counts", "P3", "too_large shows %d, its claims count %d, the engine met %d messages too large", view.TooLarge, large, metLarge)
+	}
+	if view.TooComplex != cplx || cplx < metComplex || cplx > readComplex+unread {
+		o.fail("counts", "P3", "too_complex shows %d, its claims count %d, the engine met %d messages too complex (read %d) and %d unreadable", view.TooComplex, cplx, metComplex, readComplex, unread)
 	}
 }
 

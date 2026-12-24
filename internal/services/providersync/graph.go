@@ -582,6 +582,14 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 			keepIn(st.e, &st.e.keptPages, pk, keptPage{round: round, link: link, page: page, at: st.e.now()})
 		}
 	}
+	if err == nil && !kept && round && link == "" && fe.c.Unit != nil && !fe.c.RoundOwed {
+		// The round started again over a unit an earlier attempt began:
+		// what it did is not in this snapshot. Written with the unit's
+		// start, before any effect of this attempt (D1).
+		fe.c.RoundOwed = true
+		fe.dirty = true
+		st.e.count("round_restarted")
+	}
 	switch {
 	case errors.Is(err, providers.ErrReset), errors.Is(err, providers.ErrPageTooLarge), errors.Is(err, providers.ErrContinuationRefused):
 		// The provider lost the position, a page no smaller request reads,
@@ -611,6 +619,12 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	fe.dirty = true
 	if page.Done {
 		fe.c.Delta, fe.c.Backfill = page.Head.Link, ""
+		if round && fe.c.RoundOwed {
+			// A round started again owes a reconciliation from its end, a
+			// debt as a reset's, paid by owedResets (D1).
+			fe.c.RoundOwed = false
+			fe.c.ResetIn, fe.c.OwedAt = random(16), st.e.now()
+		}
 		if round {
 			// Its first completed round: live from the end write that
 			// follows this fold# write (K2, O1).

@@ -217,11 +217,11 @@ func (r *simRun) startEnclave(name string) *simEnclave {
 			}
 			if now.Sub(lastRepair) >= providersync.RepairEvery && turn("repair") {
 				lastRepair = now
-				e.Repair(ctx)
+				e.Repair(withRole(ctx, "repair"))
 			}
 			if now.Sub(lastSweep) >= 5*time.Minute && turn("sweep") {
 				lastSweep = now
-				_ = mb.Sweep(ctx)
+				_ = mb.Sweep(withRole(ctx, "sweep"))
 			}
 			t := time.NewTimer(every)
 			select {

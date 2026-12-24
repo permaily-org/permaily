@@ -17,9 +17,13 @@ import (
 
 // TallyPages is how many pages of claims (mailboxes' List, at most
 // TallyPage each) a step's walk reads, before any other work of the step.
+// TallyEvery is how long after a walk ended the next begins: whatever a
+// lost write cost the estimate (a crash between a step's fold# and sync
+// writes leaves no trace), it is right again within it.
 const (
 	TallyPages = 20
 	TallyPage  = 100
+	TallyEvery = 4 * time.Hour
 )
 
 // tallying is the step's importer: every claim write it makes moves the
@@ -146,11 +150,10 @@ func importEnded(s *SyncState) bool {
 // walkTally moves the walk of the claims on by at most TallyPages pages,
 // before the step's other work, so no claim write of this step comes
 // between a page's read and the position the walk keeps. One begins when
-// the import has ended and its result is not counted yet. At its end, the
-// walk's sum replaces the estimate (and, once the import has ended, is its
-// result: Counted); after the import's result, it only raises the
-// estimate, since claims expire (an excluded one after SeenFor) and the
-// estimate never counts a claim twice.
+// the import has ended and its result is not counted yet, TallyEvery after
+// the last ended, and when a count may have been lost. At its end, the
+// walk's sum replaces the estimate, and the first that ends after the
+// import is the import's result, frozen (ImportCounts).
 func (st *step) walkTally() error {
 	st.mu.Lock()
 	s := st.sync
@@ -162,7 +165,8 @@ func (st *step) walkTally() error {
 	owed := st.e.tallyOwed[st.id()]
 	delete(st.e.tallyOwed, st.id())
 	st.e.mu.Unlock()
-	if s.Tally == nil && (owed || importEnded(s) && !s.Import.Counted) {
+	due := !s.TalliedAt.IsZero() && st.e.now().Sub(s.TalliedAt) >= TallyEvery
+	if s.Tally == nil && (owed || due || importEnded(s) && s.Import.Result == nil) {
 		s.Tally = &Tally{StartedAt: st.e.now()}
 		st.dirty = true
 	}
@@ -192,13 +196,10 @@ func (st *step) walkTally() error {
 		done := len(page) < TallyPage
 		if done {
 			w := t.counts()
-			s.Tally = nil
-			if !s.Import.Counted {
-				s.Import.Stored, s.Import.Bytes, s.TooLarge, s.TooComplex = w.Stored, w.Bytes, w.TooLarge, w.TooComplex
-				s.Import.Counted = importEnded(s)
-			} else {
-				s.Import.Stored, s.Import.Bytes = max(s.Import.Stored, w.Stored), max(s.Import.Bytes, w.Bytes)
-				s.TooLarge, s.TooComplex = max(s.TooLarge, w.TooLarge), max(s.TooComplex, w.TooComplex)
+			s.Tally, s.TalliedAt = nil, st.e.now()
+			s.Import.Stored, s.Import.Bytes, s.TooLarge, s.TooComplex = w.Stored, w.Bytes, w.TooLarge, w.TooComplex
+			if s.Import.Result == nil && importEnded(s) {
+				s.Import.Result = &ImportResult{Stored: w.Stored, Bytes: w.Bytes, TooLarge: w.TooLarge, TooComplex: w.TooComplex}
 			}
 			st.e.count("tally_done")
 		}

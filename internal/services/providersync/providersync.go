@@ -297,22 +297,29 @@ func (f *FolderState) UnmarshalJSON(data []byte) error {
 
 // ImportCounts is the history import (choice 10): the history copied and
 // its bytes, when it began, the bound that stopped it ("" while none did),
-// and whether its result is counted. Stored and Bytes, with SyncState's
+// and its result once it ended. Stored and Bytes, with SyncState's
 // TooLarge and TooComplex, are a running estimate of what the claims
 // contribute (mailboxes.ClaimCounts, the one durable truth: the third
 // review of #310, the counts' ruling), for the person's screen and the
 // history bounds. Each step adds what its own claim writes changed, after
-// each write succeeded, in its end write: the estimate never counts a
-// claim twice, and errs only low, by what a lost end write held. A walk
-// of the claims (Tally) replaces it; Counted says the walk taken when the
-// import ended has, which is the import's result, frozen: after it, a walk
-// only raises the estimate, since below it are only claims that expired.
+// each write succeeded, in its end write, and a walk of the claims (Tally)
+// replaces it. Result is the walk taken when the import ended, frozen: the
+// person is shown it (SyncView), so claims that expire later (an excluded
+// one after SeenFor) never make what they were told shrink.
 type ImportCounts struct {
-	Stored     int       `json:"stored"`
-	Bytes      int64     `json:"bytes"`
-	StartedAt  time.Time `json:"started_at"`
-	StoppedWhy string    `json:"stopped_why,omitempty"`
-	Counted    bool      `json:"counted,omitempty"`
+	Stored     int           `json:"stored"`
+	Bytes      int64         `json:"bytes"`
+	StartedAt  time.Time     `json:"started_at"`
+	StoppedWhy string        `json:"stopped_why,omitempty"`
+	Result     *ImportResult `json:"result,omitempty"`
+}
+
+// ImportResult is what the claims counted when the import ended.
+type ImportResult struct {
+	Stored     int   `json:"stored"`
+	Bytes      int64 `json:"bytes"`
+	TooLarge   int   `json:"too_large,omitempty"`
+	TooComplex int   `json:"too_complex,omitempty"`
 }
 
 // Tally is a walk of the mailbox's claims under way, in key order, a few
@@ -376,8 +383,10 @@ type SyncState struct {
 	TooComplex     int  `json:"too_complex,omitempty"`
 	PartialFolders bool `json:"partial_folders,omitempty"`
 	CaughtUp       bool `json:"caught_up,omitempty"`
-	// Tally is a walk of the claims under way (ImportCounts).
-	Tally *Tally `json:"tally,omitempty"`
+	// Tally is a walk of the claims under way (ImportCounts); TalliedAt
+	// when the last one ended.
+	Tally     *Tally    `json:"tally,omitempty"`
+	TalliedAt time.Time `json:"tallied_at,omitzero"`
 	// Rebuild says the state was made again after it was lost (G4) and
 	// its reset is still owed: written in the same write as the state made
 	// again (Gmail's new baseline in it), cleared only by the write that
@@ -436,6 +445,11 @@ type FolderCursor struct {
 	// reconciliation is not the one running (a cut between the mark and
 	// the write that starts it) starts it again (F3).
 	GoneIn string `json:"gone_in,omitempty"`
+	// RoundOwed says a Graph round was read again from its first page
+	// over a unit an earlier attempt had begun (its end write lost): the
+	// new snapshot's delta begins after what happened between, so the
+	// round's end owes a reconciliation of the claims (D1).
+	RoundOwed bool `json:"round_owed,omitempty"`
 	// ResetIn is, on a Graph folder whose position a reset blanked, the
 	// nonce of the reconciliation that reset owes, written with the blank
 	// and cleared once that reconciliation has completed (G4).
@@ -533,6 +547,7 @@ func (s *SyncState) Check() error {
 		(s.PhaseBefore == "" || s.PhaseBefore == PhaseImporting || s.PhaseBefore == PhaseSyncing) &&
 		s.Unit.check() && len(s.Folders) <= providers.MaxFolders && s.NextFolder >= 0 && s.NextFolder <= len(s.Folders) &&
 		s.Import.Stored >= 0 && s.Import.Bytes >= 0 &&
+		(s.Import.Result == nil || s.Import.Result.Stored >= 0 && s.Import.Result.Bytes >= 0 && s.Import.Result.TooLarge >= 0 && s.Import.Result.TooComplex >= 0) &&
 		slices.Contains([]string{"", StoppedMessages, StoppedBytes, StoppedTime}, s.Import.StoppedWhy) && s.TooLarge >= 0 && s.TooComplex >= 0
 	if s.Reconcile != nil {
 		ok = ok && hexOf(s.Reconcile.Nonce, 16) && !s.Reconcile.StartedAt.IsZero() && keyShape(s.Reconcile.After)

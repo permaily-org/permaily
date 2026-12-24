@@ -273,14 +273,6 @@ func (st *step) writeFold(f *foldEntry) error {
 	return nil
 }
 
-// totals are the mailbox's counts as this step holds them: the running
-// estimate (ImportCounts).
-func (st *step) totals() mailboxes.ClaimCounts {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return mailboxes.ClaimCounts{Stored: st.sync.Import.Stored, Bytes: st.sync.Import.Bytes, TooLarge: st.sync.TooLarge, TooComplex: st.sync.TooComplex}
-}
-
 // deleteFold deletes a folder's cursor as read.
 func (st *step) deleteFold(f *foldEntry) error {
 	if err := st.alive(); err != nil {

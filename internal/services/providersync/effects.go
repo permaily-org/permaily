@@ -249,6 +249,17 @@ func (st *step) finish(w *work) error {
 // here for a stale takeover; every other refusal goes through refuse.
 func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
 	imp := st.imp()
+	if to == mailboxes.ClaimExcluded && why == mailboxes.ExcludedPlace {
+		// A takeover of a message excluded for its bytes, refused now for
+		// its place or date: its bytes still could not be copied, and the
+		// reason stands, so the claim still counts it.
+		switch r := w.c.Replaced; {
+		case r.TooLarge > 0:
+			why = mailboxes.ExcludedTooLarge
+		case r.TooComplex > 0:
+			why = mailboxes.ExcludedTooComplex
+		}
+	}
 	cw, err := w.c.Rejection(to, why)
 	if err != nil {
 		return err
@@ -317,12 +328,48 @@ func (st *step) unreadable(w *work) error {
 	return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooComplex)
 }
 
-// notFoundAtImport ends an import the provider answered does not exist:
-// gone. A Graph 404 that is no evidence (notFoundIsEvidence false) never
-// deletes what a stopped writer may have published: that claim waits (T207).
-func (st *step) notFoundAtImport(w *work) error {
-	if st.kind == contracts.MailboxOutlook && !st.caps.NotFoundIsEvidence && w.c.Acquired == mailboxes.AcquiredStale {
+// notFoundAtImport ends an import the provider answered does not exist
+// (ev, when the answer was itself the evidence read: Graph's parent; nil
+// for a body's read). A claim made new or taken fresh holds nothing
+// published: gone. A stale takeover may hold what its stopped writer
+// published, and a body that cannot be read is no evidence about it (an
+// IMAP server answers so for a UID under a greater UIDVALIDITY): the
+// evidence about that one message is read, and only what proves it gone
+// ends the claim, an old epoch's copy under G2's rule (oldEpoch); anything
+// else waits (D4; a Graph 404 that is no evidence waits, T207).
+func (st *step) notFoundAtImport(w *work, ev *providers.Evidence) error {
+	if w.c.Acquired != mailboxes.AcquiredStale {
+		return st.reject(w, mailboxes.ClaimGone, "")
+	}
+	if ev == nil {
+		e, err := st.evidence(w, providers.Scope{Kind: st.kind, Folder: st.scopeFolder(w.o)}, w.o)
+		if err != nil {
+			return err
+		}
+		ev = &e
+	}
+	if !st.gone(*ev) || ev.Fact != providers.FactNotFound {
 		return errWait
+	}
+	if ev.Proof == providers.ProofGreaterValidity {
+		switch fate, err := st.oldEpoch(w.c); {
+		case err != nil:
+			return err
+		case fate == fateWait:
+			return errWait
+		case fate == fateKeep:
+			// A copy published stays, retained (G2); staged parts alone go.
+			if err := st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace); err != nil {
+				return err
+			}
+			if w.c.State == mailboxes.ClaimStored && !w.c.Kept {
+				if err := st.imp().Retain(st.ctx, st.box, w.c); err != nil {
+					return st.refused(w, err)
+				}
+				st.e.count("old_epoch_kept")
+			}
+			return nil
+		}
 	}
 	return st.reject(w, mailboxes.ClaimGone, "")
 }
@@ -374,6 +421,12 @@ func (st *step) fetch(w *work) error {
 		// its claim excluded too large, which is what counts it.
 		return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
 	}
+	if w.adm.listed && !w.adm.live && !w.adm.date.IsZero() && !st.preAdmit(w.adm.date, w.adm.reset) {
+		// Its listing's date refuses it, or the history's bounds stopped:
+		// not read; a claim an earlier attempt opened ends through a
+		// refusal, never left importing over its staged parts (D6).
+		return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+	}
 	if st.kind == contracts.MailboxOutlook {
 		// A body and the parent after it, at the pace this step's calls
 		// take, must end inside the step: otherwise the step reads now what
@@ -414,7 +467,7 @@ func (st *step) fetch(w *work) error {
 		}
 		switch {
 		case ev.Fact == providers.FactNotFound:
-			return st.notFoundAtImport(w)
+			return st.notFoundAtImport(w, &ev)
 		case class == providers.ClassExcluded && st.gone(ev):
 			return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		case class == providers.ClassExcluded:
@@ -436,7 +489,7 @@ func (st *step) fetch(w *work) error {
 	st.budget.importMode(false)
 	switch {
 	case errors.Is(err, providers.ErrNotFound):
-		return st.notFoundAtImport(w)
+		return st.notFoundAtImport(w, nil)
 	case errors.Is(err, providers.ErrTooLarge):
 		return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
 	case errors.Is(err, providers.ErrInvalid), err == nil && len(got.Body) == 0 && w.size != 0:
@@ -460,7 +513,7 @@ func (st *step) fetch(w *work) error {
 			return err
 		}
 		if ev.Fact == providers.FactNotFound {
-			return st.notFoundAtImport(w)
+			return st.notFoundAtImport(w, &ev)
 		}
 		class, date, evidence = c, w.adm.date, st.gone(ev)
 		if date.IsZero() && !w.adm.listed {
@@ -613,26 +666,33 @@ func (st *step) admitted(date time.Time) bool {
 	return !date.Before(from) && !date.Before(now.AddDate(0, 0, -st.box.RetentionDays)) && !date.After(now.Add(clockSkew))
 }
 
-// historyOpen says whether history may still be admitted: no bound of
-// choice 10 reached; reaching one now is recorded. A reset's enumeration
-// does not ask (admitInfo.reset).
+// historyOpen says whether history is still admitted: no bound has
+// stopped it, as the sync state read or written says. A stop is decided
+// and written only at a step's start (stopHistory), before any refusal it
+// causes, so the person is always told why older mail was not copied (D7).
 func (st *step) historyOpen() bool {
-	t := st.totals()
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	return st.sync.Import.StoppedWhy == ""
+}
+
+// stopHistory decides the import's bounds (choice 10) at the step's start,
+// before any work, and writes a stop it finds at once; a step that cannot
+// write it ends. The time bound is the import's own: once it has ended,
+// the time since it began bounds nothing (a folder discovered later is
+// admitted by its date, ADR 0042, "The admission rule"). A bound reached
+// within a step is decided by the next: the bounds may be passed by what
+// one step imports.
+func (st *step) stopHistory() error {
+	st.mu.Lock()
 	s := st.sync
-	if s.Import.StoppedWhy != "" {
-		return false
-	}
-	// The time bound is the import's own: once it has ended, the time
-	// since it began bounds nothing (a folder discovered later is admitted
-	// by its date, ADR 0042, "The admission rule").
-	importing := s.Phase == PhaseImporting || s.PhaseBefore == PhaseImporting
 	why := ""
+	importing := s.Phase == PhaseImporting || s.PhaseBefore == PhaseImporting
 	switch {
-	case t.Stored >= HistoryMessagesMax:
+	case s.Import.StoppedWhy != "":
+	case s.Import.Stored >= HistoryMessagesMax:
 		why = StoppedMessages
-	case t.Bytes >= HistoryBytesMax:
+	case s.Import.Bytes >= HistoryBytesMax:
 		why = StoppedBytes
 	case importing && !s.Import.StartedAt.IsZero() && st.e.now().Sub(s.Import.StartedAt) >= HistoryTimeMax:
 		why = StoppedTime
@@ -640,9 +700,13 @@ func (st *step) historyOpen() bool {
 	if why != "" {
 		s.Import.StoppedWhy = why
 		st.dirty = true
-		return false
 	}
-	return true
+	st.mu.Unlock()
+	if why == "" {
+		return nil
+	}
+	st.e.count("history_stopped")
+	return st.writeSync()
 }
 
 // scopeFolder is the Evidence scope's folder of o: IMAP's own folder;
@@ -742,12 +806,24 @@ const (
 // before its old copy goes; until it has, the decision waits. Any other
 // copy (one whose date the claim does not hold, or that the rule refuses)
 // stays, kept: checked by nothing more, until its retention or the
-// person's delete. No content is compared.
+// person's delete, as does one in a folder no enumeration reads now (D5).
+// No content is compared.
 func (st *step) oldEpoch(c *mailboxes.ProviderClaim) (int, error) {
 	if c.Date.IsZero() || !st.admitted(c.Date) {
 		return fateKeep, nil
 	}
-	fe, err := st.readFold(st.folderHMAC(c.Occurrence.Folder))
+	h := st.folderHMAC(c.Occurrence.Folder)
+	st.mu.Lock()
+	i, listed := st.folderOf(h)
+	excluded := listed && !st.sync.Folders[i].Included
+	st.mu.Unlock()
+	if excluded {
+		// No enumeration reads a folder excluded (or whose class is
+		// unknown) now, so there is none to wait for: the copy is kept at
+		// once and the pass goes on (D5).
+		return fateKeep, nil
+	}
+	fe, err := st.readFold(h)
 	if err != nil {
 		return 0, err
 	}

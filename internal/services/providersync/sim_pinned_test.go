@@ -3,6 +3,8 @@ package providersync_test
 import (
 	"testing"
 	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
 )
 
 // The simulation's findings, each shrunk to a short life and pinned
@@ -22,7 +24,7 @@ var simPinned = []struct {
 		// the folder as it is then, and its delta link starts after message
 		// 10 was deleted for good, so its copy is never checked (shrunk from
 		// outlook seed 103 at b1a6f0e).
-		name: "a Graph round started again keeps the copy of a message deleted for good", defect: "D1", want: "kept",
+		name: "a Graph round started again keeps the copy of a message deleted for good", defect: "D1", want: "",
 		script: &simScript{
 			Seed: 103, Kind: "outlook", HistoryDays: 30, RetentionDays: 90, Unlabelled: 0, PassEvery: 36 * time.Second,
 			Faults:    simFaultRates{StoreFail: 36, StoreLost: 1, StoreSlow: 17, StoreNever: 2, ProvThrottle: 0, ProvFail: 22, ProvSlow: 26, ProvNever: 1, ProvPage: 0, ProvNone: 5},
@@ -50,7 +52,7 @@ var simPinned = []struct {
 	{
 		// D2: a message too large to copy is counted again by every pass
 		// that meets it: the backfill, then a reset's enumeration.
-		name: "a Gmail message too large is counted twice across a reset", defect: "D2", want: "counts",
+		name: "a Gmail message too large is counted twice across a reset", defect: "D2", want: "",
 		script: &simScript{
 			Seed: 19, Kind: "gmail", HistoryDays: 30, RetentionDays: 90, Unlabelled: 1, PassEvery: 31 * time.Second,
 			FaultsFor: 80 * time.Minute, Settle: 360 * time.Minute,
@@ -71,7 +73,7 @@ var simPinned = []struct {
 		// deleted, and the new epoch's enumeration does not admit an
 		// undated message, so the person loses it (shrunk from imap seed
 		// 10564 at b1a6f0e).
-		name: "an IMAP reset's stale import deletes a published copy G2 retains", defect: "D4", want: "deleting-without-evidence",
+		name: "an IMAP reset's stale import deletes a published copy G2 retains", defect: "D4", want: "",
 		script: &simScript{
 			Seed: 10564, Kind: "imap", HistoryDays: 90, RetentionDays: 90, Unlabelled: 0, PassEvery: 23 * time.Second,
 			Faults:    simFaultRates{StoreFail: 28, StoreLost: 10, StoreSlow: 9, StoreNever: 6, ProvThrottle: 8, ProvFail: 26, ProvSlow: 13, ProvNever: 3, ProvPage: 0, ProvNone: 0},
@@ -96,7 +98,7 @@ var simPinned = []struct {
 		// holds; the old epoch's copies are not retained but checked again
 		// at every pass, and the reconciliation that owes them never ends
 		// (the mailbox stays "Catching up") (shrunk from imap seed 10996).
-		name: "an old epoch's copy in a folder no enumeration reads is checked for ever", defect: "D5", want: "owed",
+		name: "an old epoch's copy in a folder no enumeration reads is checked for ever", defect: "D5", want: "",
 		script: &simScript{
 			Seed: 10996, Kind: "imap", HistoryDays: 30, RetentionDays: 365, Unlabelled: 0, PassEvery: 58 * time.Second,
 			Faults:    simFaultRates{StoreFail: 19, StoreLost: 7, StoreSlow: 1, StoreNever: 5, ProvThrottle: 0, ProvFail: 0, ProvSlow: 23, ProvNever: 4, ProvPage: 0, ProvNone: 0},
@@ -115,6 +117,14 @@ var simPinned = []struct {
 				{At: time.Duration(5709191237501), Op: "frole", S: "F1", T: "\\Trash"},
 			},
 		},
+	},
+	{
+		// D8: an old epoch's copy G2 kept, in a folder now excluded whose
+		// fold# stays at the old epoch, was read and written again by each
+		// hourly presence pass, though nothing checks it more (found by the
+		// long run after D1 to D7; imap seed 60, size 30, as generated).
+		name: "a kept old epoch's copy is checked by no presence pass", defect: "D8", want: "",
+		script: generate(60, contracts.MailboxIMAP, 30),
 	},
 }
 

@@ -311,7 +311,9 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 				return nil
 			}
 			adm := admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext, date: ch.Date, reset: fe.c.Reset}
-			if adm.listed && !adm.live && !st.preAdmit(ch.Date, adm.reset) {
+			if adm.listed && !adm.live && !claimHeld(c) && !st.preAdmit(ch.Date, adm.reset) {
+				// A claim an earlier attempt opened is finished, refused
+				// (fetch, D6); nothing else is claimed.
 				return nil
 			}
 			return &work{o: ch.Occurrence, op: opImport, adm: adm, size: ch.Size}
@@ -376,7 +378,9 @@ func (st *step) imapPresence(fe *foldEntry) (done, effected bool, err error) {
 		}
 		var stored []mailboxes.ProviderClaim
 		for _, c := range page {
-			if c.State == mailboxes.ClaimStored && !c.Deleted {
+			// An old epoch's copy its reset kept is checked by nothing
+			// more (G2), this pass included.
+			if c.State == mailboxes.ClaimStored && !c.Deleted && !c.Kept {
 				stored = append(stored, c)
 			}
 		}

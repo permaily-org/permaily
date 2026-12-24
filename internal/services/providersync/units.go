@@ -35,6 +35,9 @@ func (st *step) run() (bool, error) {
 	// write of the step (walkTally).
 	var more bool
 	err = st.walkTally()
+	if err == nil {
+		err = st.stopHistory()
+	}
 	switch {
 	case err != nil:
 	case st.kind == contracts.MailboxGmail:

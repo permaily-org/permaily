@@ -39,6 +39,21 @@ func actorOf(ctx context.Context) string {
 	return s
 }
 
+// A role names which of an enclave's own jobs a call comes from (its
+// repair, its sweep; a poll and a pass have none), so that two of them
+// making the same call at one instant are told apart by more than their
+// arrival, which the runtime orders (TestSimDeterministic).
+type simRoleKey struct{}
+
+func withRole(ctx context.Context, role string) context.Context {
+	return context.WithValue(ctx, simRoleKey{}, role)
+}
+
+func roleOf(ctx context.Context) string {
+	s, _ := ctx.Value(simRoleKey{}).(string)
+	return s
+}
+
 // simFate is what the controller decides for one call.
 type simFate struct {
 	// err fails the call before it does anything.
@@ -79,6 +94,7 @@ var errSimLost = errors.New("sim: the write's answer was lost")
 // simWaiter is one call waiting at a yield.
 type simWaiter struct {
 	actor string
+	role  string
 	// what: "store", "provider" or "token"; desc names the call.
 	what, desc string
 	// write: a store call that changes something (lost applies to it).
@@ -89,7 +105,9 @@ type simWaiter struct {
 	n       uint64 // arrival order, the last tie-break
 }
 
-func (w *simWaiter) sortKey() string { return w.actor + "\x00" + w.what + "\x00" + w.desc }
+func (w *simWaiter) sortKey() string {
+	return w.actor + "\x00" + w.role + "\x00" + w.what + "\x00" + w.desc
+}
 
 // simSched holds the waiters and the dead enclaves.
 type simSched struct {
@@ -139,7 +157,7 @@ func (s *simSched) yield(ctx context.Context, what, desc string, write bool) (si
 		<-ctx.Done()
 		return simFate{}, ctx.Err()
 	}
-	w := &simWaiter{actor: actor, what: what, desc: desc, write: write, fate: make(chan simFate, 1)}
+	w := &simWaiter{actor: actor, role: roleOf(ctx), what: what, desc: desc, write: write, fate: make(chan simFate, 1)}
 	s.mu.Lock()
 	s.arrived++
 	w.n = s.arrived
@@ -187,7 +205,7 @@ func (s *simSched) yield(ctx context.Context, what, desc string, write bool) (si
 
 // resume waits for the controller again after a call's wait.
 func (s *simSched) resume(ctx context.Context, actor, what, desc string) error {
-	w := &simWaiter{actor: actor, what: what, desc: desc + " (late)", resumed: true, fate: make(chan simFate, 1)}
+	w := &simWaiter{actor: actor, role: roleOf(ctx), what: what, desc: desc + " (late)", resumed: true, fate: make(chan simFate, 1)}
 	s.mu.Lock()
 	s.arrived++
 	w.n = s.arrived

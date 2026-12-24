@@ -168,6 +168,10 @@ func (st *step) gmailUnit(u providers.Unit) (unitResult, error) {
 			held := c != nil && c.State != mailboxes.ClaimExcluded && c.State != mailboxes.ClaimGone
 			removedOrOut := ch.Kind == providers.ChangeRemoved || ch.Class == providers.ClassExcluded
 			switch {
+			case tooLarge(c):
+				// A Gmail message's bytes never change: one too large stays
+				// so, and a label change downloads nothing again (D2).
+				return nil
 			case !held && removedOrOut:
 				return nil
 			case !held:
@@ -231,13 +235,11 @@ func (st *step) gmailList(resync bool) (bool, error) {
 		from, after = st.sync.Backfill.Page, st.sync.Backfill.After
 	}
 	st.mu.Unlock()
-	if !resync && !st.historyOpen() {
-		st.mu.Lock()
-		st.sync.Backfill.Done = true
-		st.dirty = true
-		st.mu.Unlock()
-		return false, nil
-	}
+	// A bound stopped the history: the page under way is read once more,
+	// so the claims an earlier attempt of its unit opened end through a
+	// refusal rather than staying importing; nothing else is claimed, and
+	// the backfill is done (D6).
+	closed := !resync && !st.historyOpen()
 	if !st.mayStart() {
 		return false, nil
 	}
@@ -262,7 +264,11 @@ func (st *step) gmailList(resync bool) (bool, error) {
 				// ones are taken over by the import, and an unfinished one
 				// (importing, checking, deleting) is finished, or waited
 				// for while young, before the page moves on.
-				if c != nil && c.State == mailboxes.ClaimStored {
+				// Nor is one excluded too large (D2), nor, by the backfill,
+				// one excluded too complex: the backfill is no later change
+				// of the message, whose bytes never change, and taking it
+				// over only to leave it to the live stream would erase why.
+				if c != nil && c.State == mailboxes.ClaimStored || closed && !claimHeld(c) || tooLarge(c) || !resync && excludedAs(c, mailboxes.ExcludedTooComplex) {
 					return nil
 				}
 				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}, size: ch.Size}
@@ -280,7 +286,7 @@ func (st *step) gmailList(resync bool) (bool, error) {
 	st.sync.Unit = nil
 	st.dirty = true
 	st.mu.Unlock()
-	if page.Done {
+	if page.Done || closed {
 		st.mu.Lock()
 		if resync {
 			// The enumeration completed; the reconciliation may end it.
@@ -305,4 +311,12 @@ func (st *step) setListPage(resync bool, p providers.Position) {
 		st.sync.Backfill.Page = p
 	}
 	st.dirty = true
+}
+
+// tooLarge says a claim ended its message excluded as too large.
+func tooLarge(c *mailboxes.ProviderClaim) bool { return excludedAs(c, mailboxes.ExcludedTooLarge) }
+
+// excludedAs says a claim ended its message excluded for why.
+func excludedAs(c *mailboxes.ProviderClaim, why string) bool {
+	return c != nil && !c.Deleted && c.State == mailboxes.ClaimExcluded && c.ExcludedWhy == why
 }
