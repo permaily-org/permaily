@@ -3,7 +3,10 @@ package imap
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +48,12 @@ func FuzzScanner(f *testing.F) {
 		f.Add([]byte(s), uint16(i+1), byte(i))
 	}
 	f.Add([]byte("* 1 FETCH (UID 1 BODY[] {27262976}\r\n"), uint16(3), byte(6))
+	// The 2026-12-24 review's answers: a result of another tag, without one
+	// or merged; data no command asked; EXAMINE's numbers outside it.
+	f.Add([]byte("* ESEARCH (TAG \"T1\") UID\r\n* ESEARCH (TAG \"X9\") UID ALL 1:4294967295\r\nT1 OK\r\n"), uint16(5), byte(4))
+	f.Add([]byte("* SEARCH 16\r\n* SEARCH\r\n* 1 SEARCH 4294967295\r\nT1 OK\r\n"), uint16(7), byte(4))
+	f.Add([]byte("* 1 FETCH (UID 15 FLAGS (\\Seen))\r\n* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\" RFC822.SIZE 12)\r\n* 1 FETCH (UID 15 RFC822.SIZE 13)\r\n"), uint16(9), byte(3))
+	f.Add([]byte("* OK [UIDVALIDITY 9] v\r\n* OK [UIDVALIDITY 10] v\r\n* OK [UIDNEXT 99] n\r\n"), uint16(4), byte(2))
 	f.Fuzz(func(t *testing.T, data []byte, cut uint16, which byte) {
 		names := []string{"CAPABILITY", "LIST", "EXAMINE", "UID FETCH", "UID SEARCH", "LOGOUT", "UID FETCH", "NOOP"}
 		run := func(size int) error {
@@ -183,6 +192,12 @@ func FuzzFetch(f *testing.F) {
 	f.Add("* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\" RFC822.SIZE 12)\r\n* 2 FETCH (UID 16 FLAGS ())\r\n")
 	f.Add("* 1 FETCH (UID 15 BODY[] {5}\r\nhello)\r\n")
 	f.Add("* 1 FETCH (UID 99 RFC822.SIZE 1)\r\n* 3 EXPUNGE\r\n")
+	// The 2026-12-24 review's answers: a flag update before the data, the
+	// fields apart, a field twice, a UID answered with flags alone.
+	f.Add("* 1 FETCH (UID 15 FLAGS (\\Seen))\r\n* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\" RFC822.SIZE 12)\r\n")
+	f.Add("* 1 FETCH (UID 15 RFC822.SIZE 12)\r\n* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\")\r\n* 2 FETCH (UID 16 FLAGS ())\r\n")
+	f.Add("* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\" RFC822.SIZE 12)\r\n* 1 FETCH (UID 15 RFC822.SIZE 13)\r\n")
+	f.Add("* 1 FETCH (UID 15 FLAGS ())\r\n* 1 FETCH (UID 15 BODY[] {5}\r\nhello)\r\n")
 	f.Fuzz(func(t *testing.T, answer string) {
 		s := fuzzSession(t, func(tag, line string) string {
 			switch {
@@ -197,9 +212,12 @@ func FuzzFetch(f *testing.F) {
 		})
 		p, err := s.Live(context.Background(), providers.LiveRequest{Scope: inbox, From: providers.Position{UIDValidity: 9, UIDNext: 15}, Limit: 5})
 		if err == nil {
+			// Every change has the date and the size the host gave it: none
+			// is a default for what was asked and not got.
 			last := uint32(0)
 			for _, c := range p.Units[0].Changes {
-				if c.Occurrence.Check() != nil || c.Occurrence.UID < 15 || c.Occurrence.UID > 19 || c.Occurrence.UID <= last || c.Size < providers.UnknownSize {
+				if c.Occurrence.Check() != nil || c.Occurrence.UID < 15 || c.Occurrence.UID > 19 || c.Occurrence.UID <= last || c.Size < 0 || c.Date.IsZero() ||
+					!regexp.MustCompile(`(?i)RFC822\.SIZE 0*`+strconv.FormatInt(c.Size, 10)+`\b`).MatchString(answer) {
 					t.Fatalf("%+v", c)
 				}
 				last = c.Occurrence.UID
@@ -221,20 +239,40 @@ func FuzzFetch(f *testing.F) {
 		if err == nil && (len(got.Body) > len(buf) || len(got.Body) > 0 && &got.Body[0] != &buf[0]) {
 			t.Fatalf("a body outside its buffer: %d", len(got.Body))
 		}
+		if errors.Is(err, providers.ErrNotFound) && answeredFor15.MatchString(answer) {
+			t.Fatalf("a message the host answered for is absent: %q", answer)
+		}
 	})
 }
 
-// FuzzSearch (T39): any answer to a presence search, SEARCH or ESEARCH:
-// one evidence an occurrence, in order, and a UID is gone only when the
-// search completed without naming it.
+// answeredFor15 is a FETCH response that names UID 15 first.
+var answeredFor15 = regexp.MustCompile(`(?i)\* \d+ FETCH \(UID 0*15[ )]`)
+
+// FuzzSearch (T39): any answer to a presence search, SEARCH or ESEARCH
+// ("{tag}" the command's tag): one evidence an occurrence, in order, and a
+// UID is gone only when the search completed with exactly one result of its
+// own (a SEARCH, or an ESEARCH with its tag and UID) that did not name it.
 func FuzzSearch(f *testing.F) {
 	f.Add("* SEARCH 15 17\r\n")
 	f.Add("* ESEARCH (TAG \"T4\") UID ALL 15:17\r\n")
 	f.Add("* SEARCH\r\n* 2 EXPUNGE\r\n")
 	f.Add("* SEARCH 99\r\n")
+	// The 2026-12-24 review's answers: a set past what was asked, to the
+	// last UID; no result; the empty ESEARCH; one of another tag, without
+	// one, merged.
+	f.Add("* ESEARCH (TAG \"{tag}\") UID ALL 1:200000\r\n")
+	f.Add("* ESEARCH (TAG \"{tag}\") UID ALL 15:4294967295\r\n")
+	f.Add("* SEARCH 4294967295\r\n")
+	f.Add("")
+	f.Add("* ESEARCH (TAG \"{tag}\") UID\r\n")
+	f.Add("* ESEARCH (TAG {tag}) UID ALL 16\r\n")
+	f.Add("* ESEARCH (TAG \"X9\") UID ALL 16\r\n")
+	f.Add("* ESEARCH UID ALL 16\r\n")
+	f.Add("* SEARCH 16\r\n* SEARCH\r\n")
+	f.Add("* SEARCH 16\r\n* ESEARCH (TAG \"{tag}\") UID\r\n")
 	f.Fuzz(func(t *testing.T, answer string) {
 		var mu sync.Mutex
-		completed := false
+		var sent string
 		s := fuzzSession(t, func(tag, line string) string {
 			switch {
 			case strings.HasPrefix(line, "EXAMINE"):
@@ -242,10 +280,11 @@ func FuzzSearch(f *testing.F) {
 			case strings.HasPrefix(line, "LIST"):
 				return "* LIST () \"/\" INBOX\r\n" + tag + " OK\r\n"
 			case strings.HasPrefix(line, "UID SEARCH"):
+				a := strings.ReplaceAll(answer, "{tag}", tag)
 				mu.Lock()
-				completed = true
+				sent = tag + "\x00" + a
 				mu.Unlock()
-				return answer + tag + " OK\r\n"
+				return a + tag + " OK\r\n"
 			}
 			return standard
 		})
@@ -253,19 +292,49 @@ func FuzzSearch(f *testing.F) {
 		for uid := uint32(15); uid < 20; uid++ {
 			occs = append(occs, providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: "INBOX", UIDValidity: 9, UID: uid})
 		}
-		ev, err := s.Evidence(context.Background(), inbox, occs)
+		done := make(chan struct{})
+		var ev []providers.Evidence
+		var err error
+		go func() {
+			defer close(done)
+			ev, err = s.Evidence(context.Background(), inbox, occs)
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the search's answer was never read: %q", answer)
+		}
 		if err != nil {
 			return
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		tag, a, _ := strings.Cut(sent, "\x00")
 		for i, e := range ev {
-			if e.Occurrence != occs[i] || e.Fact == providers.FactNotFound && (!completed || e.Proof != providers.ProofAbsent) {
-				t.Fatalf("%d: %+v", i, e)
+			if e.Occurrence != occs[i] || e.Fact == providers.FactNotFound && (e.Proof != providers.ProofAbsent || ownResults(a, tag) != 1) {
+				t.Fatalf("%d: %+v of %q", i, e, a)
 			}
 		}
 		if len(ev) != len(occs) {
 			t.Fatalf("%d evidences", len(ev))
 		}
 	})
+}
+
+// ownResults counts the lines of answer that can be the search tag's own
+// result: a SEARCH, or an ESEARCH with tag and UID.
+func ownResults(answer, tag string) int {
+	n := 0
+	for _, line := range strings.Split(answer, "\r\n") {
+		up := strings.ToUpper(line)
+		switch {
+		case up == "* SEARCH" || strings.HasPrefix(up, "* SEARCH "):
+			n++
+		case regexp.MustCompile(`^\* (?i:ESEARCH) ?\(TAG ("` + tag + `"|` + tag + `)\) UID`).MatchString(line):
+			// go-imap's client reads a response's name in any case, and
+			// takes the space before a list as optional.
+			n++
+		}
+	}
+	return n
 }
