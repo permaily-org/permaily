@@ -59,15 +59,13 @@ type Pool struct {
 	held  map[Class]int
 	bytes int64
 	wake  chan struct{}
-	// raw are the bodies' buffers free for the next import; rawMade how
-	// many were made.
-	raw     chan *[]byte
+	// rawMade is how many bodies' buffers this pool made (rawFree).
 	rawMade int
 }
 
 // NewPool is an empty pool on clock.
 func NewPool(clock Clock) *Pool {
-	return &Pool{clock: clock, held: map[Class]int{}, wake: make(chan struct{}), raw: make(chan *[]byte, RawImports)}
+	return &Pool{clock: clock, held: map[Class]int{}, wake: make(chan struct{})}
 }
 
 // Held is how many reservations of c are held, and the bytes of every
@@ -143,12 +141,12 @@ func (p *Pool) releaser(c Class) func() {
 // rawBuffer is a body's buffer, MaxMessageBytes and one byte more, taken
 // under a raw reservation: a free one, or one made when none is free, a
 // buffer that never grows (Source.Raw writes into it without growing it).
-// The pool keeps every buffer it made for the next import, so it holds at
-// most RawImports of them, never more than its reservations (F16; a
-// sync.Pool could keep more, per processor and across collections).
+// Every buffer made is kept for the next import (rawFree), so at most
+// RawImports are held, never more than the reservations (F16; a sync.Pool
+// could keep more, per processor and across collections).
 func (p *Pool) rawBuffer() *[]byte {
 	select {
-	case b := <-p.raw:
+	case b := <-rawFree:
 		return b
 	default:
 	}
@@ -162,10 +160,16 @@ func (p *Pool) rawBuffer() *[]byte {
 // putRaw gives a body's buffer back; one past RawImports is dropped.
 func (p *Pool) putRaw(b *[]byte) {
 	select {
-	case p.raw <- b:
+	case rawFree <- b:
 	default:
 	}
 }
+
+// rawFree are the bodies' buffers free for the next import, the process's:
+// an enclave runs one engine, whose pool's RawImports reservations bound
+// how many are in use, so at most RawImports are ever made (more engines
+// in one process, as tests run, share them).
+var rawFree = make(chan *[]byte, RawImports)
 
 // RawMade is how many bodies' buffers the pool made.
 func (p *Pool) RawMade() int {

@@ -727,8 +727,8 @@ func TestF16RawBuffersAreBoundedByTheReservations(t *testing.T) {
 			p.putRaw(b)
 		}
 	}
-	if p.RawMade() != RawImports {
-		t.Fatalf("%d buffers made for %d reservations", p.RawMade(), RawImports)
+	if p.RawMade() > RawImports || len(rawFree) > RawImports {
+		t.Fatalf("%d buffers made, %d kept, for %d reservations", p.RawMade(), len(rawFree), RawImports)
 	}
 }
 

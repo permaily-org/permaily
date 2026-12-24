@@ -241,6 +241,11 @@ func TestFaultSweeps(t *testing.T) {
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxIMAP, contracts.MailboxOutlook} {
 		for _, history := range []int{3, 101} {
 			t.Run(fmt.Sprintf("%s/%d", kind, history), func(t *testing.T) {
+				if history > 100 && (testing.Short() || raceOn) {
+					// The size is the page boundaries' point, not the race
+					// detector's: the small sweep runs under it.
+					t.Skip("the large sweep runs without -short and -race")
+				}
 				t.Parallel()
 				sweep(t, kind, history)
 			})

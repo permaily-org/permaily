@@ -197,6 +197,7 @@ func TestT91TheGmailCursor(t *testing.T) {
 // T123 (Gmail): a history page past 4 MiB is asked again with a smaller
 // maxResults, and at maxResults=1 still past it is a reset.
 func TestT123AGmailPagePastItsBound(t *testing.T) {
+	t.Parallel()
 	w, a, _, id := gmailWorld(t)
 	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
 	var limits []int
@@ -426,8 +427,14 @@ func TestT160T143GmailsBaseline(t *testing.T) {
 // step's worth; the cursor passes the unit only once its last addition is
 // stored.
 func TestT136T156AHugeRecordCutAgainAndAgain(t *testing.T) {
+	t.Parallel()
 	w, a, b, id := gmailWorld(t)
-	const n = 5000
+	// Under the race detector a fifth of the record, cut as often: the
+	// cuts and their replays are its point there, not the record's size.
+	n, every := 5000, 700
+	if raceOn || testing.Short() {
+		n, every = 1000, 140
+	}
 	var os []providers.Occurrence
 	for i := range n {
 		os = append(os, w.fake.AddLabelled(providerstest.Message(i), w.clock.Now(), "INBOX"))
@@ -438,7 +445,7 @@ func TestT136T156AHugeRecordCutAgainAndAgain(t *testing.T) {
 	w.fake.Before = func(c providerstest.Call) error {
 		if c.Method == "raw" {
 			raws++
-			if raws%700 == 0 {
+			if raws%every == 0 {
 				// A step cut at its middle: the step's deadline passes.
 				w.clock.Advance(mailboxes.IngestDeadline)
 			}
@@ -465,7 +472,7 @@ func TestT136T156AHugeRecordCutAgainAndAgain(t *testing.T) {
 		}
 	}
 	// Each cut leaves at most one item read again whole.
-	cuts := raws / 700
+	cuts := raws / every
 	if raws > n+cuts+1 {
 		t.Fatalf("%d bodies read for %d items over %d cuts", raws, n, cuts)
 	}

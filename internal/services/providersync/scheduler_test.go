@@ -379,6 +379,7 @@ func putDue(t *testing.T, w *world, e *enclave, id string, at time.Time) {
 // later hint is polled within the passes its count needs; the held entries
 // are visited again at the next wrap.
 func TestT176DueHintsPastTheDeepPasssCap(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, contracts.MailboxGmail)
 	a := w.enclave()
 	w.fill()

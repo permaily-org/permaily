@@ -105,6 +105,7 @@ func TestT32AFolderResyncs(t *testing.T) {
 // T92: a folder of 6,000 messages read completely by the unfiltered first
 // round.
 func TestT92AFolderOf6000(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, contracts.MailboxOutlook)
 	w.history = 30
 	a := w.enclave()
