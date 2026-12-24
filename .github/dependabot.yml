@@ -27,6 +27,9 @@ updates:
       # no release. Stay on 25 until 26 is proven elsewhere.
       - dependency-name: semantic-release
         update-types: ["version-update:semver-major"]
+      # 15 drops semantic-release for @semantic-release/core, 26's engine. It moves with 26.
+      - dependency-name: "@semantic-release/release-notes-generator"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     target-branch: develop
