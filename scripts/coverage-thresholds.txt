@@ -55,5 +55,7 @@ github.com/permaily-org/permaily/internal/providers/providerstest 91
 github.com/permaily-org/permaily/internal/providers/imap 97
 github.com/permaily-org/permaily/internal/providers/graph 98
 github.com/permaily-org/permaily/internal/providers/graph/graphtest 92
+github.com/permaily-org/permaily/internal/providers/gmail 96
+github.com/permaily-org/permaily/internal/providers/gmail/gmailtest 78
 github.com/permaily-org/permaily/internal/services/providersync 100
 github.com/permaily-org/permaily/internal/services/providersync/providersynctest 100
