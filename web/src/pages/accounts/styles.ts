@@ -2,7 +2,7 @@ import { cx, focusRing } from '../../lib/styles.ts'
 
 /** Filled danger button for the final step of a destructive action. */
 export const solidDanger = cx(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-sm border border-danger bg-danger px-[18px] py-2.5 text-body font-medium text-on-danger hover:bg-danger/90',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-sm border border-danger bg-danger px-4.5 py-2.5 text-body font-medium text-on-danger hover:bg-danger/90',
   focusRing,
 )
 

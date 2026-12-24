@@ -51,7 +51,7 @@ export function ConnectionDetailPage() {
     return (
       <div className={pagePadding}>
         <Headline>Connections</Headline>
-        <div className="mt-6 max-w-[880px]">
+        <div className="mt-6 max-w-page">
           <LoadState failure={failure} what="Your connections" onRetry={() => void load()} />
         </div>
       </div>
@@ -66,7 +66,7 @@ export function ConnectionDetailPage() {
         <Headline className="mt-6">
           {siblings.length} {siblings.length === 1 ? 'connection' : 'connections'}.
         </Headline>
-        <ul className="mt-6 max-w-[880px] border-t border-rule-strong">
+        <ul className="mt-6 max-w-page border-t border-rule-strong">
           {siblings.map((c) => (
             <ConnectionRow key={c.id} connection={c} />
           ))}
@@ -237,7 +237,7 @@ function Detail({ id, onChanged }: { id: string; onChanged: (c: api.Connection) 
 
   if (!connection) {
     return (
-      <div className="mt-6 max-w-[880px]">
+      <div className="mt-6 max-w-page">
         <LoadState failure={failure} what="This connection" onRetry={() => void load()} />
       </div>
     )
@@ -290,11 +290,11 @@ function Detail({ id, onChanged }: { id: string; onChanged: (c: api.Connection) 
       <p role="status" className="sr-only">
         {said}
       </p>
-      <p role="alert" className="mt-3 max-w-[560px] text-small text-danger empty:hidden">
+      <p role="alert" className="mt-3 max-w-alert text-small text-danger empty:hidden">
         {error}
       </p>
 
-      <div className="mt-4 flex max-w-[880px] flex-col gap-3">
+      <div className="mt-4 flex max-w-page flex-col gap-3">
         {!active && (
           <Notice tone="neutral" title={`${endWords(c.end_reason)}.`}>
             Permaily can't recall what it already read.
@@ -324,7 +324,7 @@ function Detail({ id, onChanged }: { id: string; onChanged: (c: api.Connection) 
         )}
       </div>
 
-      <div className="mt-6 grid max-w-[880px] grid-cols-1 gap-9">
+      <div className="mt-6 grid max-w-page grid-cols-1 gap-9">
         <section aria-labelledby="reads-heading">
           <SectionHeading id="reads-heading" title="What it can read" />
           <TermRow label="Can read">
@@ -648,7 +648,7 @@ function DeviceRow({
   onRevoke: () => void
 }) {
   return (
-    <li className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-rule py-[11px]">
+    <li className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-rule py-2.75">
       <span className="font-medium">Device {number}</span>
       <span className="font-mono text-mono text-ink-2">
         {device.state === 'active'

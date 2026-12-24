@@ -35,8 +35,8 @@ export type Known = {
 
 function Fact({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex min-h-[34px] items-start gap-4 border-b border-rule py-[7px]">
-      <dt className="flex w-[96px] shrink-0 items-center gap-1.5 text-small text-ink-2">{label}</dt>
+    <div className="flex min-h-8.5 items-start gap-4 border-b border-rule py-1.75">
+      <dt className="flex w-24 shrink-0 items-center gap-1.5 text-small text-ink-2">{label}</dt>
       <dd className="min-w-0 flex-1 break-words text-body">{children}</dd>
     </div>
   )
@@ -214,7 +214,7 @@ function Held({ held: h, known }: { held: api.ReceiptHeld; known: Known }) {
 function ModelAnswer({ model: m }: { model: api.ReceiptModel }) {
   const { lead, topic } = conditionWords(m)
   return (
-    <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-rule py-[7px] text-body">
+    <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-rule py-1.75 text-body">
       <span>
         {lead} <bdi>“{topic}”</bdi>
       </span>

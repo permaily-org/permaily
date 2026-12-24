@@ -58,7 +58,40 @@
   --text-display-l--line-height: 1.1;
   --text-display-l--letter-spacing: -1.4px;
 
+  --radius-xs: 1px;
   --radius-sm: 2px;
+
+  /* The line height of a button's label. */
+  --leading-button: 1.2;
+
+  /*
+    The measures of the layout, named. Every other size is a step of Tailwind's spacing scale, a quarter of 4px
+    (p-2.75 is 11px). The design check refuses arbitrary values (scripts/check-design-system.ts).
+  */
+  --container-page: 880px;
+  --container-mailbox: 1296px;
+  --container-message: 760px;
+  --container-rule-form: 720px;
+  --container-consent: 600px;
+  --container-consent-text: 488px;
+  --container-alert: 560px;
+  --container-field: 420px;
+  --width-dialog: 640px;
+  --max-width-dialog: calc(100vw - 32px);
+  --max-width-tip: min(280px, calc(100vw - 16px));
+  --width-receipt: 440px;
+  /* A row that reaches 10px past its column on each side, with -mx-2.5. */
+  --width-bleed: calc(100% + 20px);
+  /* The number block of a headline, in the headline's own size. */
+  --padding-count: 0.14em;
+
+  --grid-template-columns-mail-row: 4rem minmax(0, 1fr) auto;
+  --grid-template-columns-activity-row: auto 1fr auto;
+  --grid-template-columns-inbox-row: minmax(0, 1fr) auto;
+  --grid-template-columns-mailbox: minmax(0, 1fr) minmax(0, 22rem);
+
+  /* A switch's knob moves sideways. */
+  --transition-property-left: left;
 
   --color-transparent: transparent;
   --color-current: currentColor;
