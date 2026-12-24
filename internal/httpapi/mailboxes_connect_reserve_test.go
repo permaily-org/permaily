@@ -91,3 +91,40 @@ func TestT71TheDormantCallbackConsumesNothing(t *testing.T) {
 		t.Fatal(to)
 	}
 }
+
+// T71's malformed half: in a dormant image every connect route answers
+// providers_closed before it reads anything of what it was sent, so a
+// malformed body or callback answers as a well-formed one does; the
+// session is still checked first, and nothing is made.
+func TestT71TheDormantRoutesReadNoPayload(t *testing.T) {
+	w := newConnectWorld(t)
+	dormant := *w.cfg
+	dormant.Providers.Open = false
+	w.h = w.handler(&dormant)
+	b := w.browser(w.signIn("acc_1", "ses_1"))
+	for path, body := range map[string]string{
+		"/api/v1/mailboxes/connect/start":        `not json`,
+		"/api/v1/mailboxes/connect/imap":         `{"host":`,
+		"/api/v1/mailboxes/mbx_x/reconnect/imap": `[]`,
+	} {
+		for _, payload := range []string{body, `{}`, `{"provider":"gmail","history_days":30}`} {
+			if got := connectCode(t, b.do(http.MethodPost, path, payload, true)); got != "providers_closed" {
+				t.Errorf("%s %q: %s", path, payload, got)
+			}
+		}
+	}
+	for _, q := range []string{"", "state=short", "code=c&code=d&state=" + strings.Repeat("a", 43), "error=x&code=c&state=" + strings.Repeat("a", 43), "state=" + strings.Repeat("a", 43) + "&code=c"} {
+		resp := b.do(http.MethodGet, httpapi.MailConnectCallback+"?"+q, "", false)
+		if to := resp.Header.Get("Location"); resp.StatusCode != http.StatusSeeOther || to != "/mailboxes#connect_error=providers_closed" {
+			t.Errorf("callback %q: %d %s", q, resp.StatusCode, to)
+		}
+	}
+	// Without a session, the session's refusal comes first.
+	anon := w.browser("")
+	if resp := anon.do(http.MethodPost, "/api/v1/mailboxes/connect/start", `not json`, true); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("signed out: %d", resp.StatusCode)
+	}
+	if w.trips() != 0 || w.imap.Tries() != 0 || w.prov.madeCount() != 0 {
+		t.Fatal("something was made")
+	}
+}

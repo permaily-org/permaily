@@ -571,15 +571,26 @@ Nothing of this is needed before Outlook's release (decision 18): every release 
 The floor (ADR 0042, "Launch: one barrier") is the first release that carries ADR 0042's pull request 1 (the provider fields, claims and the access table's column): the release after v0.23.0. Every release from it on keeps provider records whole and closes their uses. The opening release (pull request 10) is cut and deployed only when every line of this checklist is done and recorded here with its values:
 
 1. **The owner's determination** is recorded as a dated section of ADR 0042 ("The owner's legal gate"), and the opening release compiles its date and SHA-256 (`providers.determination`).
-2. **The keys of every release before the floor are removed.** Remove each pre-floor release from `release_keys` in `deploy/tofu/production.auto.tfvars` (today v0.19.1, v0.20.0, v0.21.0, v0.21.1, v0.22.0, v0.22.1 and v0.23.0, as they are listed there) and `tofu -chdir=deploy/tofu apply`: each key is disabled at once and deleted seven days later ("Delete the key of an old release"). Never remove the release that runs, which must be the floor or later.
-3. **No runtime that held the root secret before that apply still runs** (choice 34). Read through AWS's own API, never through the parent instance, with `AWS_PROFILE=permaily` and `--region us-east-2`:
-   - for each pre-floor key by its exact key ID (`tofu -chdir=deploy/tofu state show 'aws_kms_key.release["v0.23.0"]'`, for each tag): `aws kms describe-key --key-id <id> --query KeyMetadata.KeyState` answers `PendingDeletion` (or `NotFoundException` once deleted), and `aws cloudtrail lookup-events --lookup-attributes AttributeKey=ResourceName,AttributeValue=<key ARN> --query 'Events[?EventName==`ScheduleKeyDeletion`].EventTime'` gives its successful `ScheduleKeyDeletion`. The retirement time is the latest of those events;
+2. **Save the inventory of the keys to retire, before anything is removed.** Once a release leaves `release_keys` its key leaves OpenTofu's state too, so read its identifiers first, for each pre-floor tag in `deploy/tofu/production.auto.tfvars` (today v0.19.1, v0.20.0, v0.21.0, v0.21.1, v0.22.0, v0.22.1 and v0.23.0):
+
+   ```sh
+   for tag in v0.19.1 v0.20.0 v0.21.0 v0.21.1 v0.22.0 v0.22.1 v0.23.0; do
+     pcr0=$(grep -o "\"$tag\" *= *\"[0-9a-f]*\"" deploy/tofu/production.auto.tfvars | grep -o '[0-9a-f]\{96\}')
+     tofu -chdir=deploy/tofu state show -no-color "aws_kms_key.release[\"$tag\"]" |
+       awk -v tag=$tag -v pcr0=$pcr0 '$1 == "arn" { arn = $3 } $1 == "key_id" { id = $3 } END { gsub(/"/, "", arn); gsub(/"/, "", id); print tag, pcr0, id, arn }'
+   done | tee /tmp/pre-floor-keys.txt
+   ```
+
+   Check every line has a tag, a PCR0, a key id and an ARN, and record the file's lines here, under this heading, with the date: it is the only list of these keys once they are retired. Every later step reads the key ids and ARNs from it, never from the state.
+3. **Retire them.** Remove each pre-floor release from `release_keys` and `tofu -chdir=deploy/tofu apply`: each key is disabled at once and deleted seven days later ("Delete the key of an old release"). Never remove the release that runs, which must be the floor or later.
+4. **No runtime that held the root secret before that apply still runs** (choice 34). Read through AWS's own API, never through the parent instance, with `AWS_PROFILE=permaily` and `--region us-east-2`, for each line of the saved inventory:
+   - `aws kms describe-key --key-id <its key id> --query KeyMetadata.KeyState` answers `PendingDeletion` (or `NotFoundException` once deleted), and `aws cloudtrail lookup-events --lookup-attributes AttributeKey=ResourceName,AttributeValue=<its ARN> --query 'Events[?EventName==`ScheduleKeyDeletion`].EventTime'` gives its successful `ScheduleKeyDeletion`. The retirement time is the latest of those events;
    - every instance able to run the enclave was launched, or stopped and started, after it: `aws ec2 describe-instances --query 'Reservations[].Instances[].[InstanceId,LaunchTime,State.Name]'`, and for a stop and start the `StartInstances` event (`aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=StartInstances`). If none was, stop and start the instance now, deploy the running release again, and read its new launch time;
    - a key retired before CloudTrail's 90 days of history counts with its `NotFoundException` and the dated line this page recorded when it was retired (v0.10.0 and v0.11.0 on 2026-11-17).
-   Record here: each key ID, its state, its `ScheduleKeyDeletion` time, the retirement time, each instance's launch or start time, and who read them, when. This is the operator's assertion under the owner's trust; no attestation proves it (T163 holds the reading of these records to its rules).
-4. **The release running when the opening release is handed over is the floor or later**, so a rollback from it lands on a release that keeps provider records and closes their uses.
-5. **The staging checks passed** on the staged candidate (T62, T68, T81, T107 to T110, T144, T163), their evidence in docs/acceptance.md.
-6. **Readiness**: Google's mail secret set for the opening image's client id, and at least one IMAP host of the closed list verified in that image (`internal/providers/imap/hosts.go`, `VerifiedOn` with the spike's evidence; docs/acceptance.md, "The IMAP release matrix"). Until both hold the opening image says `open: true, ready: false` and connects nothing.
+   Record here: each key id, its state, its `ScheduleKeyDeletion` time, the retirement time, each instance's launch or start time, and who read them, when. This is the operator's assertion under the owner's trust; no attestation proves it (T163 holds the reading of these records to its rules).
+5. **The release running when the opening release is handed over is the floor or later**, so a rollback from it lands on a release that keeps provider records and closes their uses.
+6. **The staging checks passed** on the staged candidate (T62, T68, T81, T107 to T110, T144, T163), their evidence in docs/acceptance.md.
+7. **Readiness**: Google's mail secret set for the opening image's client id, and at least one IMAP host of the closed list verified in that image (`internal/providers/imap/hosts.go`, `VerifiedOn` with the spike's evidence; docs/acceptance.md, "The IMAP release matrix"). Until both hold the opening image says `open: true, ready: false` and connects nothing.
 
 ### The seven-day staging week (decision 17, choice 40)
 
@@ -595,8 +606,8 @@ Day 1:
 
 4. `release_keys`: add `"staging-a"` and `"staging-b"` with their PCR0s, without committing; keep P's. `acme_account_uris = []` for the first start ("Certificates and the ACME account"). `tofu -chdir=deploy/tofu apply`; `tofu plan` shows no changes.
 5. `scripts/deploy.sh /tmp/stg-a /tmp/stg-a/permaily-host-linux-arm64`: production is down from here. `go run ./cmd/permaily-verify -pcrs /tmp/stg-a/pcrs.json -ca-file letsencrypt-stg-root-x1.pem -skip-certificates` passes and prints `providers: dormant`. Pin its ACME account next to production's in `acme_account_uris` and apply.
-6. `PERMAILY_CA_FILE=letsencrypt-stg-root-x1.pem scripts/handoff.sh /tmp/stg-a /tmp/stg-b`, then deploy B and verify it the same way: `providers: open, not ready` until the next step, every use closed.
-7. `PERMAILY_CA_FILE=letsencrypt-stg-root-x1.pem PERMAILY_PCRS=/tmp/stg-b/pcrs.json scripts/provider.sh set google-mail <client id>`; `/status` says `providers.ready: true` once an IMAP host is verified in that image (otherwise Gmail alone cannot open either: joint readiness).
+6. `PERMAILY_CA_FILE=letsencrypt-stg-root-x1.pem scripts/handoff.sh /tmp/stg-a /tmp/stg-b`, then deploy B. **This release cannot verify B:** its verifier pins production's `open: false`, so it refuses an open staging image, and `scripts/provider.sh`, which verifies first, would send nothing to it. Verifying a staging image needs the explicit staging mode that settles ADR 0042's item 13 (the pull request stacked on this one); this step and the next are written with it.
+7. Set Google's mail secret on B through the staging verification of that mode, never by skipping the check; `/status` then says `providers.ready: true` once an IMAP host is verified in that image (otherwise Gmail alone cannot open either: joint readiness).
 8. Sign up the test account on B, connect the Google test account (30 days of history) and each IMAP test account: T62 and T110 start (a refused scope, an identity not in the test subjects), T144's staging half (the secret removed and set again), T163's readiness half.
 
 Days 1 to 7:
@@ -611,7 +622,7 @@ Day 7 or 8: production comes back, with the dormant release (ADR 0042's pull req
 13. Rebuild P (`scripts/release-image.sh <P> /tmp/p`) and `scripts/deploy.sh /tmp/p /tmp/p/permaily-host-linux-arm64`: P starts again from its own record and key in production's table, which the staging images never opened. Restore `acme_account_uris` and `production.auto.tfvars` as committed, and remove `staging-a` and `staging-b` from `release_keys`, in one `tofu apply`; `tofu plan` shows no changes; the CAA records are production's again. `scripts/verify.sh <P>` passes.
 14. The ordinary deployment of the dormant release D ("Deploy a release"): its key, `scripts/handoff.sh <P> <D>`, `scripts/deploy.sh`, `scripts/verify.sh <D>`, which prints `providers: dormant` and fails on any difference from D's pinned policy and determination.
 15. Delete the `staging/` branches. The staging table keeps its root secret only while a staging key exists: once both are removed, start it over before the next staging run ("Test with staging images").
-16. Then the floor's checklist above, step 2 and 3, when the owner chooses; P's key is removed with the other pre-floor keys once D runs.
+16. Then the floor's checklist above, steps 2 to 4, when the owner chooses; P's key is removed with the other pre-floor keys once D runs.
 
 If something goes wrong during the week, production comes back the same way at once: step 13, then step 14 only when the dormant release is ready.
 

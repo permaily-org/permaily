@@ -73,6 +73,22 @@ func TestT71TheDormantImageConnectsNothing(t *testing.T) {
 	if back.code != 303 || back.header.Get("Location") != "/mailboxes#connect_error=providers_closed" {
 		t.Errorf("the callback: %d %s", back.code, back.header.Get("Location"))
 	}
+	// Malformed, every connect route answers the same: the barrier comes
+	// before anything sent is read.
+	for path, body := range map[string]string{
+		"/api/v1/mailboxes/connect/start":                                          `not json`,
+		"/api/v1/mailboxes/connect/imap":                                           `{"host":`,
+		"/api/v1/mailboxes/" + boxes[contracts.MailboxIMAP][0] + "/reconnect/imap": `[1,2]`,
+	} {
+		if r := d.call(ana, "POST", path, body); !closed(r) {
+			t.Errorf("%s malformed: %d %s", path, r.code, r.body)
+		}
+	}
+	for _, q := range []string{"", "state=short", "code=a&code=b"} {
+		if r := d.call(ana, "GET", "/api/v1/mailboxes/connect/callback?"+q, ""); r.code != 303 || r.header.Get("Location") != "/mailboxes#connect_error=providers_closed" {
+			t.Errorf("the callback %q: %d %s", q, r.code, r.header.Get("Location"))
+		}
+	}
 	for _, e := range d.shared.mem.AllEntries() {
 		if strings.HasPrefix(e.Partition, "pending#mailconnect#") {
 			t.Fatal("a trip was kept")

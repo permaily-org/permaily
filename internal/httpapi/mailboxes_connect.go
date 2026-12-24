@@ -171,6 +171,10 @@ func mountConnect(mux *AppMux, base string, k *connector, in func(func(http.Resp
 	mux.HandleFunc(base+"/{id}/reconnect/imap", refuse(http.MethodPost))
 }
 
+// open is the image's barrier (providers.open): every connect route checks
+// it before it reads anything of the request but the session.
+func (k *connector) open() bool { return k.cfg != nil && k.cfg.Providers.Open }
+
 // ready says whether kind can be connected now (ADR 0042, "Launch: one
 // barrier"): the image open, Outlook's switch on for Outlook, and joint
 // readiness at this very request: Google's mail secret set for the image's
@@ -264,6 +268,11 @@ func (k *connector) toConnectAgain(ctx context.Context, c mailboxes.Caller, id s
 // step 1).
 func (k *connector) start(w http.ResponseWriter, r *http.Request, who *accounts.Authenticated) {
 	ctx := r.Context()
+	// The image's barrier before anything of the request is read (T71).
+	if !k.open() {
+		failed(w, r, k.log, contracts.ErrProvidersClosed)
+		return
+	}
 	var in contracts.ConnectStart
 	if !decodeStrict(w, r, &in, maxConnectBody) {
 		return
@@ -374,15 +383,15 @@ func connectReason(err error) string {
 // again.
 func (k *connector) arrive(r *http.Request) (string, error) {
 	ctx := r.Context()
+	// A dormant image (providers.open false) ends no trip: before anything
+	// of the answer is read it consumes nothing and answers
+	// providers_closed, as every other connect route (T71).
+	if !k.open() || k.cfg.Trips == nil {
+		return "", contracts.ErrProvidersClosed
+	}
 	q, ok := callbackQuery(r.URL.RawQuery)
 	if !ok {
 		return "", contracts.ErrConnectFailed
-	}
-	// A dormant image (providers.open false) ends no trip: it consumes
-	// nothing and answers providers_closed, as every other connect route
-	// (T71).
-	if k.cfg == nil || k.cfg.Trips == nil || !k.cfg.Providers.Open {
-		return "", contracts.ErrProvidersClosed
 	}
 	cookie := ""
 	if c, err := r.Cookie(MailConnectCookie); err == nil {
@@ -727,7 +736,7 @@ var errMailAppNotTheImages = &contracts.Error{
 // connection scripts/provider.sh verified (ADR 0029). Secrets may be set
 // while providers are dormant.
 func MailApps(svc MailAppService, cfg providers.Config, log *slog.Logger) http.Handler {
-	mux := http.NewServeMux()
+	mux := NewHostMux("api")
 	images := map[string]string{oauth.AppGoogle: cfg.GoogleClientID, oauth.AppMicrosoft: cfg.MicrosoftClientID}
 	for name, image := range images {
 		path := "/v1/admin/providers/" + name

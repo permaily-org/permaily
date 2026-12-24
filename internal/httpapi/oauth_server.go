@@ -108,7 +108,7 @@ func AuthorizePage(spa http.Handler) http.Handler {
 func AuthorizationServer(cfg ConnectionsConfig) http.Handler {
 	cfg = cfg.withDefaults()
 	s := &oauthServer{cfg: cfg}
-	mux := http.NewServeMux()
+	mux := NewHostMux("api")
 	mux.Handle(oauth.PathServerMetadata, metadata(func() any { return cfg.Metadata(cfg.OAuth) }))
 	mux.Handle(oauth.PathResourceMetadata+oauth.PathAPI, metadata(func() any { return cfg.ResourceMetadata(cfg.OAuth, contracts.ResourceAPI) }))
 	mux.Handle(oauth.PathToken, s.endpoint("token", true, s.token))

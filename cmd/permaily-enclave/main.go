@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -377,14 +378,16 @@ func handler(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) http
 // every host over them; app is nil in an image without accounts.
 type composedHosts struct {
 	app, api, mcp *httpapi.AppMux
-	handler       http.Handler
+	// common are the paths every host answers (router.New's).
+	common  []string
+	handler http.Handler
 }
 
 // composeHosts mounts every route of every host (handler).
 func composeHosts(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) composedHosts {
-	api := httpapi.NewHostMux()
+	api := httpapi.NewHostMux("api")
 	api.Handle("/", router.Hello("api"))
-	mcp := httpapi.NewHostMux()
+	mcp := httpapi.NewHostMux("mcp")
 	mcp.Handle("/", router.Hello("mcp"))
 	// The api and mcp hosts' paths are answered only in canonical form,
 	// before any ServeMux would redirect one with its query string (a code,
@@ -530,7 +533,12 @@ func composeHosts(cfg config, hosts router.Hosts, p *platform, log *slog.Logger)
 		"/status":      httpapi.Status(status),
 		"/version":     httpapi.Version(),
 	}
-	return composedHosts{app: app, api: api, mcp: mcp, handler: router.New(common, byHost)}
+	paths := make([]string, 0, len(common))
+	for path := range common {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	return composedHosts{app: app, api: api, mcp: mcp, common: paths, handler: router.New(common, byHost)}
 }
 
 // appOrigin is the app's origin, the only one that may frame a message's
