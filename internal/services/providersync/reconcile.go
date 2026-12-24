@@ -83,7 +83,7 @@ func (st *step) reconcile() (bool, error) {
 		st.sync.Reconcile = nil
 		st.dirty = true
 		st.e.count("reconciled")
-		st.reconciled = true
+		st.reconciled, st.reconciledNonce = true, nonce
 	}
 	st.mu.Unlock()
 	return !walked && !stopped, nil

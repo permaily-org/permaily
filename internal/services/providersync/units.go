@@ -182,8 +182,16 @@ func (st *step) resetAll() error {
 
 // beginResync puts the state in resyncing with a new reconciliation (a
 // reset during a resync starts a new one), clearing every Graph folder's
-// live. Its caller holds st.mu and writes the state.
+// live: what a lost state or a lost cursor restarts. Its caller holds st.mu
+// and writes the state.
 func (st *step) beginResync(now time.Time) {
+	st.beginReconcile(now, nil, true)
+}
+
+// beginReconcile is beginResync clearing the live of the folders that
+// restart only (restart, by their HMAC; every one with all): a reset of
+// one Graph folder leaves the others' (G9).
+func (st *step) beginReconcile(now time.Time, restart []string, all bool) {
 	s := st.sync
 	if s.Phase != PhaseResyncing {
 		s.PhaseBefore = s.Phase
@@ -193,7 +201,9 @@ func (st *step) beginResync(now time.Time) {
 	s.Unit = nil
 	s.CaughtUp = true
 	for i := range s.Folders {
-		s.Folders[i].Live = false
+		if all || slices.Contains(restart, s.Folders[i].Folder) {
+			s.Folders[i].Live = false
+		}
 	}
 	st.dirty = true
 	st.e.count("reset")

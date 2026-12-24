@@ -817,3 +817,74 @@ func TestG2AResetKeepsWhatItsEnumerationRefuses(t *testing.T) {
 		t.Fatalf("the kept copy was checked again: %d → %d", asked, w.askedAbout(old))
 	}
 }
+
+// liveOf says whether a Graph folder's entry in sync says live.
+func liveOf(w *world, a *enclave, id, folder string) bool {
+	h := ""
+	for k, c := range readFolds(w, a, id) {
+		if c.FolderID == folder {
+			h = strings.TrimPrefix(k, mailboxes.KeyFold)
+		}
+	}
+	for _, f := range readSync(w, a, id).Folders {
+		if f.Folder == h {
+			return f.Live
+		}
+	}
+	return false
+}
+
+// G9: a reset of one Graph folder clears that folder's live only: another
+// included folder keeps it, and a message moved into it is no copy kept
+// away (no hourly check for ever).
+func TestG9AResetClearsOnlyItsFolder(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	x := w.fake.AddFolder("", "")
+	f := w.fake.AddFolder("", "")
+	w.settle(a, id, 4)
+	if !liveOf(w, a, id, f) {
+		t.Fatal("F is not live")
+	}
+	w.fake.ExpireFolder(x)
+	w.settle(a, id, 6)
+	if !liveOf(w, a, id, f) {
+		t.Fatal("a reset of X cleared F's live")
+	}
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	w.fake.Move(o, f)
+	w.settle(a, id, 3)
+	if !w.stored(a, id, o) || len(w.away(id)) != 0 {
+		t.Fatalf("a move into a live folder kept away: %d entries", len(w.away(id)))
+	}
+}
+
+// G4: a Graph folder's reset owes its reconciliation from the write that
+// blanks its fold#: cut before the sync write that starts it, the next
+// step starts it, and a message deleted for good while the position was
+// lost is mirrored.
+func TestG4AGraphResetOwesItsReconciliation(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	x := w.fake.AddFolder("", "")
+	w.settle(a, id, 3)
+	o := w.fake.AddTo(x, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 3)
+	if !w.stored(a, id, o) {
+		t.Fatal("not stored")
+	}
+	w.fake.ExpireFolder(x)
+	w.fake.Delete(t, o)
+	blank := func() bool {
+		for _, c := range readFolds(w, a, id) {
+			if c.FolderID == x && c.Delta == "" && readSync(w, a, id).Reconcile == nil {
+				return true
+			}
+		}
+		return false
+	}
+	cutAt(t, w, a, id, mailboxes.KeySync, blank)
+	w.settle(a, id, 8)
+	if w.stored(a, id, o) {
+		t.Fatalf("a message deleted while X's position was lost kept its copy: %+v", readSync(w, a, id).Reconcile)
+	}
+}

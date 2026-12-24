@@ -69,6 +69,9 @@ func (st *step) runGraph() (bool, error) {
 		}
 		st.ps.foldKeys = hs
 	}
+	if err := st.owedResets(); err != nil {
+		return false, err
+	}
 	if st.ps.list == nil {
 		// The first step of a poll discovers before it reads.
 		if err := st.listFolders(); errors.Is(err, errDiscovering) {
@@ -114,6 +117,7 @@ func (st *step) runGraph() (bool, error) {
 			if err := st.dropGoneFolders(); err != nil {
 				return false, err
 			}
+			st.reconciledResets(st.reconciledNonce)
 		}
 	}
 	if err := st.refreshWalk(); err != nil {
@@ -279,13 +283,66 @@ func (st *step) markGoneFolders() error {
 		}
 	}
 	if started {
+		// A folder gone restarts nothing: no folder's live is cleared (G9).
 		st.mu.Lock()
-		st.beginResync(st.e.now())
+		st.beginReconcile(st.e.now(), nil, false)
 		st.sync.Reconcile.Nonce = nonce
 		st.mu.Unlock()
 		return st.writeSync()
 	}
 	return nil
+}
+
+// owedResets pays the reconciliation a Graph folder's reset owes when a cut
+// lost the write that started it (G4): a fold# naming a reset whose
+// reconciliation is not the one running, and not done, starts it again;
+// once one completes, the folders it paid are cleared (reconciledResets).
+func (st *step) owedResets() error {
+	st.mu.Lock()
+	running := ""
+	if st.sync.Reconcile != nil {
+		running = st.sync.Reconcile.Nonce
+	}
+	st.mu.Unlock()
+	var owed []string
+	for _, f := range st.cursored() {
+		fe, err := st.readFold(f.Folder)
+		if err != nil {
+			return err
+		}
+		if fe.c != nil && fe.c.ResetIn != "" && fe.c.ResetIn != running {
+			owed = append(owed, f.Folder)
+		}
+	}
+	if len(owed) == 0 {
+		return nil
+	}
+	nonce := random(16)
+	for _, h := range owed {
+		fe, _ := st.readFold(h)
+		fe.c.ResetIn = nonce
+		if err := st.writeFold(fe); err != nil {
+			return err
+		}
+	}
+	st.mu.Lock()
+	st.beginReconcile(st.e.now(), owed, false)
+	st.sync.Reconcile.Nonce = nonce
+	st.mu.Unlock()
+	st.e.count("reset_owed")
+	return st.writeSync()
+}
+
+// reconciledResets clears the debt of the folders a completed
+// reconciliation paid (G4).
+func (st *step) reconciledResets(nonce string) {
+	for _, f := range st.cursored() {
+		fe, err := st.readFold(f.Folder)
+		if err == nil && fe.c != nil && fe.c.ResetIn == nonce {
+			fe.c.ResetIn = ""
+			fe.dirty = true
+		}
+	}
 }
 
 // folderThere reads a Graph folder directly when the step's listing came
@@ -487,12 +544,17 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 // reconciliation of every Graph claim of the mailbox (ADR 0042, "Resets",
 // 1; L1).
 func (st *step) graphReset(fe *foldEntry, f FolderState) error {
-	fe.c.Delta, fe.c.Backfill, fe.c.Unit = "", "", nil
+	// The reconciliation the reset owes is named in the very write that
+	// blanks the folder's position (G4): a cut before the sync write that
+	// starts it leaves a fold# whose debt a later step pays (owedResets).
+	nonce := random(16)
+	fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.ResetIn = "", "", nil, nonce
 	if err := st.writeFold(fe); err != nil {
 		return err
 	}
 	st.mu.Lock()
-	st.beginResync(st.e.now())
+	st.beginReconcile(st.e.now(), []string{f.Folder}, false)
+	st.sync.Reconcile.Nonce = nonce
 	if st.sync.Resync == nil {
 		st.sync.Resync = &Resync{StartedAt: st.e.now()}
 	}

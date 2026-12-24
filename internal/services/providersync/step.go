@@ -56,11 +56,14 @@ type step struct {
 	// folder has no cursor and no listing; reconciled says this step
 	// completed a reconciliation; foldersDone that every folder's history
 	// was listed.
-	reincluded  []string
-	orphans     []string
-	reconciled  bool
-	foldersDone bool
-	foldMu      sync.Mutex
+	reincluded []string
+	orphans    []string
+	reconciled bool
+	// reconciledNonce is the nonce of the reconciliation this step
+	// completed.
+	reconciledNonce string
+	foldersDone     bool
+	foldMu          sync.Mutex
 }
 
 // foldEntry is a folder's cursor as read, and the version it is at (0: not

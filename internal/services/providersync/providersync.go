@@ -424,6 +424,10 @@ type FolderCursor struct {
 	// reconciliation is not the one running (a cut between the mark and
 	// the write that starts it) starts it again (F3).
 	GoneIn string `json:"gone_in,omitempty"`
+	// ResetIn is, on a Graph folder whose position a reset blanked, the
+	// nonce of the reconciliation that reset owes, written with the blank
+	// and cleared once that reconciliation has completed (G4).
+	ResetIn string `json:"reset_in,omitempty"`
 }
 
 // Complete says a Graph cursor holds a completed round of folder: a delta
@@ -550,11 +554,11 @@ func (c *FolderCursor) Check() error {
 		ok = ok && (providers.Position{Link: c.Delta}).Check(contracts.MailboxOutlook) == nil &&
 			(providers.Position{Link: c.Backfill}).Check(contracts.MailboxOutlook) == nil &&
 			(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: c.FolderID}).Check() == nil && !c.BackfillDone && !c.Reset &&
-			(c.GoneIn == "" || (c.Role == "gone" && hexOf(c.GoneIn, 16))) &&
+			(c.GoneIn == "" || (c.Role == "gone" && hexOf(c.GoneIn, 16))) && (c.ResetIn == "" || hexOf(c.ResetIn, 16)) &&
 			c.PresenceAfter == "" && c.MissingAfter == "" && !c.MissingHeld
 	} else {
 		ok = ok && (providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: c.Name, UIDValidity: c.UIDValidity, UID: 1}).Check() == nil &&
-			c.UIDNext >= c.BaselineUIDNext && c.Backlog <= c.BaselineUIDNext && c.GoneIn == "" &&
+			c.UIDNext >= c.BaselineUIDNext && c.Backlog <= c.BaselineUIDNext && c.GoneIn == "" && c.ResetIn == "" &&
 			keyShape(c.PresenceAfter) && keyShape(c.MissingAfter)
 	}
 	if !ok {
