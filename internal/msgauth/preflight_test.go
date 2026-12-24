@@ -332,15 +332,7 @@ func referenceShape(raw []byte) shape {
 	var s shape
 	tr := textproto.NewReader(bufio.NewReaderSize(bytes.NewReader(raw), 4096))
 	field := 0
-	for {
-		l, err := tr.ReadLine()
-		if err != nil {
-			break
-		}
-		if l == "" {
-			s.ended = true
-			break
-		}
+	count := func(l string) {
 		s.lines++
 		length := len(l) + 2
 		if s.lines > 1 && (l[0] == ' ' || l[0] == '\t') {
@@ -354,15 +346,31 @@ func referenceShape(raw []byte) shape {
 			s.fold += 3 * length
 		}
 	}
+	for {
+		l, err := tr.ReadLine()
+		if err != nil {
+			break
+		}
+		if l == "" {
+			s.ended = true
+			break
+		}
+		count(l)
+	}
 	s.block = len(raw)
 	if s.ended {
 		s.block = bodyOffset(raw)
+		return s
+	}
+	// A last line that no LF ends and that fills the reader's buffer exactly
+	// is read and then lost to the end of the input. The library has held it
+	// all the same, so it counts, as Preflight counts it.
+	if tail := raw[bytes.LastIndexByte(raw, '\n')+1:]; len(tail) > 0 && s.lines == bytes.Count(raw, []byte("\n")) {
+		count(string(tail))
 	}
 	return s
 }
 
-// referenceBound is the bound referenceShape and a plain scan of the body
-// say raw passes, in Preflight's order.
 func referenceBound(raw []byte) string {
 	s := referenceShape(raw)
 	switch {
@@ -398,6 +406,7 @@ func TestPreflightReadsAsTheLibraryDoes(t *testing.T) {
 	for _, raw := range []string{
 		h + "\r\n", h + " \r\n\r\n", shortLines(MaxHeaderLines+1) + "\r\n", near + "\r\nx",
 		"a\r\r\n\r\nb", "a\rb\n\n", "a\n\r\n", "\r\r\n", strings.Repeat("a", 5000) + "\r\n\r\n",
+		strings.Repeat("a", 4096), strings.Repeat("a", MaxHeaderFieldBytes), "a: b\r\n " + strings.Repeat("a", 2*4096-1),
 	} {
 		// The reference counts the block only up to its first bound passed,
 		// as Preflight does: compare the verdict, not the counts.
