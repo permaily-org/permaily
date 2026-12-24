@@ -13,6 +13,7 @@ import (
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/providerstest"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/notices"
 	"github.com/permaily-org/permaily/internal/services/providersync"
 	"github.com/permaily-org/permaily/internal/services/providersync/providersynctest"
 	"github.com/permaily-org/permaily/internal/store"
@@ -153,7 +154,10 @@ func TestT48T99T149T166Buckets(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, e := range []*enclave{a, b} {
 		wg.Add(1)
-		go func() { defer wg.Done(); run(e, "mbx_gmaildddddddddddddddddddddd", contracts.MailboxGmail, 20, 5*time.Minute, false) }()
+		go func() {
+			defer wg.Done()
+			run(e, "mbx_gmaildddddddddddddddddddddd", contracts.MailboxGmail, 20, 5*time.Minute, false)
+		}()
 	}
 	wg.Wait()
 	if m := most(time.Minute); m > 6000 {
@@ -913,5 +917,184 @@ func TestAnImportThatIsNotFound(t *testing.T) {
 	g.settle(ga, gid, 2)
 	if c := g.claim(ga, gid, go1); c == nil || c.State != mailboxes.ClaimGone && c.State != mailboxes.ClaimDeleting {
 		t.Fatalf("an addition answered 404: %+v", c)
+	}
+}
+
+// NoticeCurrent says false for a mailbox that ended, of another account,
+// without a grant, mended or broken again; true only for the same break.
+func TestNoticeCurrent(t *testing.T) {
+	w, a, b, id := connected(t, contracts.MailboxGmail)
+	if _, err := a.NoticeCurrent(bg, notices.Notice{Kind: notices.KindReceiptsIncident}); !errors.Is(err, notices.ErrInvalid) {
+		t.Fatal("another kind")
+	}
+	w.tokens.err = providers.ErrInvalidGrant
+	w.poll(a, id)
+	g := w.grantOf(a, id)
+	n := providersync.ReauthNotice(account, id, w.kind, g.BreakID, g.BrokenWhy, w.clock.Now())
+	if ok, err := b.NoticeCurrent(bg, n); !ok || err != nil {
+		t.Fatalf("the same break: %v %v", ok, err)
+	}
+	other := n
+	other.Account = "acc_other"
+	if ok, _ := b.NoticeCurrent(bg, other); ok {
+		t.Fatal("another account's mailbox")
+	}
+	again := providersync.ReauthNotice(account, id, w.kind, "ffffffffffffffffffffffffffffffff", g.BrokenWhy, w.clock.Now())
+	if ok, _ := b.NoticeCurrent(bg, again); ok {
+		t.Fatal("another break")
+	}
+	must(t, w.st.Memory.DeleteEntry(bg, inbox.Partition(id), mailboxes.KeyGrant))
+	if ok, err := b.NoticeCurrent(bg, n); ok || err != nil {
+		t.Fatalf("no grant: %v %v", ok, err)
+	}
+	must(t, a.mb.Disconnect(bg, caller(), id))
+	if ok, err := b.NoticeCurrent(bg, n); ok || err != nil {
+		t.Fatalf("ended: %v %v", ok, err)
+	}
+}
+
+// What the person sees: backoff while the schedule's backoff runs.
+func TestTheViewShowsBackoff(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	w.fake.Before = func(c providerstest.Call) error {
+		if c.Method == "live" {
+			return providers.Throttled(time.Hour)
+		}
+		return nil
+	}
+	w.poll(a, id)
+	m, err := a.mb.Get(bg, caller(), id)
+	must(t, err)
+	if m.State != contracts.MailboxBackoff || m.Sync.BackoffUntil.IsZero() {
+		t.Fatalf("shown %q", m.State)
+	}
+}
+
+// Three 403s in a row break the grant; a refresh answering no access token
+// is unavailable; an engine without Tokens reads no Gmail; an IMAP host
+// that left the closed list is off.
+func TestMoreStepOutcomes(t *testing.T) {
+	w, a, _, id := connected(t, contracts.MailboxOutlook)
+	w.fake.Before = func(c providerstest.Call) error { return providers.ErrForbidden }
+	for range 3 {
+		w.poll(a, id)
+	}
+	if g := w.grantOf(a, id); g.State != mailboxes.GrantBroken || g.BrokenWhy != providers.WhyForbidden {
+		t.Fatalf("grant %+v", g)
+	}
+	w2, a2, _, id2 := connected(t, contracts.MailboxGmail)
+	w2.tokens.answer(providerstest.TokenAnswer{Refreshed: providers.Refreshed{ExpiresAt: start.AddDate(1, 0, 0)}})
+	if got := w2.poll(a2, id2); got != providers.OutcomeUnavailable {
+		t.Fatalf("no access token: %q", got)
+	}
+	noTokens := w2.enclaveWith(func(c *providersync.Config) { c.Tokens = nil })
+	if got := w2.poll(noTokens, id2); got != providers.OutcomeOff {
+		t.Fatalf("no Tokens: %q", got)
+	}
+	w3 := newWorld(t, contracts.MailboxIMAP)
+	a3 := w3.enclave()
+	w3.fill()
+	id3 := w3.connect(a3)
+	off := w3.enclaveWith(func(c *providersync.Config) { c.IMAPHosts = nil })
+	if got := w3.poll(off, id3); got != providers.OutcomeOff {
+		t.Fatalf("a host off the list: %q", got)
+	}
+}
+
+// arrivals records the hints of mail stored (inbox.Arrivals).
+type arrivals struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (a *arrivals) Arrived(string, time.Time) {
+	a.mu.Lock()
+	a.n++
+	a.mu.Unlock()
+}
+
+// T97 (the engine's half): what webhooks select. Mail from the live stream,
+// delayed mail and mail dated after connecting found by a resync are
+// stored with origin live; history is history; each store hints the
+// webhooks' queue.
+func TestT97OriginsForWebhooks(t *testing.T) {
+	w := newWorld(t, contracts.MailboxGmail)
+	w.history = 30
+	a := w.enclave()
+	w.fill()
+	old := w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, -3))
+	id := w.connect(a)
+	live := w.fake.Add(t, providerstest.Message(2), w.clock.Now().AddDate(0, 0, -5)) // delayed, from the live stream
+	w.settle(a, id, 4)
+	w.fake.LosePosition(t)
+	afterConnect := w.fake.AddLabelled(providerstest.Message(3), w.clock.Now(), "INBOX")
+	// Found by the reset's enumeration, not the live stream: dated after
+	// connecting, so live.
+	w.hooks.set(func(h *hooks) {
+		h.live = func(src providers.Source, ctx ctxT, r providers.LiveRequest) (providers.Page, error) {
+			p, err := src.Live(ctx, r)
+			for i := range p.Units {
+				var keep []providers.Change
+				for _, c := range p.Units[i].Changes {
+					if c.Occurrence != afterConnect {
+						keep = append(keep, c)
+					}
+				}
+				p.Units[i].Changes = keep
+			}
+			return p, err
+		}
+	})
+	w.settle(a, id, 6)
+	box, err := a.mb.Open(bg, caller(), id, mailboxes.AccessReadMessage)
+	must(t, err)
+	reader := inbox.NewReaderAt(w.st, w.clock.Now)
+	for o, history := range map[providers.Occurrence]bool{old: true, live: false, afterConnect: false} {
+		c := w.claim(a, id, o)
+		if c == nil || c.State != mailboxes.ClaimStored {
+			t.Fatalf("%v not stored: %+v", o, c)
+		}
+		got, err := reader.History(bg, box, c.Message)
+		must(t, err)
+		if got != history {
+			t.Errorf("%v: history %v, want %v", o, got, history)
+		}
+	}
+}
+
+// T161 and T181 (the engine's half): a raw import holds its class's
+// reservation from before its body is read until Store returns; a message
+// whose header block passes its bound is too complex, refused before DKIM
+// and the parser, its claim excluded and counted, no item written.
+func TestT161T181TheRawStage(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	held := -1
+	w.hooks.set(func(h *hooks) {
+		h.raw = func(src providers.Source, ctx ctxT, o providers.Occurrence, buf []byte) (providers.Fetched, error) {
+			held, _ = a.pool.Held(providersync.ClassRaw)
+			return src.Raw(ctx, o, buf)
+		}
+	})
+	var b strings.Builder
+	b.WriteString("From: a@example.org\r\nTo: b@example.org\r\nSubject: wide\r\n")
+	field := "X-Pad: " + strings.Repeat("a", 15000) + "\r\n"
+	for b.Len() < inbox.MaxHeaderBytes+len(field) {
+		b.WriteString(field)
+	}
+	b.WriteString("\r\nbody\r\n")
+	o := w.fake.Add(t, []byte(b.String()), w.clock.Now())
+	w.settle(a, id, 2)
+	if held != 1 {
+		t.Fatalf("%d raw reservations held while the body was read, want 1", held)
+	}
+	c := w.claim(a, id, o)
+	if c == nil || c.State != mailboxes.ClaimExcluded || c.ExcludedWhy != mailboxes.ExcludedTooComplex || len(w.messages(id)) != 0 {
+		t.Fatalf("claim %+v, %d copies", c, len(w.messages(id)))
+	}
+	if s := readSync(w, a, id); s.TooComplex != 1 {
+		t.Fatalf("too_complex %d", s.TooComplex)
+	}
+	if n, _ := a.pool.Held(providersync.ClassRaw); n != 0 {
+		t.Fatal("the reservation outlived the import")
 	}
 }

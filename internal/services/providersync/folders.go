@@ -2,6 +2,7 @@ package providersync
 
 import (
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -105,7 +106,7 @@ func (st *step) reconcileFolders() (toBaseline []providers.Folder, lost bool, er
 	}
 	if l.Complete {
 		// A fold# whose folder has no cursor and no listing: deleted.
-		for h := range st.ps.foldKeys {
+		for _, h := range slices.Sorted(maps.Keys(st.ps.foldKeys)) {
 			if _, listed := byHMAC[h]; listed {
 				continue
 			}

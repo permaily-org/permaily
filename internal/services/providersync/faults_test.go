@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -59,6 +60,18 @@ func scenarioOf(kind contracts.MailboxKind) scenario {
 		w.fake.LosePosition(w.t)
 		os = append(os, w.fake.Add(w.t, providerstest.Message(20), w.clock.Now()))
 		w.settle(e, id, 3)
+		// The scheduler's paths under the same faults: passes over the due
+		// index, the repair, the person's view and the send-time check.
+		for range 2 {
+			w.clock.Advance(providersync.PollEvery + providersync.PollJitter)
+			e.Pass(bg, true)
+			e.Wait()
+		}
+		e.Repair(bg)
+		if b, err := e.mb.Importer().OpenProvider(bg, id); err == nil {
+			_, _, _ = e.SyncView(bg, b.Box, kind)
+			_, _ = e.NoticeCurrent(bg, providersync.ReauthNotice(account, id, kind, "0123456789abcdef0123456789abcdef", providers.WhyInvalidGrant, w.clock.Now()))
+		}
 		return os
 	}
 }
@@ -136,8 +149,13 @@ func (w *world) arm(f *faults) {
 	f.mu.Unlock()
 	saved := w.st.Interrupt
 	w.st.Interrupt = func(ctx context.Context, step store.Step, partition, key string) error {
-		if err := f.storeCall(); err != nil {
-			return err
+		// The due index's minute reads (a deep pass lists 4,320 of them)
+		// are not counted: a fault there only skips a minute, and would
+		// crowd out the calls that decide.
+		if !strings.HasPrefix(partition, providersync.PartitionDue) {
+			if err := f.storeCall(); err != nil {
+				return err
+			}
 		}
 		return saved(ctx, step, partition, key)
 	}
@@ -190,13 +208,15 @@ func sweepRun(t *testing.T, kind contracts.MailboxKind, f *faults) ([]bool, bool
 func TestFaultSweeps(t *testing.T) {
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxIMAP, contracts.MailboxOutlook} {
 		t.Run(string(kind), func(t *testing.T) {
+			began := time.Now()
 			golden, twice, _, storeCalls, providerCalls := sweepRun(t, kind, &faults{})
+			t.Logf("%d store calls, %d provider calls, a run takes %v", storeCalls, providerCalls, time.Since(began))
 			if twice {
 				t.Fatal("the fault-free run holds a copy twice")
 			}
-			stride := max(1, storeCalls/300)
-			if testing.Short() {
-				stride = max(1, storeCalls/30)
+			stride, pstride := max(1, storeCalls/200), 1
+			if testing.Short() || raceOn {
+				stride, pstride = max(1, storeCalls/20), max(1, providerCalls/10)
 			}
 			check := func(what string, f *faults) {
 				t.Helper()
@@ -219,7 +239,7 @@ func TestFaultSweeps(t *testing.T) {
 			for n := 1; n <= storeCalls; n += stride {
 				check(fmt.Sprintf("deadline at store call %d", n), &faults{store: n, late: true})
 			}
-			for n := 1; n <= providerCalls; n++ {
+			for n := 1; n <= providerCalls; n += pstride {
 				for _, err := range []error{providers.ErrUnavailable, providers.Throttled(time.Minute), providers.ErrTimeout, providers.ErrInvalid} {
 					check(fmt.Sprintf("provider call %d (%v)", n, err), &faults{provider: n, perr: err})
 				}

@@ -2,6 +2,8 @@ package providersync
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -46,7 +48,8 @@ func (st *step) run() (bool, error) {
 // entry at the version of its last read or write, then the handoffs that
 // write made safe (L1). A step that changed nothing writes nothing.
 func (st *step) end() error {
-	for _, f := range st.folds {
+	for _, h := range slices.Sorted(maps.Keys(st.folds)) {
+		f := st.folds[h]
 		if f.dirty && !f.gone && f.c != nil {
 			if err := st.writeFold(f); err != nil {
 				st.syncOK = false
@@ -145,7 +148,7 @@ func (st *step) resetAll() error {
 			have[f.Folder] = true
 		}
 		st.mu.Unlock()
-		for h := range hs {
+		for _, h := range slices.Sorted(maps.Keys(hs)) {
 			fe, err := st.readFold(h)
 			if err != nil {
 				return err
@@ -183,11 +186,7 @@ func (st *step) beginResync(now time.Time) {
 		s.PhaseBefore = s.Phase
 		s.Phase = PhaseResyncing
 	}
-	nonce, err := st.e.random(16)
-	if err != nil {
-		nonce = "00000000000000000000000000000000"
-	}
-	s.Reconcile = &Reconcile{StartedAt: now, Nonce: nonce}
+	s.Reconcile = &Reconcile{StartedAt: now, Nonce: random(16)}
 	s.Unit = nil
 	s.CaughtUp = true
 	for i := range s.Folders {
@@ -308,11 +307,7 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 		return unitResult{}, nil
 	}
 	if !resumed {
-		n, err := st.e.random(16)
-		if err != nil {
-			return unitResult{}, err
-		}
-		nonce = n
+		nonce = random(16)
 		start := &UnitStart{ID: id, Digest: dg, Nonce: nonce, StartedAt: st.e.now()}
 		if err := r.write(start); err != nil {
 			return unitResult{}, err

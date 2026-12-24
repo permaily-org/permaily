@@ -408,8 +408,8 @@ func (w *world) enclaveWith(change func(*providersync.Config)) *enclave {
 	}
 	cfg := providersync.Config{
 		Entries: w.st, Keys: w.keys, Importer: mb.Importer(), Grants: mb,
-		Adapters:  map[contracts.MailboxKind]providers.Adapter{w.kind: hookedAdapter{Adapter: w.fake.Adapter(), h: &w.hooks}},
-		Tokens:    w.tokens, Notices: w.queue, Clock: w.clock, Ready: w.ready,
+		Adapters: map[contracts.MailboxKind]providers.Adapter{w.kind: hookedAdapter{Adapter: w.fake.Adapter(), h: &w.hooks}},
+		Tokens:   w.tokens, Notices: w.queue, Clock: w.clock, Ready: w.ready,
 		IMAPHosts: []providers.IMAPHost{{ID: providerstest.FakeIMAPHost, Brand: "Fastmail", Host: "imap.fastmail.com", FailureDomain: "fastmail"}},
 		Index:     w.index,
 		Log:       slog.New(slog.NewJSONHandler(w.logs, nil)),

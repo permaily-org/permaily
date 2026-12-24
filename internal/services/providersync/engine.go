@@ -5,8 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -59,8 +60,6 @@ type Config struct {
 	Pool *Pool
 	// Clock is the engine's time; SystemClock when nil.
 	Clock Clock
-	// Random fills b with random bytes; crypto/rand when nil.
-	Random func(b []byte) error
 	// Log takes counts and fixed kinds only: never an identifier, an
 	// address, a folder, a subject or a token.
 	Log *slog.Logger
@@ -118,22 +117,15 @@ func New(cfg Config) (*Engine, error) {
 	if cfg.Clock == nil {
 		cfg.Clock = SystemClock{}
 	}
-	if cfg.Random == nil {
-		cfg.Random = func(b []byte) error { _, err := io.ReadFull(rand.Reader, b); return err }
-	}
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 	if cfg.Pool == nil {
 		cfg.Pool = NewPool(cfg.Clock)
 	}
-	name := make([]byte, 16)
-	if err := cfg.Random(name); err != nil {
-		return nil, err
-	}
 	now := cfg.Clock.Now().UTC()
 	return &Engine{
-		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: hex.EncodeToString(name), started: now,
+		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
 		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
 		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{},
 	}, nil
@@ -145,13 +137,11 @@ func (e *Engine) now() time.Time { return e.clock.Now().UTC() }
 // connect routes reserve from too (pull request 9).
 func (e *Engine) Pool() *Pool { return e.pool }
 
-// random is n random bytes in hex.
-func (e *Engine) random(n int) (string, error) {
+// random is n random bytes in hex (crypto/rand, which never fails).
+func random(n int) string {
 	b := make([]byte, n)
-	if err := e.cfg.Random(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // count adds one to a fixed kind of the hourly log line.
@@ -370,9 +360,10 @@ const passEvery = 15 * time.Second
 
 // logCounts writes the hourly line: counts by fixed kind, nothing else.
 func (e *Engine) logCounts() {
+	counts := e.Counts()
 	attrs := []any{}
-	for k, v := range e.Counts() {
-		attrs = append(attrs, k, v)
+	for _, k := range slices.Sorted(maps.Keys(counts)) {
+		attrs = append(attrs, k, counts[k])
 	}
 	e.log.Info("providersync", attrs...)
 }

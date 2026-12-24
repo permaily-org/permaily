@@ -2,6 +2,7 @@ package providersync
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -188,7 +189,7 @@ func (e *Engine) backoff(failures int, retryAfter time.Duration) (time.Duration,
 		base = Backoff[failures-1]
 	}
 	var b [8]byte
-	_ = e.cfg.Random(b[:])
+	_, _ = rand.Read(b[:])
 	f := float64(binary.BigEndian.Uint64(b[:])%10001)/10000*2 - 1 // [-1, 1]
 	return time.Duration(float64(base) * (1 + BackoffJitter*f)), false
 }
@@ -472,12 +473,8 @@ func (e *Engine) breakGrant(ctx context.Context, box mailboxes.ProviderBox, g *m
 	if g.State == mailboxes.GrantBroken {
 		return
 	}
-	id, err := e.random(16)
-	if err != nil {
-		return
-	}
 	next := *g
-	next.State, next.BrokenAt, next.BreakID, next.BrokenWhy, next.Noticed = mailboxes.GrantBroken, e.now(), id, why, false
+	next.State, next.BrokenAt, next.BreakID, next.BrokenWhy, next.Noticed = mailboxes.GrantBroken, e.now(), random(16), why, false
 	if err := e.cfg.Grants.PutGrant(ctx, box, &next); err != nil {
 		e.count("break_lost")
 		return

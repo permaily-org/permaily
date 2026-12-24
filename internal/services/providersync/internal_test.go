@@ -220,11 +220,7 @@ func TestNewRefuses(t *testing.T) {
 	if _, err := New(Config{}); !errors.Is(err, ErrConfig) {
 		t.Fatal(err)
 	}
-	cfg := Config{Entries: store.NewMemory(), Keys: keysFunc{}, Importer: noImporter{}, Grants: noGrants{}, Random: func([]byte) error { return errors.New("no randomness") }}
-	if _, err := New(cfg); err == nil {
-		t.Fatal("an engine without randomness")
-	}
-	cfg.Random = nil
+	cfg := Config{Entries: store.NewMemory(), Keys: keysFunc{}, Importer: noImporter{}, Grants: noGrants{}}
 	e, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)

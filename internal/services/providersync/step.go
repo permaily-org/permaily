@@ -326,12 +326,8 @@ func (st *step) writeAway(c *mailboxes.ProviderClaim, prev *store.Entry) (*store
 	if err := st.alive(); err != nil {
 		return nil, err
 	}
-	gen, err := st.e.random(16)
-	if err != nil {
-		return nil, err
-	}
 	key := awayKey(c.Key)
-	plain, err := MarshalAway(&Away{Message: c.Message, Generation: gen})
+	plain, err := MarshalAway(&Away{Message: c.Message, Generation: random(16)})
 	if err != nil {
 		return nil, err
 	}

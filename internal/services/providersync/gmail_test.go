@@ -68,7 +68,6 @@ func TestT27GmailHistory(t *testing.T) {
 	_ = providersync.PollEvery
 }
 
-
 // oneRecord makes the next history page from the cursor before last one
 // record holding every message added after the cursor (ADR 0042, T136: a
 // record naming thousands of messages), its id the last record's.
@@ -469,5 +468,64 @@ func TestT136T156AHugeRecordCutAgainAndAgain(t *testing.T) {
 	cuts := raws / 700
 	if raws > n+cuts+1 {
 		t.Fatalf("%d bodies read for %d items over %d cuts", raws, n, cuts)
+	}
+}
+
+// Gmail's history entries usually carry no labels (the adapter's finding):
+// every change is then ClassUnknown, and the engine reads the provider (a
+// message not held is fetched, one held is checked). This measures what
+// that costs in units against entries that carry their labels: 100 label
+// changes of held messages, and 100 arrivals straight into spam.
+func TestGmailsUnknownLabelsCost(t *testing.T) {
+	measure := func(unknown bool) int {
+		w, a, _, id := gmailWorld(t)
+		var held []providers.Occurrence
+		for i := range 100 {
+			held = append(held, w.fake.Add(t, providerstest.Message(i), w.clock.Now()))
+		}
+		w.settle(a, id, 30)
+		if unknown {
+			w.hooks.set(func(h *hooks) {
+				h.live = func(src providers.Source, ctx ctxT, r providers.LiveRequest) (providers.Page, error) {
+					p, err := src.Live(ctx, r)
+					for i := range p.Units {
+						for j := range p.Units[i].Changes {
+							p.Units[i].Changes[j].Labels, p.Units[i].Changes[j].Class = nil, providers.ClassUnknown
+						}
+					}
+					return p, err
+				}
+			})
+		}
+		b := a.MailboxBudget(id, contracts.MailboxGmail, false)
+		_ = b
+		units := 0
+		w.fake.Before = func(c providerstest.Call) error {
+			switch c.Method {
+			case "live":
+				units += providerstest.GmailUnitsHistory
+			case "evidence":
+				units += providerstest.GmailUnitsGet * len(c.Occurrences)
+			case "raw":
+				units += providerstest.GmailUnitsRaw
+			}
+			return nil
+		}
+		for _, o := range held {
+			w.fake.Relabel(o, "INBOX", "STARRED")
+		}
+		for i := range 100 {
+			w.fake.AddExcluded(t, providerstest.Message(1000+i), w.clock.Now())
+		}
+		w.settle(a, id, 60)
+		if n := len(w.messages(id)); n != 100 {
+			t.Fatalf("%d copies", n)
+		}
+		return units
+	}
+	with, without := measure(false), measure(true)
+	t.Logf("200 history records: %d units with labels, %d without (ADR 0042, \"Changed while building pull request 7\")", with, without)
+	if without < with+100*providerstest.GmailUnitsGet+100*providerstest.GmailUnitsRaw {
+		t.Fatalf("without labels %d, with %d: the unknown class did not read the provider", without, with)
 	}
 }
