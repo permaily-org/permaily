@@ -649,3 +649,60 @@ func TestG3ASlowWalkKeepsItsProgress(t *testing.T) {
 	}
 	t.Logf("walked and claimed in %d polls", polls)
 }
+
+// G1: a walk that spans steps while a folder moves: F moves from A, whose
+// children the refresh walk has not listed yet, to B, already read as
+// having none; the walk ends without F. F is not retired for that: its
+// place is read directly, it is there, and its position is kept, so a
+// backdated message added to it later still comes through its delta (a
+// new round would refuse it by its date).
+func TestG1AFolderMovedDuringAWalkKeepsItsPosition(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	fb := g.CreateFolder("msgfolderroot", "B")
+	fa := g.CreateFolder("msgfolderroot", "A")
+	ff := g.CreateFolder(fa, "F")
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	for range 6 {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	hasCursor := func() bool {
+		for _, c := range readFolds(w, a, id) {
+			if c.FolderID == ff {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasCursor() {
+		t.Fatal("F has no cursor")
+	}
+	var armed atomic.Bool
+	armed.Store(true)
+	g.OnRequest(func(r graphtest.Request) {
+		if r.Op == graphtest.OpChildFolders && r.Folder == fa && armed.CompareAndSwap(true, false) {
+			if err := g.MoveFolder(ff, fb); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	for polls := 0; polls < 24 && hasCursor(); polls++ {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	if armed.Load() {
+		t.Fatal("no walk listed A's children")
+	}
+	g.Deliver(ff, w.clock.Now().AddDate(0, 0, -3), providerstest.Message(1))
+	for range 12 {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	if got := w.holds(id); len(got) != 1 || !hasCursor() {
+		t.Fatalf("the backdated message in the moved folder: the person holds %v, F's cursor kept %v", got, hasCursor())
+	}
+}

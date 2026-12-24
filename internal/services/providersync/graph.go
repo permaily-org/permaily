@@ -250,6 +250,22 @@ func (st *step) markGoneFolders() error {
 			continue
 		}
 		role, isListed := listed[f.Folder]
+		if !isListed && st.caps.NotFoundIsEvidence {
+			// A walk that spans steps can miss a folder that moved while
+			// it ran: "not listed" is no absence. The folder is read
+			// directly, and only its own absence retires it (G1).
+			there, err := st.folderThere(fe.c.FolderID)
+			if err != nil {
+				return err
+			}
+			if there {
+				if fe.c.Role == roleGone {
+					fe.c.Role, fe.c.GoneIn = "", ""
+					fe.dirty = true
+				}
+				continue
+			}
+		}
 		switch {
 		case isListed && fe.c.Role == roleGone:
 			fe.c.Role, fe.c.GoneIn = role, ""
@@ -272,6 +288,24 @@ func (st *step) markGoneFolders() error {
 	return nil
 }
 
+// folderThere reads a Graph folder directly when the step's listing came
+// from a walk that spans steps (G1): false only on its own absence. A
+// listing read whole in this step is one snapshot, and its word stands.
+func (st *step) folderThere(id string) (bool, error) {
+	fw, ok := st.src.(providers.FolderWalker)
+	if !ok {
+		return false, nil
+	}
+	_, err := fw.Parent(st.ctx, id)
+	switch {
+	case errors.Is(err, providers.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, nil
+}
+
 // dropGoneFolders deletes, once a reconciliation completed, the fold# of
 // each folder marked gone and still not listed, then its entry.
 func (st *step) dropGoneFolders() error {
@@ -291,6 +325,14 @@ func (st *step) dropGoneFolders() error {
 			return err
 		}
 		if fe.c == nil || fe.c.Role != roleGone {
+			continue
+		}
+		if there, err := st.folderThere(fe.c.FolderID); err != nil {
+			return err
+		} else if there {
+			// Back, or moved while a walk ran: its position stays (G1).
+			fe.c.Role, fe.c.GoneIn = "", ""
+			fe.dirty = true
 			continue
 		}
 		if err := st.deleteFold(fe); err != nil {
