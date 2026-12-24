@@ -33,6 +33,10 @@ func answering(by map[string]string) *scripted {
 			return examineOK(tag, 9, 20)
 		case strings.HasPrefix(line, "LIST"):
 			return "* LIST () \"/\" INBOX\r\n* LIST (\\Junk) \"/\" Junk\r\n" + tag + " OK\r\n"
+		case strings.HasPrefix(line, "UID FETCH"):
+			// A fetch that names no UID: what a host holding none of them
+			// answers.
+			return tag + " OK done\r\n"
 		}
 		return standard
 	}}

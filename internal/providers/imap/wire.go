@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emersion/go-imap/v2"
+
 	"github.com/permaily-org/permaily/internal/providers"
 )
 
@@ -44,13 +46,17 @@ type pending struct {
 	// body's literal.
 	body bool
 	// uids is a UID FETCH's set: a response with what it asked for any
-	// other UID is refused.
+	// other UID is refused. set is it parsed, once (contains).
 	uids string
+	set  imap.UIDSet
 	// sasl: an AUTHENTICATE without an initial response, whose response
 	// line the writer takes until the host answers it.
 	sasl bool
 	// rd is what the preflight reads of the command's own answer.
 	rd *reading
+	// seq is the command's place among those written, from 1: a response
+	// whose first byte was read before it was written is not its answer.
+	seq uint64
 }
 
 // reading is what the preflight read of one command's answer in its window,
@@ -67,8 +73,10 @@ type reading struct {
 	// codes counts an EXAMINE's UIDVALIDITY and UIDNEXT; one of either
 	// twice is refused.
 	codes map[string]int
-	// uids are a UID FETCH's answers, gathered per UID of its set.
+	// uids are a UID FETCH's answers, gathered per UID of its set; anon
+	// counts the FETCH responses in its window that name no UID.
 	uids map[uint32]*gathered
+	anon int
 }
 
 // gathered is what a UID FETCH's responses said of one UID of its set, all
@@ -129,6 +137,7 @@ type wire struct {
 	authCaps bool // the last authentication's tagged OK carried CAPABILITY
 	commands []string
 	readings map[string]*reading // the last command of each name
+	seq      uint64              // commands begun
 }
 
 func newWire(tc net.Conn, timeout time.Duration) *wire {
@@ -235,7 +244,9 @@ func (w *wire) SetWriteDeadline(time.Time) error { return nil }
 
 // Read hands go-imap's decoder only bytes the preflight has checked: a
 // chunk is scanned whole before any of it is handed over, so a bound is
-// met before the decoder holds what passes it.
+// met before the decoder holds what passes it. What it hands over is the
+// chunk as read, but a body sent as a quoted string, held until it ends and
+// handed over as the literal it is equivalent to (scanner.out).
 func (w *wire) Read(p []byte) (int, error) {
 	for len(w.ready) == 0 {
 		if w.rerr != nil {
@@ -249,7 +260,7 @@ func (w *wire) Read(p []byte) (int, error) {
 			if serr := w.scan.feed(w.raw[:n]); serr != nil {
 				return 0, w.fail(serr)
 			}
-			w.ready = w.raw[:n]
+			w.ready = w.scan.out
 		}
 		if err != nil {
 			w.rerr = w.readError(err)
@@ -283,6 +294,8 @@ func (w *wire) begin(p pending) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	p.rd = &reading{name: p.name, tag: p.tag}
+	w.seq++
+	p.seq = w.seq
 	if w.readings == nil {
 		w.readings = map[string]*reading{}
 	}
@@ -349,19 +362,22 @@ func (w *wire) bodyAllowed() bool {
 // only flags is the host's own news of a flag, and passes. For a UID of
 // the set, every response is gathered (reading): a field said twice
 // differently is refused.
-func (w *wire) fetched(f fetchLine) error {
+func (w *wire) fetched(f fetchLine, from uint64) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	p := w.waiting("UID FETCH")
+	p := w.waiting("UID FETCH", from)
 	if p == nil {
 		if f.data {
 			return providers.ErrInvalid
 		}
 		return nil
 	}
-	if f.uid == 0 || !inSet(p.uids, f.uid) {
+	if f.uid == 0 || !p.contains(f.uid) {
 		if f.data {
 			return providers.ErrInvalid
+		}
+		if f.uid == 0 && p.rd != nil {
+			p.rd.anon++
 		}
 		return nil
 	}
@@ -409,6 +425,7 @@ type searchAnswer struct {
 	tag      string // the ESEARCH's TAG correlator
 	tagged   bool   // it had one, and it was read whole
 	uid      bool   // the ESEARCH says its numbers are UIDs
+	twice    bool   // the ESEARCH says one return item twice
 }
 
 // searched checks one SEARCH or ESEARCH response: the answer of the UID
@@ -416,13 +433,15 @@ type searchAnswer struct {
 // result of that command. go-imap's client gives a SEARCH to any search
 // waiting when it decodes it and merges two, gives an ESEARCH without a tag
 // to any, drops one with another tag, and lets a second replace the first:
-// none of those is ever the command's complete answer, so each is refused.
-func (w *wire) searched(l searchAnswer) error {
+// none of those is ever the command's complete answer, so each is refused;
+// nor is an ESEARCH that says a return item twice, of which go-imap's
+// client keeps the last.
+func (w *wire) searched(l searchAnswer, from uint64) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	p := w.waiting("UID SEARCH")
+	p := w.waiting("UID SEARCH", from)
 	switch {
-	case p == nil, l.numbered:
+	case p == nil, l.numbered, l.twice:
 		return providers.ErrInvalid
 	case l.esearch && (!l.tagged || l.tag != p.tag || !l.uid):
 		return providers.ErrInvalid
@@ -440,13 +459,13 @@ func (w *wire) searched(l searchAnswer) error {
 // is an EXAMINE's, which go-imap's client gives to whichever select waits
 // when it decodes it, so it is refused outside an EXAMINE's window, and
 // twice in one.
-func (w *wire) selectCode(code string) error {
+func (w *wire) selectCode(code string, from uint64) error {
 	if code != "UIDVALIDITY" && code != "UIDNEXT" {
 		return nil
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	p := w.waiting("EXAMINE")
+	p := w.waiting("EXAMINE", from)
 	if p == nil {
 		return providers.ErrInvalid
 	}
@@ -465,24 +484,37 @@ func (w *wire) selectCode(code string) error {
 // listed checks a LIST response: a LIST's answer, which go-imap's client
 // adds to whichever LIST waits when it decodes it, so it is refused
 // outside a LIST's window.
-func (w *wire) listed() error {
+func (w *wire) listed(from uint64) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.waiting("LIST") == nil {
+	if w.waiting("LIST", from) == nil {
 		return providers.ErrInvalid
 	}
 	return nil
 }
 
 // waiting is the command of name that waits for its tagged answer, or nil;
-// w.mu held.
-func (w *wire) waiting(name string) *pending {
+// w.mu held. from is the commands begun when the response's first byte was
+// read: a command written after it was not asked yet, so the response is
+// not its answer (nil), whatever go-imap's client, which hands a response
+// over once it ends, makes of it.
+func (w *wire) waiting(name string, from uint64) *pending {
 	for i := range w.pending {
 		if w.pending[i].name == name {
+			if w.pending[i].seq > from {
+				return nil
+			}
 			return &w.pending[i]
 		}
 	}
 	return nil
+}
+
+// begun is the number of commands begun.
+func (w *wire) begun() uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.seq
 }
 
 // last is a copy of what the preflight read of the last command of name,
@@ -503,26 +535,33 @@ func (w *wire) last(name string) *reading {
 	return &c
 }
 
-// inSet says uid is in a set as uidSetShape allows it.
-func inSet(set string, uid uint32) bool {
-	for _, part := range strings.Split(set, ",") {
+// contains says uid is in a UID FETCH's set, parsed at its first response.
+func (p *pending) contains(uid uint32) bool {
+	if p.set == nil {
+		p.set = uidSet(p.uids)
+	}
+	return p.set.Contains(imap.UID(uid))
+}
+
+// uidSet is a set as uidSetShape allows it, read once a command begins so
+// a response costs no parse of it: a part that is no UID left out.
+func uidSet(v string) imap.UIDSet {
+	var set imap.UIDSet
+	for _, part := range strings.Split(v, ",") {
 		a, b, isRange := strings.Cut(part, ":")
 		lo, err := strconv.ParseUint(a, 10, 32)
-		if err != nil {
+		if err != nil || lo == 0 {
 			continue
 		}
 		hi := lo
 		if isRange {
-			if hi, err = strconv.ParseUint(b, 10, 32); err != nil {
+			if hi, err = strconv.ParseUint(b, 10, 32); err != nil || hi == 0 {
 				continue
 			}
 		}
-		lo, hi = min(lo, hi), max(lo, hi)
-		if uint64(uid) >= lo && uint64(uid) <= hi {
-			return true
-		}
+		set = append(set, imap.UIDRange{Start: imap.UID(min(lo, hi)), Stop: imap.UID(max(lo, hi))})
 	}
-	return false
+	return set
 }
 
 // untagged counts one untagged response of kind against the commands
@@ -555,6 +594,13 @@ func (w *wire) untagged(kind string) error {
 type scanner struct {
 	w *wire
 
+	// out is what the last chunk hands go-imap's decoder: its bytes, but a
+	// body's quoted string, held in qbody (decoded, within MaxLine) until
+	// its closing quote and then handed over as "{n}\r\n" and its bytes.
+	out   []byte
+	qbody []byte
+	hold  bool // the byte just read is held, not handed over
+
 	st     int
 	line   int   // non-literal bytes of this physical line
 	lit    int64 // bytes of the literal being passed
@@ -563,6 +609,8 @@ type scanner struct {
 	digits int
 	n      int64 // bytes of this chunk counted against MaxAnswer
 
+	started     bool   // the response's first byte was read
+	from        uint64 // the commands begun then
 	tokens      int
 	depth       int
 	uid         uint32   // a FETCH response's UID
@@ -592,6 +640,9 @@ type scanner struct {
 	esTagBad bool // a tag too long to compare, or a second one
 	esFirst  bool // the first word after the correlator was read
 	esUID    bool // and it was UID
+	esItems  uint8
+	esValue  bool // the next word is a return item's value
+	esTwice  bool // a return item said twice, or one go-imap's client drops
 }
 
 // What a quoted string is kept for.
@@ -614,21 +665,26 @@ const (
 	stMarkerCR
 	stMarkerLF
 	stLiteral
+	stBodyQuoted // a body's quoted string
+	stBodyEscape // after a backslash in it
 )
 
 // maxTok is as much of a token as the scanner keeps: enough for a
 // response's type, a code's name and "BODY[]".
 const maxTok = 32
 
-// feed scans one chunk of the server's bytes.
+// feed scans one chunk of the server's bytes, and leaves in out what of
+// it go-imap's decoder is handed.
 func (s *scanner) feed(b []byte) error {
 	s.n = 0
+	s.out = s.out[:0]
 	for i := 0; i < len(b); i++ {
 		if s.st == stLiteral {
 			n := min(int64(len(b)-i), s.lit)
 			if !s.body {
 				s.n += n
 			}
+			s.out = append(s.out, b[i:i+int(n)]...)
 			s.lit -= n
 			i += int(n) - 1
 			if s.lit == 0 {
@@ -640,16 +696,53 @@ func (s *scanner) feed(b []byte) error {
 		if err := s.byte(b[i]); err != nil {
 			return err
 		}
+		if !s.hold {
+			s.out = append(s.out, b[i])
+		}
+		s.hold = false
 	}
 	return s.w.count(s.n)
 }
 
+// bodyQuoted reads a byte of a body's quoted string, held: its escapes
+// (only \" and \\, RFC 9051's quoted-specials) decoded into qbody, no CR,
+// LF or NUL; at its closing quote, the literal it is equivalent to is
+// handed over in its place. MaxLine bounds it, as every byte of a line.
+func (s *scanner) bodyQuoted(c byte) error {
+	s.hold = true
+	switch {
+	case c == '\r' || c == '\n' || c == 0:
+		return providers.ErrInvalid
+	case s.st == stBodyEscape:
+		if c != '"' && c != '\\' {
+			return providers.ErrInvalid
+		}
+		s.st = stBodyQuoted
+	case c == '\\':
+		s.st = stBodyEscape
+		return nil
+	case c == '"':
+		s.st = stLine
+		s.out = strconv.AppendInt(append(s.out, '{'), int64(len(s.qbody)), 10)
+		s.out = append(append(s.out, '}', '\r', '\n'), s.qbody...)
+		s.qbody = s.qbody[:0]
+		return nil
+	}
+	s.qbody = append(s.qbody, c)
+	return nil
+}
+
 func (s *scanner) byte(c byte) error {
+	if !s.started {
+		s.started, s.from = true, s.w.begun()
+	}
 	s.line++
 	if s.line > MaxLine {
 		return providers.ErrBounds
 	}
 	switch s.st {
+	case stBodyQuoted, stBodyEscape:
+		return s.bodyQuoted(c)
 	case stCR:
 		if c != '\n' {
 			// A CR alone, or an LF alone below, is a line's end to go-imap's
@@ -760,9 +853,17 @@ func (s *scanner) plain(c byte) error {
 		return nil
 	case '"':
 		if s.afterBody {
-			// A body as a quoted string wedges go-imap's client: a body is
-			// a literal, or NIL.
-			return providers.ErrInvalid
+			// A body as a quoted string (RFC 9051's nstring) wedges
+			// go-imap's client: it is held and handed over as the literal
+			// it is equivalent to (bodyQuoted), ahead of its UID refused
+			// as a literal is (startLiteral).
+			if s.uid == 0 {
+				return providers.ErrInvalid
+			}
+			s.afterBody = false
+			s.st, s.hold = stBodyQuoted, true
+			s.qbody = s.qbody[:0]
+			return s.count()
 		}
 		s.afterStatus = false
 		s.st = stQuoted
@@ -903,15 +1004,42 @@ func (s *scanner) fetchItem(prev, t string) error {
 }
 
 // esearchWord reads a word of an ESEARCH response after its first two: the
-// TAG correlator's value as an atom, and whether the first word after the
-// correlator is UID.
+// TAG correlator's value as an atom, whether the first word after the
+// correlator is UID, and each return item go-imap's client reads, which
+// must not come twice.
 func (s *scanner) esearchWord(prev, raw, t string) {
 	switch {
 	case s.depth == 1 && prev == "TAG":
 		s.setTag(raw, len(raw) >= maxTok)
 	case s.depth == 0 && !s.esFirst:
 		s.esFirst, s.esUID = true, t == "UID"
+		if !s.esUID {
+			s.esItem(t)
+		}
+	case s.depth == 0:
+		s.esItem(t)
 	}
+}
+
+// esItems are the return items go-imap's client keeps, the last of each.
+var esItems = map[string]uint8{"ALL": 1, "MIN": 2, "MAX": 4, "COUNT": 8, "MODSEQ": 16}
+
+// esItem reads a word of an ESEARCH's return data, which go-imap's client
+// takes as a name and one value, again and again: a name it keeps, once
+// (a second says two things, and it keeps the last); then its value, one
+// word (a value of any other shape stops its decoder). Any other name it
+// drops with its value, and what that said is lost: refused too.
+func (s *scanner) esItem(t string) {
+	if s.esValue {
+		s.esValue = false
+		return
+	}
+	bit := esItems[t]
+	if bit == 0 || s.esItems&bit != 0 {
+		s.esTwice = true
+	}
+	s.esItems |= bit
+	s.esValue = true
 }
 
 // setTag keeps an ESEARCH's tag; one too long to have been read whole, or
@@ -1022,17 +1150,17 @@ func (s *scanner) endLine() error {
 	case "+":
 		return nil
 	case "*":
-		if err := s.w.selectCode(s.codeWord); err != nil {
+		if err := s.w.selectCode(s.codeWord, s.from); err != nil {
 			return err
 		}
 		var err error
 		switch k := s.kind(); k {
 		case "FETCH":
-			err = s.w.fetched(fetchLine{uid: s.uid, data: s.data, hasDate: s.hasDate, date: s.date, hasSize: s.hasSize, size: s.size})
+			err = s.w.fetched(fetchLine{uid: s.uid, data: s.data, hasDate: s.hasDate, date: s.date, hasSize: s.hasSize, size: s.size}, s.from)
 		case "SEARCH", "ESEARCH":
-			err = s.w.searched(searchAnswer{numbered: s.words[1] != k, esearch: k == "ESEARCH", tag: s.esTag, tagged: s.esTagged, uid: s.esUID})
+			err = s.w.searched(searchAnswer{numbered: s.words[1] != k, esearch: k == "ESEARCH", tag: s.esTag, tagged: s.esTagged, uid: s.esUID, twice: s.esTwice}, s.from)
 		case "LIST":
-			err = s.w.listed()
+			err = s.w.listed(s.from)
 		}
 		if err != nil {
 			return err
@@ -1045,6 +1173,7 @@ func (s *scanner) endLine() error {
 
 func (s *scanner) reset() {
 	s.st = stLine
+	s.started, s.from = false, 0
 	s.line, s.tokens, s.depth, s.code, s.uid = 0, 0, 0, 0, 0
 	s.data = false
 	s.words = s.words[:0]
@@ -1054,6 +1183,7 @@ func (s *scanner) reset() {
 	s.capture, s.capt, s.captBad = capNone, s.capt[:0], false
 	s.uidSeen, s.hasDate, s.date, s.hasSize, s.size = false, false, "", false, 0
 	s.esTag, s.esTagged, s.esTagBad, s.esFirst, s.esUID = "", false, false, false, false
+	s.esItems, s.esValue, s.esTwice = 0, false, false
 }
 
 func isNumber(v string) bool {

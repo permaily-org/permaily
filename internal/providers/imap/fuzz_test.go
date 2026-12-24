@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ var seedAnswers = []string{
 	"* ESEARCH (TAG \"T6\") UID ALL 15:17,19\r\nT6 OK\r\n",
 	"* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\" BODY[] {5}\r\nhello)\r\nT7 OK\r\n",
 	"* NO [ALERT] text ( with [ odd \" marks\r\n+ go on\r\n* BYE bye\r\nT8 NO [NONEXISTENT] gone\r\n",
+	"* 1 FETCH (UID 15 BODY[] \"a\\\"b\")\r\nT9 OK\r\n",
 }
 
 // fixed is a connection that answers what it is given, then the end, and
@@ -41,8 +43,9 @@ type fixed struct {
 func (f *fixed) Read(p []byte) (int, error) { return f.r.Read(p) }
 
 // FuzzScanner (T39): the preflight over any bytes, cut anywhere, under any
-// command: it never panics, and whether it refuses does not depend on how
-// the bytes were cut into reads.
+// command: it never panics, and neither whether it refuses nor what it
+// hands go-imap's decoder (a quoted body as its literal) depends on how the
+// bytes were cut into reads.
 func FuzzScanner(f *testing.F) {
 	for i, s := range seedAnswers {
 		f.Add([]byte(s), uint16(i+1), byte(i))
@@ -54,26 +57,33 @@ func FuzzScanner(f *testing.F) {
 	f.Add([]byte("* SEARCH 16\r\n* SEARCH\r\n* 1 SEARCH 4294967295\r\nT1 OK\r\n"), uint16(7), byte(4))
 	f.Add([]byte("* 1 FETCH (UID 15 FLAGS (\\Seen))\r\n* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\" RFC822.SIZE 12)\r\n* 1 FETCH (UID 15 RFC822.SIZE 13)\r\n"), uint16(9), byte(3))
 	f.Add([]byte("* OK [UIDVALIDITY 9] v\r\n* OK [UIDVALIDITY 10] v\r\n* OK [UIDNEXT 99] n\r\n"), uint16(4), byte(2))
+	// The second review: quoted bodies, empty, escaped, cut, before their
+	// UID, with a bad escape.
+	f.Add([]byte("* 1 FETCH (UID 15 BODY[] \"a\\\"b\\\\c\" INTERNALDATE \"24-Dec-2026 10:00:00 +0000\")\r\nT1 OK\r\n"), uint16(2), byte(6))
+	f.Add([]byte("* 1 FETCH (UID 15 BODY[] \"\")\r\n* 2 FETCH (BODY[] \"x\" UID 16)\r\n"), uint16(1), byte(6))
+	f.Add([]byte("* 1 FETCH (UID 15 BODY[] \"a\\nb\")\r\n"), uint16(3), byte(6))
 	f.Fuzz(func(t *testing.T, data []byte, cut uint16, which byte) {
 		names := []string{"CAPABILITY", "LIST", "EXAMINE", "UID FETCH", "UID SEARCH", "LOGOUT", "UID FETCH", "NOOP"}
-		run := func(size int) error {
+		run := func(size int) ([]byte, error) {
 			w, _ := newRecorded()
 			name := names[int(which)%len(names)]
 			w.pending = []pending{{tag: "T1", name: name, body: which%2 == 0, uids: "1:100"}}
 			w.commands = []string{name}
-			for len(data) > 0 {
-				n := min(size, len(data))
-				if err := w.scan.feed(data[:n]); err != nil {
-					return err
+			var out []byte
+			for b := data; len(b) > 0; {
+				n := min(size, len(b))
+				if err := w.scan.feed(b[:n]); err != nil {
+					return nil, err
 				}
-				data = data[n:]
+				out = append(out, w.scan.out...)
+				b = b[n:]
 			}
-			return nil
+			return out, nil
 		}
-		whole := run(len(data) + 1)
-		parts := run(int(cut)%64 + 1)
-		if (whole == nil) != (parts == nil) {
-			t.Fatalf("whole: %v; cut every %d: %v", whole, int(cut)%64+1, parts)
+		whole, werr := run(len(data) + 1)
+		parts, perr := run(int(cut)%64 + 1)
+		if (werr == nil) != (perr == nil) || !bytes.Equal(whole, parts) {
+			t.Fatalf("whole: %q %v; cut every %d: %q %v", whole, werr, int(cut)%64+1, parts, perr)
 		}
 	})
 }
@@ -198,6 +208,10 @@ func FuzzFetch(f *testing.F) {
 	f.Add("* 1 FETCH (UID 15 RFC822.SIZE 12)\r\n* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\")\r\n* 2 FETCH (UID 16 FLAGS ())\r\n")
 	f.Add("* 1 FETCH (UID 15 INTERNALDATE \"24-Dec-2026 10:00:00 +0000\" RFC822.SIZE 12)\r\n* 1 FETCH (UID 15 RFC822.SIZE 13)\r\n")
 	f.Add("* 1 FETCH (UID 15 FLAGS ())\r\n* 1 FETCH (UID 15 BODY[] {5}\r\nhello)\r\n")
+	// The second review: a body as a quoted string, empty or escaped; NIL.
+	f.Add("* 1 FETCH (UID 15 BODY[] \"he\\\"llo\" INTERNALDATE \"24-Dec-2026 10:00:00 +0000\")\r\n")
+	f.Add("* 1 FETCH (UID 15 BODY[] \"\")\r\n")
+	f.Add("* 1 FETCH (UID 15 BODY[] NIL)\r\n")
 	f.Fuzz(func(t *testing.T, answer string) {
 		s := fuzzSession(t, func(tag, line string) string {
 			switch {
@@ -249,34 +263,31 @@ func FuzzFetch(f *testing.F) {
 var answeredFor15 = regexp.MustCompile(`(?i)\* \d+ FETCH \(UID 0*15[ )]`)
 
 // FuzzSearch (T39): any answer to a presence search, SEARCH or ESEARCH
-// ("{tag}" the command's tag): one evidence an occurrence, in order, and a
+// ("{tag}" the command's tag), after any bytes sent before it (early, at the
+// end of the EXAMINE's answer): one evidence an occurrence, in order, and a
 // UID is gone only when the search completed with exactly one result of its
-// own (a SEARCH, or an ESEARCH with its tag and UID) that did not name it.
+// own (a SEARCH, or an ESEARCH with its tag and UID), wholly sent after the
+// search, that names it nowhere.
 func FuzzSearch(f *testing.F) {
-	f.Add("* SEARCH 15 17\r\n")
-	f.Add("* ESEARCH (TAG \"T4\") UID ALL 15:17\r\n")
-	f.Add("* SEARCH\r\n* 2 EXPUNGE\r\n")
-	f.Add("* SEARCH 99\r\n")
-	// The 2026-12-24 review's answers: a set past what was asked, to the
-	// last UID; no result; the empty ESEARCH; one of another tag, without
-	// one, merged.
-	f.Add("* ESEARCH (TAG \"{tag}\") UID ALL 1:200000\r\n")
-	f.Add("* ESEARCH (TAG \"{tag}\") UID ALL 15:4294967295\r\n")
-	f.Add("* SEARCH 4294967295\r\n")
-	f.Add("")
-	f.Add("* ESEARCH (TAG \"{tag}\") UID\r\n")
-	f.Add("* ESEARCH (TAG {tag}) UID ALL 16\r\n")
-	f.Add("* ESEARCH (TAG \"X9\") UID ALL 16\r\n")
-	f.Add("* ESEARCH UID ALL 16\r\n")
-	f.Add("* SEARCH 16\r\n* SEARCH\r\n")
-	f.Add("* SEARCH 16\r\n* ESEARCH (TAG \"{tag}\") UID\r\n")
-	f.Fuzz(func(t *testing.T, answer string) {
+	for _, a := range searchSeeds {
+		f.Add(a, "")
+	}
+	// The second review (2026-12-24): a result begun before its command (A),
+	// one ESEARCH that says an item twice, or a MIN or MAX its list
+	// contradicts (B).
+	f.Add("\r\n", "* SEARCH")
+	f.Add("\") UID\r\n", "* ESEARCH (TAG \"{next}")
+	f.Add("* ESEARCH (TAG \"{tag}\") UID ALL 15 ALL 16\r\n", "")
+	f.Add("* ESEARCH (TAG \"{tag}\") UID ALL 15:16 COUNT 2 COUNT 1\r\n", "")
+	f.Add("* ESEARCH (TAG \"{tag}\") UID ALL 15 MAX 17\r\n", "")
+	f.Fuzz(func(t *testing.T, answer, early string) {
 		var mu sync.Mutex
 		var sent string
 		s := fuzzSession(t, func(tag, line string) string {
 			switch {
 			case strings.HasPrefix(line, "EXAMINE"):
-				return examineOK(tag, 9, 20)
+				n, _ := strconv.Atoi(strings.TrimPrefix(tag, "T"))
+				return examineOK(tag, 9, 20) + strings.ReplaceAll(early, "{next}", "T"+strconv.Itoa(n+1))
 			case strings.HasPrefix(line, "LIST"):
 				return "* LIST () \"/\" INBOX\r\n" + tag + " OK\r\n"
 			case strings.HasPrefix(line, "UID SEARCH"):
@@ -285,40 +296,112 @@ func FuzzSearch(f *testing.F) {
 				sent = tag + "\x00" + a
 				mu.Unlock()
 				return a + tag + " OK\r\n"
+			case strings.HasPrefix(line, "UID FETCH"):
+				return tag + " OK\r\n" // the second form agrees: no UID named
 			}
 			return standard
 		})
-		var occs []providers.Occurrence
-		for uid := uint32(15); uid < 20; uid++ {
-			occs = append(occs, providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: "INBOX", UIDValidity: 9, UID: uid})
+		searchHolds(t, s, answer, &mu, &sent)
+	})
+}
+
+// searchSeeds are FuzzSearch's answers sent after the search alone.
+var searchSeeds = []string{
+	"* SEARCH 15 17\r\n",
+	"* ESEARCH (TAG \"T4\") UID ALL 15:17\r\n",
+	"* SEARCH\r\n* 2 EXPUNGE\r\n",
+	"* SEARCH 99\r\n",
+	// The 2026-12-24 review's answers: a set past what was asked, to the
+	// last UID; no result; the empty ESEARCH; one of another tag, without
+	// one, merged.
+	"* ESEARCH (TAG \"{tag}\") UID ALL 1:200000\r\n",
+	"* ESEARCH (TAG \"{tag}\") UID ALL 15:4294967295\r\n",
+	"* SEARCH 4294967295\r\n",
+	"",
+	"* ESEARCH (TAG \"{tag}\") UID\r\n",
+	"* ESEARCH (TAG {tag}) UID ALL 16\r\n",
+	"* ESEARCH (TAG \"X9\") UID ALL 16\r\n",
+	"* ESEARCH UID ALL 16\r\n",
+	"* SEARCH 16\r\n* SEARCH\r\n",
+	"* SEARCH 16\r\n* ESEARCH (TAG \"{tag}\") UID\r\n",
+}
+
+// searchHolds runs one Evidence of UIDs 15 to 19 on s and checks what
+// FuzzSearch asks of it: sent holds the search's tag and its answer.
+func searchHolds(t *testing.T, s *session, answer string, mu *sync.Mutex, sent *string) {
+	t.Helper()
+	var occs []providers.Occurrence
+	for uid := uint32(15); uid < 20; uid++ {
+		occs = append(occs, providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: "INBOX", UIDValidity: 9, UID: uid})
+	}
+	done := make(chan struct{})
+	var ev []providers.Evidence
+	var err error
+	go func() {
+		defer close(done)
+		ev, err = s.Evidence(context.Background(), inbox, occs)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the search's answer was never read: %q", answer)
+	}
+	if err != nil {
+		return
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	tag, a, _ := strings.Cut(*sent, "\x00")
+	for i, e := range ev {
+		if e.Occurrence != occs[i] {
+			t.Fatalf("%d: %+v of %q", i, e, a)
 		}
-		done := make(chan struct{})
-		var ev []providers.Evidence
-		var err error
-		go func() {
-			defer close(done)
-			ev, err = s.Evidence(context.Background(), inbox, occs)
-		}()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the search's answer was never read: %q", answer)
+		if e.Fact == providers.FactNotFound && (e.Proof != providers.ProofAbsent || ownResults(a, tag) != 1 || mentioned(a, tag, e.Occurrence.UID)) {
+			t.Fatalf("%d: %+v of %q", i, e, a)
 		}
-		if err != nil {
-			return
+	}
+	if len(ev) != len(occs) {
+		t.Fatalf("%d evidences", len(ev))
+	}
+}
+
+// mentioned says whether a result of tag in answer names uid anywhere: a
+// number of a SEARCH, or a set or number after an ESEARCH's ALL, MIN or
+// MAX, in any of its items.
+func mentioned(answer, tag string, uid uint32) bool {
+	for _, line := range strings.Split(answer, "\r\n") {
+		up := strings.ToUpper(line)
+		search := up == "* SEARCH" || strings.HasPrefix(up, "* SEARCH ")
+		if !search && ownResults(line+"\r\n", tag) == 0 {
+			continue
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		tag, a, _ := strings.Cut(sent, "\x00")
-		for i, e := range ev {
-			if e.Occurrence != occs[i] || e.Fact == providers.FactNotFound && (e.Proof != providers.ProofAbsent || ownResults(a, tag) != 1) {
-				t.Fatalf("%d: %+v of %q", i, e, a)
+		words := strings.Fields(strings.NewReplacer("(", " ", ")", " ").Replace(up))
+		for i, w := range words {
+			if !search && (i == 0 || !slices.Contains([]string{"ALL", "MIN", "MAX"}, words[i-1])) {
+				continue
+			}
+			if search && i > 0 && words[i-1] == "MODSEQ" {
+				continue
+			}
+			for _, part := range strings.Split(w, ",") {
+				a, b, isRange := strings.Cut(part, ":")
+				lo, err := strconv.ParseUint(a, 10, 32)
+				if err != nil {
+					continue
+				}
+				hi := lo
+				if isRange {
+					if hi, err = strconv.ParseUint(b, 10, 32); err != nil {
+						continue
+					}
+				}
+				if uint64(uid) >= min(lo, hi) && uint64(uid) <= max(lo, hi) {
+					return true
+				}
 			}
 		}
-		if len(ev) != len(occs) {
-			t.Fatalf("%d evidences", len(ev))
-		}
-	})
+	}
+	return false
 }
 
 // ownResults counts the lines of answer that can be the search tag's own

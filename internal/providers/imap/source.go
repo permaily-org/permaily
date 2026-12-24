@@ -550,7 +550,12 @@ func (s *session) search(ctx context.Context, set imap.UIDSet) ([]imap.UID, erro
 		return nil, providers.ErrInvalid
 	}
 	uids, ok := found(answer, set)
-	if !ok || res.Count != 0 && int(res.Count) != len(uids) {
+	switch {
+	case !ok, res.Count != 0 && int(res.Count) != len(uids):
+		return nil, providers.ErrInvalid
+	case res.Min != 0 && (len(uids) == 0 || uint32(uids[0]) != res.Min),
+		res.Max != 0 && (len(uids) == 0 || uint32(uids[len(uids)-1]) != res.Max):
+		// A MIN or a MAX the list contradicts: one of them is wrong.
 		return nil, providers.ErrInvalid
 	}
 	return uids, nil
@@ -620,6 +625,9 @@ func (s *session) Evidence(ctx context.Context, sc providers.Scope, occs []provi
 	}
 	defer done()
 	data, err := s.examine(ctx, sc.Folder)
+	if errors.Is(err, errNonexistent) {
+		err = s.unlisted(ctx, sc.Folder)
+	}
 	switch {
 	case errors.Is(err, errNonexistent):
 		for i := range out {
@@ -655,11 +663,21 @@ func (s *session) Evidence(ctx context.Context, sc providers.Scope, occs []provi
 		if err != nil {
 			return nil, err
 		}
-		for _, u := range chunk {
-			facts[u] = providers.FactNotFound
-		}
 		for _, u := range found {
 			facts[u] = providers.FactPresent
+		}
+		var absent []imap.UID
+		for _, u := range chunk {
+			if facts[u] != providers.FactPresent {
+				absent = append(absent, u)
+			}
+		}
+		gone, err := s.confirm(ctx, absent)
+		if err != nil {
+			return nil, err
+		}
+		for _, u := range gone {
+			facts[u] = providers.FactNotFound
 		}
 	}
 	var class providers.Class
@@ -680,6 +698,62 @@ func (s *session) Evidence(ctx context.Context, sc providers.Scope, occs []provi
 		}
 	}
 	return out, nil
+}
+
+// unlisted asks again, in another form, whether folder is gone after its
+// EXAMINE answered NO [NONEXISTENT], which proves every UID of the folder
+// gone: a LIST of this step, complete, that does not name it agrees
+// (errNonexistent); one that names it, is incomplete or is refused is no
+// evidence (errNoEvidence), so one response code alone never deletes a
+// folder's copies (the second review of the adapters).
+func (s *session) unlisted(ctx context.Context, folder string) error {
+	l, err := s.folders(ctx)
+	switch {
+	case errors.Is(err, providers.ErrUnavailable) && s.w.failed() == nil:
+		return errNoEvidence
+	case err != nil:
+		return err
+	case !l.Complete || slices.ContainsFunc(l.Folders, func(f providers.Folder) bool { return f.ID == folder }):
+		return errNoEvidence
+	}
+	return errNonexistent
+}
+
+// confirm asks again, in another form, for the UIDs a presence search did
+// not return: UID FETCH <absent> (UID), its responses gathered by the
+// preflight (reading), never by go-imap's search decoding. It answers the
+// UIDs no response of that command names: a UID either answer names, a
+// fetch refused, or a FETCH in its window that names no UID, is no
+// evidence, so a mistake in reading one answer is never a deletion unless
+// the other agrees (the second review of the adapters). Nothing is sent
+// when nothing is absent.
+func (s *session) confirm(ctx context.Context, absent []imap.UID) ([]imap.UID, error) {
+	if len(absent) == 0 {
+		return nil, nil
+	}
+	if err := s.charge(ctx); err != nil {
+		return nil, err
+	}
+	var set imap.UIDSet
+	set.AddNum(absent...)
+	if _, err := s.c.Fetch(set, &imap.FetchOptions{UID: true}).Collect(); err != nil {
+		var ierr *imap.Error
+		if errors.As(err, &ierr) && s.w.failed() == nil {
+			return nil, nil
+		}
+		return nil, s.fault(ctx, err)
+	}
+	rd := s.w.last("UID FETCH")
+	if rd == nil || rd.anon > 0 {
+		return nil, nil
+	}
+	var gone []imap.UID
+	for _, u := range absent {
+		if rd.uids[uint32(u)] == nil {
+			gone = append(gone, u)
+		}
+	}
+	return gone, nil
 }
 
 // chunks cuts sorted UIDs into presence searches: at most searchChunk UIDs
