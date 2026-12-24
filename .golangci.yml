@@ -313,6 +313,25 @@ linters:
               desc: the IMAP adapter logs nothing
             - pkg: github.com/emersion/go-imap/v2/imapserver
               desc: go-imap's server is imaptest's
+        graph-translates:
+          # Microsoft Graph's adapter (ADR 0042, pull request 5) reaches Graph only through the round tripper its
+          # Bearer gives (the egress's, composed by pull request 9), never imports the egress, the store or a logger,
+          # and keeps nothing: it translates Graph's answers into internal/providers' values.
+          files: ["**/internal/providers/graph/*.go", "!$test"]
+          list-mode: strict
+          allow:
+            - context
+            - encoding/json
+            - errors
+            - io
+            - net/http
+            - net/url
+            - strconv
+            - strings
+            - sync
+            - time
+            - github.com/permaily-org/permaily/internal/contracts
+            - github.com/permaily-org/permaily/internal/providers
         mcp-sdk-only-in-mcpapi:
           # The MCP Go SDK speaks the protocol and nothing else (ADR 0030): only the MCP adapter links it, behind
           # the service's own token and step-up checks.
@@ -361,6 +380,7 @@ linters:
               "!**/internal/webhook/webhooktest/**",
               "!**/internal/providers/providerstest/**",
               "!**/internal/providers/imap/imaptest/**",
+              "!**/internal/providers/graph/graphtest/**",
               "!**/internal/services/providersync/providersynctest/**",
             ]
           list-mode: lax
@@ -403,6 +423,8 @@ linters:
               desc: the played provider and the adapters' contract are only for tests
             - pkg: github.com/permaily-org/permaily/internal/providers/imap/imaptest
               desc: the played IMAP host is only for tests
+            - pkg: github.com/permaily-org/permaily/internal/providers/graph/graphtest
+              desc: the played Microsoft Graph is only for tests
             - pkg: github.com/permaily-org/permaily/internal/services/providersync/providersynctest
               desc: the poller's store with cuts is only for tests
     gosec:
