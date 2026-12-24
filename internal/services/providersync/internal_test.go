@@ -773,3 +773,33 @@ func TestF6CountedBits(t *testing.T) {
 		t.Fatal("bits outside their shape")
 	}
 }
+
+// The composition's surface (cmd/permaily-enclave's providerSync): the
+// engine is a mailboxes.Scheduler and SyncViewer, runs, and gives the
+// bucket a connection's calls of each kind are charged to.
+func TestTheCompositionsSurface(t *testing.T) {
+	var _ interface {
+		mailboxes.Scheduler
+		mailboxes.SyncViewer
+		Run(ctx context.Context)
+		Budget(kind contracts.MailboxKind) providers.Budget
+	} = (*Engine)(nil)
+	clock := &manualClock{now: time.Unix(1_800_000_000, 0)}
+	e := &Engine{clock: clock, budgets: newBudgets(clock, clock.Now())}
+	for _, k := range []contracts.MailboxKind{contracts.MailboxOutlook, contracts.MailboxIMAP} {
+		if err := e.Budget(k).Charge(context.Background(), 1); err != nil {
+			t.Fatalf("%s: %v", k, err)
+		}
+		if err := e.Budget(k).Charge(context.Background(), -1); !errors.Is(err, providers.ErrInvalid) {
+			t.Fatalf("%s: a negative cost: %v", k, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := e.Budget(contracts.MailboxIMAP).Charge(ctx, 1); err == nil {
+		t.Fatal("a charge past its context")
+	}
+	if e.Budget(contracts.MailboxGmail) == nil {
+		t.Fatal("no project bucket")
+	}
+}

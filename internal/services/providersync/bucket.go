@@ -163,6 +163,24 @@ func (e *Engine) ProjectBudget() providers.Budget {
 	})
 }
 
+// Budget is the bucket a connection's provider calls of kind are charged
+// to (ADR 0042, "Cold starts and calls outside a poll"; the composition's
+// providerSync): Gmail's project bucket (ProjectBudget). Graph's buckets are
+// a mailbox's, and a connection has none yet; IMAP has no bucket, its
+// trial login taking one of its failure domain's sessions (IMAPTrial): for
+// both every charge passes, as a step's does for IMAP.
+func (e *Engine) Budget(kind contracts.MailboxKind) providers.Budget {
+	if kind == contracts.MailboxGmail {
+		return e.ProjectBudget()
+	}
+	return budgetFunc(func(ctx context.Context, cost int) error {
+		if cost < 0 {
+			return providers.ErrInvalid
+		}
+		return ctx.Err()
+	})
+}
+
 type budgetFunc func(ctx context.Context, cost int) error
 
 func (f budgetFunc) Charge(ctx context.Context, cost int) error { return f(ctx, cost) }
