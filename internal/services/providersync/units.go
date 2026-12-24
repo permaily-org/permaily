@@ -281,7 +281,7 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 	}
 	res := unitResult{done: true}
 	var todo []*work
-	for _, ch := range r.u.Changes {
+	for i, ch := range r.u.Changes {
 		if err := st.alive(); err != nil {
 			return unitResult{}, err
 		}
@@ -301,12 +301,16 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 			continue
 		}
 		if resumed && c != nil && c.Terminal() && c.CheckedIn == nonce {
+			// Made terminal by an earlier step of this unit: counted
+			// again if that step's state write was lost (F6).
+			st.recount(nonce, i, c)
 			continue
 		}
 		w := r.items(ch, c, resumed)
 		if w == nil {
 			continue
 		}
+		w.idx = i
 		todo = append(todo, w)
 	}
 	if len(todo) == 0 {

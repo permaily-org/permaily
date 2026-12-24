@@ -744,3 +744,32 @@ func TestF16TheMemoriesAreBounded(t *testing.T) {
 		t.Fatalf("%d and %d remembered, counts %v", len(e.unreadable), len(e.personDone), e.counts)
 	}
 }
+
+// F6: the counted bits of the last CountedUnits units; a change past
+// CountedChanges, or of a unit evicted, is taken as counted.
+func TestF6CountedBits(t *testing.T) {
+	s := &SyncState{}
+	n := func(i int) string { return fmt.Sprintf("%032x", i) }
+	markCounted(s, n(0), 9)
+	if !counted(s, n(0), 9) || counted(s, n(0), 8) || counted(s, n(0), 100) || counted(s, n(1), 0) {
+		t.Fatalf("bits %+v", s.Counted)
+	}
+	if !counted(s, n(0), CountedChanges) || !counted(s, n(0), -1) {
+		t.Fatal("past the bound")
+	}
+	markCounted(s, n(0), CountedChanges)
+	for i := 1; i <= CountedUnits; i++ {
+		markCounted(s, n(i), 0)
+	}
+	if len(s.Counted) != CountedUnits || !counted(s, n(0), 3) {
+		t.Fatalf("eviction: %d units", len(s.Counted))
+	}
+	s.V, s.Kind, s.Phase = 1, contracts.MailboxGmail, PhaseSyncing
+	if err := s.Check(); err != nil {
+		t.Fatal(err)
+	}
+	s.Counted[0].Bits = "zz"
+	if s.Check() == nil {
+		t.Fatal("bits outside their shape")
+	}
+}

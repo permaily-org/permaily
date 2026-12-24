@@ -566,3 +566,41 @@ func TestF15ADueEntryIsKeptUntilItsReplacementIsWritten(t *testing.T) {
 		t.Fatalf("the due entry the poll was found by is gone, its replacement unwritten: %v", err)
 	}
 }
+
+// F6: a count goes with the claim it counts. The claim's terminal write
+// lands and the step's sync write after it fails: the unit is taken again,
+// and its replay counts what the lost write held, once.
+func TestF6ACountSurvivesALostSyncWrite(t *testing.T) {
+	t.Run("history stored", func(t *testing.T) {
+		w := newWorld(t, contracts.MailboxGmail)
+		o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().Add(-48*time.Hour))
+		a := w.enclave()
+		w.fill()
+		id := w.connect(a)
+		// The sync write after the claim's mark fails.
+		marked := func() bool { return w.stored(a, id, o) }
+		cutAt(t, w, a, id, mailboxes.KeySync, marked)
+		w.settle(a, id, 4)
+		if s := readSync(w, a, id); s.Import.Stored != 1 || s.Import.Examined != 1 || s.Import.Bytes != int64(len(providerstest.Message(1))) {
+			t.Fatalf("history counted %+v", s.Import)
+		}
+	})
+	t.Run("too large", func(t *testing.T) {
+		w, a, _, id := gmailWorld(t)
+		o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+		w.hooks.set(func(h *hooks) {
+			h.raw = func(providers.Source, context.Context, providers.Occurrence, []byte) (providers.Fetched, error) {
+				return providers.Fetched{}, providers.ErrTooLarge
+			}
+		})
+		ended := func() bool {
+			c := w.claim(a, id, o)
+			return c != nil && c.State == mailboxes.ClaimExcluded
+		}
+		cutAt(t, w, a, id, mailboxes.KeySync, ended)
+		w.settle(a, id, 4)
+		if s := readSync(w, a, id); s.TooLarge != 1 {
+			t.Fatalf("too large counted %d times", s.TooLarge)
+		}
+	})
+}

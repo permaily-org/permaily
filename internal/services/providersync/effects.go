@@ -2,8 +2,10 @@ package providersync
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"net/mail"
+	"slices"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -76,6 +78,9 @@ type work struct {
 	adm   admitInfo
 	nonce string
 	size  int64
+	// idx is the work's change's place in its unit (F6); counted only
+	// for a unit's work, which has its nonce.
+	idx int
 	// c is the claim once opened; awayEnt and away the entry an away check
 	// read after its checking write.
 	c       *mailboxes.ProviderClaim
@@ -319,7 +324,7 @@ func (st *step) unreadable(w *work) error {
 		return errWait
 	}
 	if n == RawTriesMax {
-		st.note(func(s *SyncState) { s.TooComplex++ })
+		st.count(w, func(s *SyncState) { s.TooComplex++ })
 	}
 	st.e.count("unreadable")
 	return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooComplex)
@@ -391,7 +396,7 @@ func (st *step) fetch(w *work) error {
 	case errors.Is(err, providers.ErrNotFound):
 		return st.notFoundAtImport(w)
 	case errors.Is(err, providers.ErrTooLarge):
-		st.note(func(s *SyncState) { s.TooLarge++ })
+		st.count(w, func(s *SyncState) { s.TooLarge++ })
 		return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
 	case errors.Is(err, providers.ErrInvalid), err == nil && len(got.Body) == 0 && w.size != 0:
 		// An answer outside its shape, or an empty body where the listing
@@ -453,11 +458,11 @@ func (st *step) fetch(w *work) error {
 	}
 	if w.adm.listed && !w.adm.live {
 		if !st.admitted(date) {
-			st.note(func(s *SyncState) { s.Import.Skipped++ })
+			st.count(w, func(s *SyncState) { s.Import.Skipped++ })
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}
 		if date.Before(st.box.ConnectedAt.Add(-ConnectMargin)) && !w.adm.reset && !st.historyOpen() {
-			st.note(func(s *SyncState) { s.Import.Skipped++ })
+			st.count(w, func(s *SyncState) { s.Import.Skipped++ })
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}
 	}
@@ -469,7 +474,7 @@ func (st *step) fetch(w *work) error {
 		}
 		if origin == mailboxes.OriginHistory {
 			n := int64(len(got.Body))
-			st.note(func(s *SyncState) { s.Import.Stored++; s.Import.Bytes += n })
+			st.count(w, func(s *SyncState) { s.Import.Stored++; s.Import.Bytes += n })
 		}
 		w.terminal = true
 		st.e.count("stored")
@@ -480,9 +485,9 @@ func (st *step) fetch(w *work) error {
 		// person is not told it could not be copied.
 		if w.c.State != mailboxes.ClaimStored {
 			if errors.Is(err, providers.ErrTooLarge) {
-				st.note(func(s *SyncState) { s.TooLarge++ })
+				st.count(w, func(s *SyncState) { s.TooLarge++ })
 			} else {
-				st.note(func(s *SyncState) { s.TooComplex++ })
+				st.count(w, func(s *SyncState) { s.TooComplex++ })
 			}
 		}
 		w.terminal = true
@@ -602,6 +607,96 @@ func (st *step) historyOpen() bool {
 		return false
 	}
 	return true
+}
+
+// count notes a count of w's effect and, for a unit's work, records in the
+// same state that its change is counted (F6).
+func (st *step) count(w *work, f func(*SyncState)) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.sync == nil {
+		return
+	}
+	f(st.sync)
+	st.dirty = true
+	if w != nil && w.pass == passUnit && w.nonce != "" {
+		markCounted(st.sync, w.nonce, w.idx)
+	}
+}
+
+// markCounted sets the bit of the change at idx of the unit with nonce,
+// keeping the last CountedUnits units.
+func markCounted(s *SyncState, nonce string, idx int) {
+	if idx < 0 || idx >= CountedChanges {
+		return
+	}
+	i := slices.IndexFunc(s.Counted, func(u UnitCount) bool { return u.Nonce == nonce })
+	if i < 0 {
+		s.Counted = append(s.Counted, UnitCount{Nonce: nonce})
+		if len(s.Counted) > CountedUnits {
+			s.Counted = slices.Delete(s.Counted, 0, len(s.Counted)-CountedUnits)
+		}
+		i = len(s.Counted) - 1
+	}
+	b, _ := hex.DecodeString(s.Counted[i].Bits)
+	for len(b) <= idx/8 {
+		b = append(b, 0)
+	}
+	b[idx/8] |= 1 << (idx % 8)
+	s.Counted[i].Bits = hex.EncodeToString(b)
+}
+
+// counted says whether the state holds the count of the change at idx of
+// the unit with nonce; a unit it no longer remembers is taken as counted
+// once CountedUnits newer ones are (a change is never counted twice; one
+// lost with an evicted unit stays lost).
+func counted(s *SyncState, nonce string, idx int) bool {
+	if idx < 0 || idx >= CountedChanges {
+		return true
+	}
+	i := slices.IndexFunc(s.Counted, func(u UnitCount) bool { return u.Nonce == nonce })
+	if i < 0 {
+		return len(s.Counted) >= CountedUnits
+	}
+	b, _ := hex.DecodeString(s.Counted[i].Bits)
+	return idx/8 < len(b) && b[idx/8]&(1<<(idx%8)) != 0
+}
+
+// recount counts again, from its claim, a change of a replayed unit made
+// terminal by an earlier step whose state write was lost (F6): too large,
+// too complex, or history stored (its size the copy's).
+func (st *step) recount(nonce string, idx int, c *mailboxes.ProviderClaim) {
+	st.mu.Lock()
+	done := st.sync == nil || counted(st.sync, nonce, idx)
+	st.mu.Unlock()
+	if done {
+		return
+	}
+	w := &work{pass: passUnit, nonce: nonce, idx: idx}
+	none := func(*SyncState) {}
+	switch {
+	case c.State == mailboxes.ClaimExcluded && c.ExcludedWhy == mailboxes.ExcludedTooLarge:
+		st.count(w, func(s *SyncState) { s.TooLarge++ })
+	case c.State == mailboxes.ClaimExcluded && c.ExcludedWhy == mailboxes.ExcludedTooComplex:
+		st.count(w, func(s *SyncState) { s.TooComplex++ })
+	case c.State == mailboxes.ClaimStored && st.e.cfg.Reader != nil:
+		history, err := st.e.cfg.Reader.History(st.ctx, st.box.Box, c.Message)
+		if err != nil {
+			return
+		}
+		if !history {
+			st.count(w, none)
+			return
+		}
+		m, err := st.e.cfg.Reader.Get(st.ctx, st.box.Box, c.Message)
+		if err != nil {
+			return
+		}
+		n := int64(m.Size)
+		st.count(w, func(s *SyncState) { s.Import.Stored++; s.Import.Bytes += n })
+	default:
+		st.count(w, none)
+	}
 }
 
 // note changes the sync state's counts.

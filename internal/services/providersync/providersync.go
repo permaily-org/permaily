@@ -204,6 +204,21 @@ type UnitStart struct {
 	StartedAt time.Time `json:"started_at"`
 }
 
+// UnitCount is one unit's counted changes: its nonce, and a bit per change
+// (by its place in the unit) whose count the state holds.
+type UnitCount struct {
+	Nonce string `json:"nonce"`
+	Bits  string `json:"bits"`
+}
+
+// CountedUnits and CountedChanges bound Counted: a change past the first
+// CountedChanges of its unit, or of a unit older than the last
+// CountedUnits, is counted by its own step only.
+const (
+	CountedUnits   = 8
+	CountedChanges = 1024
+)
+
 // Resync is a reset's own enumeration (ADR 0042, "Resets"): its baseline,
 // the page it resumes from, and when it began.
 type Resync struct {
@@ -346,6 +361,11 @@ type SyncState struct {
 	TooComplex     int  `json:"too_complex,omitempty"`
 	PartialFolders bool `json:"partial_folders,omitempty"`
 	CaughtUp       bool `json:"caught_up,omitempty"`
+	// Counted are, for the last CountedUnits units with effects, which of
+	// their changes' counts this state holds (a bit per change, hex): a
+	// replay of a unit whose earlier step's write was lost counts again,
+	// from its claim, what that write held, once (the review of #310, F6).
+	Counted []UnitCount `json:"counted,omitempty"`
 	// Rebuild says the state was made again after it was lost (G4) and
 	// its reset is still owed: written in the same write as the state made
 	// again (Gmail's new baseline in it), cleared only by the write that
@@ -502,6 +522,11 @@ func (s *SyncState) Check() error {
 	}
 	if s.Resync != nil {
 		ok = ok && !s.Resync.StartedAt.IsZero()
+	}
+	ok = ok && len(s.Counted) <= CountedUnits
+	for _, u := range s.Counted {
+		b, err := hex.DecodeString(u.Bits)
+		ok = ok && hexOf(u.Nonce, 16) && err == nil && len(b) <= CountedChanges/8 && hex.EncodeToString(b) == u.Bits
 	}
 	seen := map[string]bool{}
 	for _, f := range s.Folders {
