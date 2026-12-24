@@ -42,6 +42,8 @@ type layer struct {
 	greeted  bool
 	examines map[string]string // tag → folder of an EXAMINE ... (CONDSTORE)
 	fetches  map[string]fetchMod
+	searches map[string]bool // tags of UID SEARCHes waiting
+	sizes    map[string]bool // tags of UID FETCHes without a body waiting
 	selected string
 	closed   bool
 }
@@ -57,7 +59,8 @@ func newLayer(s *Server, tc net.Conn) *layer {
 	s.sessions++
 	s.most = max(s.most, s.sessions)
 	s.mu.Unlock()
-	return &layer{s: s, tc: tc, br: bufio.NewReaderSize(tc, 64<<10), examines: map[string]string{}, fetches: map[string]fetchMod{}}
+	return &layer{s: s, tc: tc, br: bufio.NewReaderSize(tc, 64<<10), examines: map[string]string{}, fetches: map[string]fetchMod{},
+		searches: map[string]bool{}, sizes: map[string]bool{}}
 }
 
 func (l *layer) Close() error {
@@ -165,6 +168,16 @@ func (l *layer) command(line []byte) []byte {
 			return nil
 		}
 	}
+	l.mu.Lock()
+	switch name {
+	case "UID SEARCH":
+		l.searches[tag] = true
+	case "UID FETCH":
+		if !strings.Contains(strings.ToUpper(args), "BODY") {
+			l.sizes[tag] = true
+		}
+	}
+	l.mu.Unlock()
 	if !l.s.opts.CondStore {
 		if name == "EXAMINE" {
 			l.setSelected(args)
@@ -280,16 +293,70 @@ func (l *layer) answer(line []byte) []byte {
 		l.s.mu.Unlock()
 		return []byte("* OK [HIGHESTMODSEQ " + strconv.FormatUint(highest, 10) + "] Highest\r\n" + text)
 	}
+	if l.searches[tag] || l.sizes[tag] {
+		delete(l.searches, tag)
+		delete(l.sizes, tag)
+	}
 	if _, ok := l.fetches[tag]; ok {
 		delete(l.fetches, tag)
 		return line
 	}
+	if tag == "*" && len(l.searches) > 0 && strings.HasPrefix(strings.ToUpper(rest), "SEARCH") {
+		return l.searchLine(rest)
+	}
 	if tag == "*" && strings.Contains(rest, " FETCH (") {
+		out := line
 		for _, mod := range l.fetches {
-			return l.fetchLine(text, mod)
+			out = l.fetchLine(text, mod)
+			break
 		}
+		return l.flagUpdate(out)
 	}
 	return line
+}
+
+// searchLine is a UID SEARCH's result as the host answers it: none at all
+// while Unanswer holds, an ESEARCH with Options.ESearch.
+func (l *layer) searchLine(rest string) []byte {
+	l.s.mu.Lock()
+	unanswered := l.s.unanswered
+	l.s.mu.Unlock()
+	if unanswered {
+		return nil
+	}
+	if !l.s.opts.ESearch {
+		return []byte("* " + rest)
+	}
+	var set imap.UIDSet
+	for _, f := range strings.Fields(rest)[1:] {
+		if n, err := strconv.ParseUint(f, 10, 32); err == nil {
+			set.AddNum(imap.UID(n))
+		}
+	}
+	var tag string
+	for t := range l.searches {
+		tag = t
+	}
+	out := `* ESEARCH (TAG "` + tag + `") UID`
+	if len(set) > 0 {
+		out += " ALL " + set.String()
+	}
+	return []byte(out + "\r\n")
+}
+
+// flagUpdate puts a flag update of the same message before a size fetch's
+// response, with Options.FlagUpdates.
+func (l *layer) flagUpdate(out []byte) []byte {
+	if !l.s.opts.FlagUpdates || len(l.sizes) == 0 || len(out) == 0 {
+		return out
+	}
+	text := string(out)
+	m := uidItem.FindStringSubmatch(text)
+	if m == nil || !strings.Contains(text, "RFC822.SIZE") && !strings.Contains(text, "INTERNALDATE") {
+		return out
+	}
+	seq := text[:strings.Index(text, " FETCH (")]
+	return []byte(seq + " FETCH (UID " + m[1] + " FLAGS ())\r\n" + text)
 }
 
 // fetchLine adds a FETCH response's MODSEQ and drops it when CHANGEDSINCE

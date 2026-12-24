@@ -20,6 +20,7 @@ func TestContract(t *testing.T) {
 		{"condstore and special-use", imaptest.Options{CondStore: true, SpecialUse: true, ListExtended: true}},
 		{"bare in-memory server, pinned names", imaptest.Options{}},
 		{"login without AUTH=PLAIN", imaptest.Options{NoAuthPlain: true, SpecialUse: true}},
+		{"ESEARCH and flag updates", imaptest.Options{CondStore: true, SpecialUse: true, ESearch: true, FlagUpdates: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
