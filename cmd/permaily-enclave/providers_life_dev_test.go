@@ -551,6 +551,29 @@ func TestT54EveryKindsLife(t *testing.T) {
 			}
 		}()
 	}
+	// T205's composed half: each kind's notices, sent through the queue and
+	// SES's place in dev mode, name its kind and, once it is disconnected,
+	// where to remove Permaily's access at the provider.
+	for _, subject := range []string{
+		"A Gmail mailbox was added to your Permaily account", "An IMAP mailbox was added to your Permaily account", "An Outlook mailbox was added to your Permaily account",
+		"A Gmail mailbox was disconnected from your Permaily account", "An IMAP mailbox was disconnected from your Permaily account",
+		"An Outlook mailbox was disconnected from your Permaily account",
+	} {
+		for i := 0; pw.outboxHas("ana@example.org", subject) == 0 && i < 100; i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if n := pw.outboxHas("ana@example.org", subject); n != 1 {
+			t.Errorf("%q sent %d times", subject, n)
+		}
+	}
+	var sent []struct{ To, Subject, Text string }
+	_ = json.Unmarshal([]byte(pw.call(pw.browser(), "GET", "/dev/outbox", "").body), &sent)
+	for _, m := range sent {
+		if m.Subject == "An Outlook mailbox was disconnected from your Permaily account" &&
+			(!strings.Contains(m.Text, "account.live.com/consent/Manage") || !strings.Contains(m.Text, "myapps.microsoft.com") || !strings.Contains(m.Text, "password doesn't remove it")) {
+			t.Errorf("Outlook's disconnect: %s", m.Text)
+		}
+	}
 	for _, a := range w.proxy.authorities() {
 		if _, ok := w.proxy.upstreams[a]; !ok {
 			t.Errorf("a CONNECT to %s", a)

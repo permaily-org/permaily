@@ -1,0 +1,29 @@
+{
+  "name": "mailbox-disconnected-imap",
+  "to": "ada@example.com",
+  "subject": "An IMAP mailbox was disconnected from your Permaily account",
+  "blocks": [
+    {
+      "kind": "lead",
+      "text": "An IMAP mailbox was disconnected from your Permaily account. Its copies are being deleted."
+    },
+    {
+      "kind": "paragraph",
+      "text": "Permaily deleted its access. To remove it at your provider too, delete the app password you made for Permaily there."
+    },
+    {
+      "kind": "facts",
+      "facts": [
+        {
+          "label": "When",
+          "value": "12 November 2026, 09:30 UTC",
+          "machine": true
+        }
+      ]
+    },
+    {
+      "kind": "note",
+      "text": "If this wasn't you, sign in at app.permaily.com, sign out the devices you don't know, and write to support@permaily.com."
+    }
+  ]
+}

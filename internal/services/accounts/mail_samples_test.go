@@ -81,6 +81,12 @@ func sampleMails() []sampleMail {
 		{"mailbox-added", mailboxMail(sampleTo, sampleApp, mailboxes.NoticeAdded, sampleAt)},
 		{"forwarding-asked", mailboxMail(sampleTo, sampleApp, mailboxes.NoticeForwarding, sampleAt)},
 		{"mailbox-disconnected", mailboxMail(sampleTo, sampleApp, mailboxes.NoticeDisconnected, sampleAt)},
+		{"mailbox-added-gmail", mailboxMail(sampleTo, sampleApp, mailboxes.NoticeAddedGmail, sampleAt)},
+		{"mailbox-added-outlook", mailboxMail(sampleTo, sampleApp, mailboxes.NoticeAddedOutlook, sampleAt)},
+		{"mailbox-added-imap", mailboxMail(sampleTo, sampleApp, mailboxes.NoticeAddedIMAP, sampleAt)},
+		{"mailbox-disconnected-gmail", mailboxMail(sampleTo, sampleApp, mailboxes.NoticeDisconnectedGmail, sampleAt)},
+		{"mailbox-disconnected-outlook", mailboxMail(sampleTo, sampleApp, mailboxes.NoticeDisconnectedOutlook, sampleAt)},
+		{"mailbox-disconnected-imap", mailboxMail(sampleTo, sampleApp, mailboxes.NoticeDisconnectedIMAP, sampleAt)},
 		{"mailbox-paused", mailboxMail(sampleTo, sampleApp, mailboxes.NoticePaused, sampleAt)},
 		{"mailbox-resumed", mailboxMail(sampleTo, sampleApp, mailboxes.NoticeResumed, sampleAt)},
 	}
@@ -167,8 +173,8 @@ func connectionSamples() []sampleMail {
 // plain text of each, as it is sent, is the golden file's, byte for byte.
 func TestEveryMessageReadsAsItsGoldenText(t *testing.T) {
 	samples := sampleMails()
-	if len(samples) != 67 {
-		t.Fatalf("%d samples, want 67: a message added or removed changes this count and the golden files together", len(samples))
+	if len(samples) != 73 {
+		t.Fatalf("%d samples, want 73: a message added or removed changes this count and the golden files together", len(samples))
 	}
 	names := map[string]bool{}
 	for _, s := range samples {

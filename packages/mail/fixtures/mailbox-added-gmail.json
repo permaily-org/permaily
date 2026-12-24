@@ -1,0 +1,29 @@
+{
+  "name": "mailbox-added-gmail",
+  "to": "ada@example.com",
+  "subject": "A Gmail mailbox was added to your Permaily account",
+  "blocks": [
+    {
+      "kind": "lead",
+      "text": "A Gmail mailbox was added to your Permaily account."
+    },
+    {
+      "kind": "paragraph",
+      "text": "Permaily copies its mail every five minutes, read-only: it never changes, moves or sends anything there."
+    },
+    {
+      "kind": "facts",
+      "facts": [
+        {
+          "label": "When",
+          "value": "12 November 2026, 09:30 UTC",
+          "machine": true
+        }
+      ]
+    },
+    {
+      "kind": "note",
+      "text": "If this wasn't you, sign in at app.permaily.com, disconnect it, and write to support@permaily.com."
+    }
+  ]
+}

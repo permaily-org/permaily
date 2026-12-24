@@ -240,7 +240,7 @@ func (s *Service) makeProvider(ctx context.Context, c Caller, id string, n NewPr
 	// Published. ADR 0026's settings, index entry and notice.
 	errSettings := s.writeSettings(ctx, id, dk.Plaintext, 0, contracts.MailboxRetentionDefault, n.Label)
 	errIndex := s.putSigned(ctx, indexPartition, id, indexDoc{Account: c.Account})
-	s.notify(ctx, c.Account, NoticeAdded, connected)
+	s.notify(ctx, c.Account, AddedNotice(n.Kind), connected)
 	// The grant and the schedule, under IngestDeadline from a strict read of
 	// the record and of the list made after the commit (G11).
 	errGrant := s.firstGrant(ctx, id, g)
