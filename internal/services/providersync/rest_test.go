@@ -1130,7 +1130,9 @@ func TestNoWriteAfterTheDeadline(t *testing.T) {
 	w.st.Interrupt = func(ctx ctxT, step store.Step, partition, key string) error {
 		if step == store.StepRead && strings.HasPrefix(key, inbox.KeySeenProvider) {
 			if reads++; reads == 3 {
-				w.clock.Advance(mailboxes.IngestDeadline)
+				// Past the step's deadline and the poll's budget, so no
+				// later step of this poll writes it either.
+				w.clock.Advance(providersync.PollBudget)
 			}
 		}
 		return saved(ctx, step, partition, key)

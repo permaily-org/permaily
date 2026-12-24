@@ -394,6 +394,15 @@ func (f *Fake) LosePosition(testing.TB) {
 	}
 }
 
+// ExpireFolder makes one Graph folder's delta tokens unknown
+// (syncStateNotFound), the other folders' kept: a reset of that folder alone.
+func (f *Fake) ExpireFolder(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seq++
+	f.folders[id].minSeq = f.seq
+}
+
 // Revalidate gives one IMAP folder a greater UIDVALIDITY, its messages
 // renumbered: a folder made again under its name, the others unchanged.
 func (f *Fake) Revalidate(name string) {
