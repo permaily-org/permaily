@@ -55,6 +55,8 @@ imap      ./internal/providers/imap FuzzList     150000   30
 imap      ./internal/providers/imap FuzzFolderName 500000 30
 imap      ./internal/providers/imap FuzzFetch    80000    30
 imap      ./internal/providers/imap FuzzSearch   20000    30
+imap      ./internal/providers/gmail FuzzDecoders 200000  30
+imap      ./internal/providers/graph FuzzBindDelta 500000 30
 '
 
 groups() { awk 'NF && !seen[$1]++ { print $1 }' <<<"$targets"; }
