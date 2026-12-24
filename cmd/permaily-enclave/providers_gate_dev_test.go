@@ -156,7 +156,6 @@ func newGateWorld(t *testing.T, uses providers.Uses) *gateWorld {
 	// Webhook notices reach nothing: no target, so dev mode's sender dials
 	// nothing (errNoVendor).
 	devWebhooks.Store(nil)
-	withSync(t)
 	pc := openProviders()
 	pc.Uses[contracts.MailboxGmail], pc.Uses[contracts.MailboxIMAP] = uses, uses
 	w := &gateWorld{provWorld: startProviders(t, nil, pc, nil), model: model, vendor: vendor, modelTab: modelTab, modelKey: modelKey, beaAddress: "bea@example.org"}

@@ -36,11 +36,13 @@ import (
 	"github.com/permaily-org/permaily/internal/nsm"
 	"github.com/permaily-org/permaily/internal/nsm/fakensm"
 	"github.com/permaily-org/permaily/internal/providers/egress"
+	"github.com/permaily-org/permaily/internal/providers/imap"
 	"github.com/permaily-org/permaily/internal/query"
 	"github.com/permaily-org/permaily/internal/router"
 	"github.com/permaily-org/permaily/internal/services/accounts"
 	"github.com/permaily-org/permaily/internal/services/decisions"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/providersync"
 	"github.com/permaily-org/permaily/internal/services/receipts"
 	"github.com/permaily-org/permaily/internal/store"
 	"github.com/permaily-org/permaily/internal/tlsacme"
@@ -261,6 +263,24 @@ type devMailProvider struct {
 	roots                     *x509.CertPool
 	googleKeys, microsoftKeys string
 	lookup                    msgauth.LookupTXT
+	// imapHosts are a test's played IMAP hosts, under names of the closed
+	// list; nil offers the image's (none verified yet).
+	imapHosts []imap.Host
+}
+
+// devSyncClock is the provider engine's clock in dev mode: dev mode's time
+// (devClock, which a test may move ahead), with timers and waits that run
+// on the machine's.
+type devSyncClock struct{}
+
+func (devSyncClock) Now() time.Time { return devClock() }
+
+func (devSyncClock) AfterFunc(d time.Duration, f func()) func() bool {
+	return providersync.SystemClock{}.AfterFunc(d, f)
+}
+
+func (devSyncClock) Sleep(ctx context.Context, d time.Duration) error {
+	return providersync.SystemClock{}.Sleep(ctx, d)
 }
 
 // errNoProvider is every dial of dev mode's provider egress with no played
@@ -503,7 +523,8 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 	if p.providers, err = composeProviders(providersParts{
 		cfg: cfg.providers, image: imageOf(cfg), dial: mp.dialer(), roots: mp.roots,
 		apps: p.accounts, entries: mem, keys: local, redirect: appURL + httpapi.MailConnectCallback,
-		lookup: lookup, googleKeys: mp.googleKeys, microsoftKeys: mp.microsoftKeys, log: log, now: devClock,
+		lookup: lookup, googleKeys: mp.googleKeys, microsoftKeys: mp.microsoftKeys, imapHosts: mp.imapHosts, clock: devSyncClock{},
+		log: log, now: devClock,
 	}); err != nil {
 		return nil, err
 	}
@@ -517,11 +538,16 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 	if p.mailboxes, err = mailboxes.New(mc); err != nil {
 		return nil, err
 	}
-	if err := p.providers.plug(p.mailboxes, mem, local, p.notices.svc); err != nil {
+	p.reader = inbox.NewReader(mem)
+	if err := p.providers.plug(p.mailboxes, p.reader, mem, local, p.notices.svc); err != nil {
 		return nil, err
 	}
+	if p.providers.sync != nil {
+		// The queue checks a broken grant's notice with the engine before it
+		// is sent (ADR 0042, "Notices by mail").
+		p.notices.checkBy(p.providers.sync.NoticeCurrent)
+	}
 	p.accounts.SetMailboxes(p.mailboxes)
-	p.reader = inbox.NewReader(mem)
 	p.matcher = inbox.NewMatcher(mem, query.Eval)
 	// The model, as in the enclave: its records strict in one Anchored of
 	// their own, its alarms in the outbox. No key is set: the operator gives

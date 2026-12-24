@@ -96,6 +96,9 @@ type config struct {
 	// refusalClock, never a flag either, is the refusals' pass's clock in
 	// tests (runConnections); zero, time.Now and time.After.
 	refusalClock refusalClock
+	// providersManual, never a flag either, leaves the provider poller's
+	// passes to a test (composedProviders.start); false in the image.
+	providersManual bool
 	// receiptsTicks, never a flag either, tick the audit and the reads of
 	// the record of incidents in tests (runReceipts); zero, their tickers.
 	receiptsTicks receiptsTicks
@@ -278,9 +281,9 @@ func run(cfg config, log *slog.Logger) error {
 		// the other queued (ADR 0041, "The queue").
 		runNotices(ctx, p.notices)
 	}
-	// Every enclave runs the provider mailboxes' poller, once pull request
-	// 7's engine is composed (ADR 0042, "The poller").
-	p.providers.run(ctx)
+	// Every enclave runs the provider mailboxes' poller, in an image whose
+	// providers are not dormant (ADR 0042, "The poller").
+	p.providers.start(ctx, cfg.providersManual)
 	if p.connections != nil && p.connections.webhooks != nil {
 		// Every enclave runs the webhooks' workers and their hourly repair:
 		// either may call a notice the other queued (ADR 0039, "The queue").
@@ -358,7 +361,9 @@ func run(cfg config, log *slog.Logger) error {
 			// After the last request: what the refusals' windows counted.
 			stopErr = stopConnections(p.connections.svc, refusalsPassed, log)
 		}
-		stopErr = errors.Join(stopErr, <-noticesStopped, <-webhooksStopped)
+		// The poller's steps under way end with the context (each within
+		// IngestDeadline); its Run is waited for, bounded.
+		stopErr = errors.Join(stopErr, <-noticesStopped, <-webhooksStopped, p.providers.stop(log))
 	}()
 	if err := srv.ServeTLS(p.listener, "", ""); !errors.Is(err, http.ErrServerClosed) {
 		return err

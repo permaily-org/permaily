@@ -59,15 +59,35 @@ func TestT47T146ThePool(t *testing.T) {
 	if !w.stored(a, id, o) {
 		t.Fatal("not stored once the pool had room")
 	}
-	// A fifth connect request is refused at once; a ninth poll's pages wait.
+	// A fifth connect request waits as any reservation does, at most
+	// ReserveWait, and takes one released meanwhile (pull request 9: the
+	// pool is the connect routes' count, and a person connecting waits a
+	// moment rather than being refused at once); a ninth poll's pages wait.
 	p := providersync.NewPool(w.clock)
+	var connects []func()
 	for range providersync.ConnectRequests {
-		_, err := p.Reserve(bg, providersync.ClassConnect)
+		r, err := p.Reserve(bg, providersync.ClassConnect)
 		must(t, err)
+		connects = append(connects, r)
 	}
-	if _, err := p.Reserve(bg, providersync.ClassConnect); !errors.Is(err, providers.ErrBusy) {
-		t.Fatalf("a fifth connect request: %v", err)
+	w.clock.setAuto(false)
+	fifth := make(chan error, 1)
+	go func() { _, err := p.Reserve(bg, providersync.ClassConnect); fifth <- err }()
+	for i := 0; i < 50 && len(fifth) == 0; i++ {
+		time.Sleep(time.Millisecond)
+		w.clock.Advance(time.Second)
 	}
+	if err := <-fifth; !errors.Is(err, providers.ErrBusy) {
+		t.Fatalf("a fifth connect request past its wait: %v", err)
+	}
+	waited := make(chan error, 1)
+	go func() { _, err := p.Reserve(bg, providersync.ClassConnect); waited <- err }()
+	time.Sleep(5 * time.Millisecond)
+	connects[0]()
+	if err := <-waited; err != nil {
+		t.Fatalf("a connect request that waited for one released: %v", err)
+	}
+	w.clock.setAuto(true)
 	for range providersync.PageReservations {
 		_, err := p.Reserve(bg, providersync.ClassPages)
 		must(t, err)

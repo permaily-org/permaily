@@ -11,11 +11,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/oauth"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/store"
 	"github.com/permaily-org/permaily/pkg/attestation"
 )
 
@@ -36,7 +38,6 @@ func TestT71TheDormantImageConnectsNothing(t *testing.T) {
 	// engine of the test's.
 	open := openProviders()
 	open.OutlookOpen, open.MicrosoftClientID = true, "microsoft-mail-client"
-	withSync(t)
 	a := startProviders(t, nil, open, nil)
 	ana, account := a.signUp("ana@example.org")
 	boxes := map[contracts.MailboxKind][2]string{}
@@ -45,9 +46,8 @@ func TestT71TheDormantImageConnectsNothing(t *testing.T) {
 		boxes[kind] = [2]string{id, msg}
 	}
 
-	// The production image's providers, dormant, without an engine, over
-	// the same storage.
-	newProviderSync = nil
+	// The production image's providers, dormant, over the same storage:
+	// it composes no engine.
 	d := startProviders(t, a.shared, imageProviders(t), nil)
 	var offered contracts.MailboxProviders
 	d.decode(d.call(ana, "GET", "/api/v1/mailboxes/providers", ""), 200, &offered)
@@ -164,7 +164,6 @@ func TestT169DKIMFollowsTheImagesUse(t *testing.T) {
 	for _, dkim := range []bool{false, true} {
 		var mu sync.Mutex
 		var asked []string
-		withSync(t)
 		pc := openProviders()
 		pc.Uses[contracts.MailboxGmail] = providers.Uses{DKIM: dkim}
 		devMailProviders.Store(nil)
@@ -198,3 +197,54 @@ func TestT169DKIMFollowsTheImagesUse(t *testing.T) {
 }
 
 func sorted(s []string) []string { s = slices.Clone(s); slices.Sort(s); return s }
+
+// The dormant image composes no engine (ADR 0042, "Changed while building
+// pull request 9, second half"): the production image's providers, run as
+// the image runs them (its poller not left to the test), make no engine,
+// hold no pool, run no Run, dial no provider and read nothing of the
+// poller's partitions (the schedule, the due minutes) nor the index of
+// mailboxes the repair walks, while idle; an open image, the positive
+// control, makes its engine and reads its due index at once.
+func TestTheDormantImageComposesNoEngine(t *testing.T) {
+	made := 0
+	prev := newProviderSync
+	t.Cleanup(func() { newProviderSync = prev })
+	newProviderSync = func(p providerSyncParts) (providerSync, error) { made++; return prev(p) }
+	watch := func() (*devStorage, func() int) {
+		shared, err := newDevStorage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		reads := 0
+		shared.mem.Interrupt = func(_ context.Context, step store.Step, partition, key string) error {
+			if strings.HasPrefix(partition, "providers#") || partition == "mailboxes" && step == store.StepRead && key == "" {
+				mu.Lock()
+				reads++
+				mu.Unlock()
+			}
+			return nil
+		}
+		return shared, func() int { mu.Lock(); defer mu.Unlock(); return reads }
+	}
+	running := func(c *config) { c.providersManual = false }
+
+	shared, reads := watch()
+	d := startProvidersLookup(t, shared, imageProviders(t), nil, running)
+	time.Sleep(2 * time.Second)
+	if made != 0 || d.p.providers.sync != nil || d.p.providers.pool != nil || d.p.providers.done != nil || d.p.providers.slot != nil {
+		t.Fatalf("the dormant image composed an engine: made %d", made)
+	}
+	if n := reads(); n != 0 || d.dials.count() != 0 {
+		t.Fatalf("the dormant image read the poller's partitions %d times, dialled %d", n, d.dials.count())
+	}
+
+	shared, reads = watch()
+	o := startProvidersLookup(t, shared, openProviders(), nil, running)
+	for i := 0; reads() == 0 && i < 300; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if made != 1 || o.p.providers.sync == nil || o.p.providers.pool == nil || o.p.providers.done == nil || reads() == 0 {
+		t.Fatalf("the open image: made %d, read %d", made, reads())
+	}
+}

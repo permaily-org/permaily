@@ -7,9 +7,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -35,8 +37,10 @@ import (
 // adapters, OAuth with the mail applications' secrets, the connect routes'
 // configuration and the mailboxes' provider fields, the same in the image
 // as in dev mode. The sync engine (pull request 7) is plugged in at one
-// place, newProviderSync; until it is, an image whose providers are not
-// dormant does not compose, and does not start (errNoProviderSync).
+// place, newProviderSync, in an image whose providers are not dormant; a
+// dormant image composes no engine at all: no poller runs, nothing is read
+// in a loop, no pool is held (ADR 0042, "Changed while building pull
+// request 9, second half").
 
 // providerSync is the sync engine (internal/services/providersync, ADR
 // 0042, "Sync") as the composition uses it: the schedule the mailboxes
@@ -53,6 +57,12 @@ type providerSync interface {
 	// Budget is the bucket a connection's provider calls of kind are
 	// charged to.
 	Budget(kind contracts.MailboxKind) providers.Budget
+	// IMAPTrial takes one of a failure domain's sessions for an IMAP trial
+	// login at connecting.
+	IMAPTrial(ctx context.Context, host string) (func(), error)
+	// NoticeCurrent is the queue of notices' check before a broken grant's
+	// notice is delivered (notices.Config.Current).
+	NoticeCurrent(ctx context.Context, n notices.Notice) (bool, error)
 }
 
 // providerSyncParts is what the engine is made of: everything it reads and
@@ -75,14 +85,34 @@ type providerSyncParts struct {
 	Tokens providers.Tokens
 	// Notices queues a broken grant's notice (ADR 0041's queue).
 	Notices notices.Queue
-	Log     *slog.Logger
-	Now     func() time.Time
+	// IMAPHosts are the closed list's offered hosts; Ready whether a kind's
+	// operator secret is set for the image.
+	IMAPHosts []providers.IMAPHost
+	Ready     func(contracts.MailboxKind) bool
+	// Reader is the inbox's reader on the same storage; Index walks ADR
+	// 0026's index of mailboxes, for the repair.
+	Reader inbox.Reader
+	Index  func(ctx context.Context, after string, limit int) ([]string, error)
+	// Pool is the memory pool the egress and the connect routes reserve
+	// from too; Clock the engine's time.
+	Pool  *providersync.Pool
+	Clock providersync.Clock
+	Log   *slog.Logger
 }
 
-// newProviderSync makes the engine. It is nil until pull request 7 sets it,
-// here and nowhere else; the tests of a composed image with providers open
-// set a fake of their own (providers_dev_test.go).
-var newProviderSync func(providerSyncParts) (providerSync, error)
+// newProviderSync makes the engine: providersync's, over everything the
+// composition gives it. A test may set another (withSync).
+var newProviderSync = func(p providerSyncParts) (providerSync, error) {
+	e, err := providersync.New(providersync.Config{
+		Entries: p.Entries, Keys: p.Keys, Importer: p.Importer, Grants: p.Grants, Adapters: p.Adapters, Tokens: p.Tokens,
+		Notices: p.Notices, IMAPHosts: p.IMAPHosts, Ready: p.Ready, Reader: p.Reader, Index: p.Index, Pool: p.Pool, Clock: p.Clock,
+		Log: p.Log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return e, nil
+}
 
 // errNoProviderSync refuses an image whose providers are not dormant while
 // no sync engine is composed: it could make provider mailboxes that nothing
@@ -166,8 +196,13 @@ type providersParts struct {
 	// googleKeys and microsoftKeys replace where the ID tokens' keys are
 	// read: a test's played providers; empty in the image.
 	googleKeys, microsoftKeys string
-	log                       *slog.Logger
-	now                       func() time.Time
+	// imapHosts replace the closed list's hosts the IMAP adapter offers:
+	// a test's played host, under a name of the list; nil in the image.
+	imapHosts []imap.Host
+	// clock is the engine's time (providersync.SystemClock in the image).
+	clock providersync.Clock
+	log   *slog.Logger
+	now   func() time.Time
 }
 
 // composedProviders is what composeProviders made.
@@ -186,27 +221,23 @@ type composedProviders struct {
 	oauth    *oauth.Client
 	trips    *oauth.Trips
 	lookup   msgauth.LookupTXT
-	// slots are the connect-time reservations (ADR 0042, "Memory"), and
-	// slotWait how long a connect request waits for one.
-	slots    chan struct{}
-	slotWait time.Duration
-	// sync is the engine, nil until pull request 7; slot forwards the
+	// pool is the memory pool (ADR 0042, "Memory"): the engine's, the
+	// egress's HTTPS connections' and the connect routes'; nil in a dormant
+	// image, which holds none.
+	pool  *providersync.Pool
+	clock providersync.Clock
+	// sync is the engine, nil in a dormant image; slot forwards the
 	// mailboxes service's calls to it once it is made.
 	sync providerSync
 	slot *syncSlot
+	// done is closed once the engine's Run returned (startProviders).
+	done chan struct{}
 	log  *slog.Logger
 	now  func() time.Time
 }
 
-// The connect-time class (ADR 0042, "Memory"): 1.5 MiB each, four at once,
-// outside the poller's slots; a request that waits ten seconds is answered
-// provider_failed before it allocates.
-const (
-	connectSlots    = providersync.ConnectRequests
-	connectSlotWait = 10 * time.Second
-)
-
-// errConnectBusy is a connect request that found no reservation in time.
+// errConnectBusy is a connect request in an image with no pool: a dormant
+// one, whose routes answer providers_closed before they reserve.
 var errConnectBusy = errors.New("providers: no connect-time reservation")
 
 // composeProviders composes reading mail from providers over p. It refuses
@@ -228,24 +259,36 @@ func composeProviders(p providersParts) (*composedProviders, error) {
 	if p.now == nil {
 		p.now = time.Now
 	}
+	if p.clock == nil {
+		p.clock = providersync.SystemClock{}
+	}
 	names, ids := imapListed()
 	policy, err := egress.New(names, p.cfg.OutlookOpen)
 	if err != nil {
 		return nil, err
 	}
-	ec := egress.Config{Dial: p.dial, Roots: p.roots, Log: p.log}
-	tr := policy.Transport(ec)
 	c := &composedProviders{
-		cfg: p.cfg, staging: p.image.StagingProvenance, policy: policy, imapIDs: ids, http: failures{tr}, lookup: p.lookup,
-		adapters: map[contracts.MailboxKind]providers.Adapter{},
-		slots:    make(chan struct{}, connectSlots), slotWait: connectSlotWait, log: p.log, now: p.now,
+		cfg: p.cfg, staging: p.image.StagingProvenance, policy: policy, imapIDs: ids, lookup: p.lookup,
+		adapters: map[contracts.MailboxKind]providers.Adapter{}, clock: p.clock, log: p.log, now: p.now,
 	}
+	// An image that may read providers holds the pool, and every HTTPS
+	// connection of the egress one of its reservations from before its dial
+	// until it closes (ADR 0042, "Memory"); IMAP's sessions are the
+	// engine's own class, and a dormant image holds nothing.
+	https := p.dial
+	if !p.cfg.Dormant() {
+		c.pool = providersync.NewPool(p.clock)
+		https = reservedDial(p.dial, c.pool)
+	}
+	ec := egress.Config{Dial: p.dial, Roots: p.roots, Log: p.log}
+	tr := policy.Transport(egress.Config{Dial: https, Roots: p.roots, Log: p.log})
+	c.http = failures{tr}
 	bearer := func(token string) http.RoundTripper { return failures{tr.Bearer(token)} }
 	if c.gmail, err = gmail.New(bearer); err != nil {
 		return nil, err
 	}
 	c.adapters[contracts.MailboxGmail] = c.gmail
-	c.imap = imap.New(imap.Config{Dial: imapDial(policy.IMAP(ec))})
+	c.imap = imap.New(imap.Config{Dial: imapDial(policy.IMAP(ec)), Hosts: p.imapHosts})
 	c.adapters[contracts.MailboxIMAP] = c.imap
 	// Outlook's adapter only while Outlook is open (decision 18): its
 	// egress rows are not in the policy otherwise, and nothing composes it.
@@ -257,7 +300,7 @@ func composeProviders(p providersParts) (*composedProviders, error) {
 		GoogleKeys: p.googleKeys, MicrosoftKeys: p.microsoftKeys,
 	})
 	c.trips = &oauth.Trips{Entries: p.entries, Keys: p.keys, Now: p.now}
-	if newProviderSync != nil {
+	if !p.cfg.Dormant() {
 		c.slot = &syncSlot{}
 	}
 	return c, nil
@@ -278,18 +321,19 @@ func (c *composedProviders) mailboxes(mc *mailboxes.Config) {
 	}
 }
 
-// plug makes the engine over the mailboxes service, once it exists. Without
-// pull request 7's engine only a dormant image composes.
-func (c *composedProviders) plug(svc *mailboxes.Service, entries store.Entries, keys oauth.Keys, queue notices.Queue) error {
-	if newProviderSync == nil || c.slot == nil {
-		if !c.cfg.Dormant() {
-			return errNoProviderSync
-		}
+// plug makes the engine over the mailboxes service, once it exists, in an
+// image whose providers are not dormant; a dormant image composes none.
+func (c *composedProviders) plug(svc *mailboxes.Service, reader inbox.Reader, entries store.Entries, keys oauth.Keys, queue notices.Queue) error {
+	if c.cfg.Dormant() {
 		return nil
+	}
+	if newProviderSync == nil || c.slot == nil {
+		return errNoProviderSync
 	}
 	e, err := newProviderSync(providerSyncParts{
 		Providers: c.cfg, Entries: entries, Keys: keys, Importer: svc.Importer(), Grants: svc,
-		Adapters: c.adapters, Tokens: c.oauth, Notices: queue, Log: c.log, Now: c.now,
+		Adapters: c.adapters, Tokens: c.oauth, Notices: queue, IMAPHosts: c.imap.Hosts(), Ready: c.kindReady,
+		Reader: reader, Index: mailboxIndex(entries), Pool: c.pool, Clock: c.clock, Log: c.log,
 	})
 	if err != nil {
 		return err
@@ -315,31 +359,122 @@ func (c *composedProviders) connect(svc *mailboxes.Service, sessions httpapi.Con
 		Gmail: c.gmail, Sessions: sessions, Reserve: c.reserve, Now: c.now,
 	}
 	if c.sync != nil {
-		cc.Budget = c.sync.Budget
+		cc.Budget, cc.IMAPTrial = c.sync.Budget, c.sync.IMAPTrial
 	}
 	return cc
 }
 
-// reserve takes one of the connect-time reservations, waiting at most
-// slotWait.
+// reserve takes one of the pool's connect-time reservations (ADR 0042,
+// "Memory": ClassConnect, four at once, the pool's ordinary wait), so one
+// count covers polling and connecting within ProviderBytes.
 func (c *composedProviders) reserve(ctx context.Context) (func(), error) {
-	t := time.NewTimer(c.slotWait)
-	defer t.Stop()
-	select {
-	case c.slots <- struct{}{}:
-		return func() { <-c.slots }, nil
-	case <-t.C:
+	if c.pool == nil {
 		return nil, errConnectBusy
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	}
+	return c.pool.Reserve(ctx, providersync.ClassConnect)
+}
+
+// kindReady is the engine's Ready: whether a kind's operator secret is set
+// for the image's client identifier (Google's for Gmail, Microsoft's for
+// Outlook); IMAP has none.
+func (c *composedProviders) kindReady(kind contracts.MailboxKind) bool {
+	if kind == contracts.MailboxIMAP {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), readyWithin)
+	defer cancel()
+	return c.oauth.Ready(ctx, kind)
+}
+
+// readyWithin bounds the engine's read of a kind's secret.
+const readyWithin = 5 * time.Second
+
+// mailboxIndex walks ADR 0026's index of mailboxes (the "mailboxes"
+// partition's keys, each a mailbox's identifier) for the engine's repair:
+// the seam pull request 7 left to the composition.
+func mailboxIndex(entries store.Entries) func(ctx context.Context, after string, limit int) ([]string, error) {
+	return func(ctx context.Context, after string, limit int) ([]string, error) {
+		es, err := entries.ListEntries(ctx, mailboxesIndexPartition, "", after, limit)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, 0, len(es))
+		for _, e := range es {
+			out = append(out, e.Key)
+		}
+		return out, nil
 	}
 }
 
-// run runs the engine in every enclave, when there is one.
-func (c *composedProviders) run(ctx context.Context) {
-	if c != nil && c.sync != nil {
-		go c.sync.Run(ctx)
+// mailboxesIndexPartition is ADR 0026's index of mailboxes
+// (internal/services/mailboxes' indexPartition, which TestTheIndexIsTheMailboxes'
+// holds to it).
+const mailboxesIndexPartition = "mailboxes"
+
+// start runs the engine in every enclave, when there is one; manual leaves
+// its passes to a test.
+func (c *composedProviders) start(ctx context.Context, manual bool) {
+	if c == nil || c.sync == nil || manual {
+		return
 	}
+	c.done = make(chan struct{})
+	go func() {
+		defer close(c.done)
+		c.sync.Run(ctx)
+	}()
+}
+
+// stop waits for the engine's Run, which ends with ctx and waits for its
+// polls, at most providersStopMax; a dormant image has nothing to wait for.
+func (c *composedProviders) stop(log *slog.Logger) error {
+	if c == nil || c.done == nil {
+		return nil
+	}
+	select {
+	case <-c.done:
+		return nil
+	case <-time.After(providersStopMax):
+		log.Warn("the provider poller did not stop in time", "kind", "providers_stop")
+		return errProvidersStop
+	}
+}
+
+// providersStopMax bounds the wait for the poller's steps under way at a
+// stop: a step ends within IngestDeadline (a minute), so its writes stop
+// with it; past this the stop goes on without it.
+const providersStopMax = 15 * time.Second
+
+var errProvidersStop = errors.New("providers: the poller did not stop in time")
+
+// reservedDial takes one of the pool's HTTPS connection reservations before
+// each dial of the egress's transport and gives it back when the
+// connection closes, or at once when the dial fails.
+func reservedDial(dial egress.Dial, pool *providersync.Pool) egress.Dial {
+	return func(ctx context.Context) (net.Conn, error) {
+		release, err := pool.Reserve(ctx, providersync.ClassConnection)
+		if err != nil {
+			return nil, err
+		}
+		conn, err := dial(ctx)
+		if err != nil {
+			release()
+			return nil, err
+		}
+		return &reservedConn{Conn: conn, release: release}, nil
+	}
+}
+
+// reservedConn gives its reservation back once, when it is closed.
+type reservedConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (r *reservedConn) Close() error {
+	err := r.Conn.Close()
+	r.once.Do(r.release)
+	return err
 }
 
 // syncSlot is where the engine is plugged in for the mailboxes service,

@@ -128,3 +128,37 @@ func TestT71TheDormantRoutesReadNoPayload(t *testing.T) {
 		t.Fatal("something was made")
 	}
 }
+
+// An IMAP trial login, at a connection and at a reconnection, takes one of
+// its failure domain's sessions (ADR 0042, G16; providersync's IMAPTrial)
+// before it dials, and gives it back; refused, it answers provider_failed
+// and tries nothing.
+func TestTheIMAPTrialTakesASession(t *testing.T) {
+	var asked []string
+	var held atomic.Int64
+	busy := atomic.Bool{}
+	trial := func(o *pv.Config, c *httpapi.ConnectConfig) {
+		c.IMAPTrial = func(_ context.Context, host string) (func(), error) {
+			asked = append(asked, host)
+			if busy.Load() {
+				return nil, pv.ErrBusy
+			}
+			held.Add(1)
+			return func() { held.Add(-1) }, nil
+		}
+	}
+	w := newConnectWorld(t, trial)
+	b := w.browser(w.signIn("acc_1", "ses_1"))
+	imap := `{"host":"fastmail","username":"Ada@fastmail.com","app_password":"app-password-1","history_days":30}`
+	busy.Store(true)
+	if got := connectCode(t, b.do(http.MethodPost, "/api/v1/mailboxes/connect/imap", imap, true)); got != "provider_failed" || w.imap.Tries() != 0 {
+		t.Fatalf("busy: %s, tried %d", got, w.imap.Tries())
+	}
+	busy.Store(false)
+	if resp := b.do(http.MethodPost, "/api/v1/mailboxes/connect/imap", imap, true); resp.StatusCode != http.StatusCreated {
+		t.Fatal(resp.StatusCode, connectCode(t, resp))
+	}
+	if len(asked) != 2 || asked[0] != "fastmail" || held.Load() != 0 || w.imap.Tries() != 1 {
+		t.Fatalf("asked %v, held %d, tried %d", asked, held.Load(), w.imap.Tries())
+	}
+}
