@@ -84,10 +84,8 @@ func (st *step) id() string { return st.box.Box.MailboxID }
 
 // derive is a key of the mailbox's for one purpose.
 func (st *step) derive(purpose string) []byte {
-	k, err := hkdf.Key(sha256.New, st.box.Box.Key, nil, purpose, sha256.Size)
-	if err != nil {
-		panic(err) // a 32-byte key from a 32-byte one never fails
-	}
+	// A 32-byte key from a 32-byte one: hkdf fails only past 255 blocks.
+	k, _ := hkdf.Key(sha256.New, st.box.Box.Key, nil, purpose, sha256.Size)
 	return k
 }
 

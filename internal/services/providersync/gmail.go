@@ -231,11 +231,7 @@ func (st *step) gmailList(resync bool) (bool, error) {
 	if resync {
 		scopeName = "resync"
 		from = st.sync.Resync.Page
-		retention := st.box.RetentionDays
-		if retention <= 0 {
-			retention = contracts.MailboxRetentionDefault
-		}
-		after = st.e.now().AddDate(0, 0, -retention).Add(-24 * time.Hour)
+		after = st.e.now().AddDate(0, 0, -st.box.RetentionDays).Add(-24 * time.Hour)
 	} else {
 		from, after = st.sync.Backfill.Page, st.sync.Backfill.After
 	}

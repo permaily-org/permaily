@@ -107,32 +107,28 @@ func (st *step) open(w *work) error {
 	if err := st.alive(); err != nil {
 		return err
 	}
-	imp := st.e.cfg.Importer
-	switch w.op {
-	case opImport:
-		return st.acquire(w)
-	case opCheck, opAway:
-		c, err := imp.Read(st.ctx, st.box, w.o)
-		if errors.Is(err, store.ErrNotFound) {
-			w.terminal = true
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		w.c = c
-		switch c.State {
-		case mailboxes.ClaimStored:
-			return st.checking(w)
-		case mailboxes.ClaimExcluded, mailboxes.ClaimGone:
-			w.terminal = true
-			return nil
-		}
-		// Importing, checking or deleting: a younger one waits; a stale one
-		// is taken over by Claim and decided on this step's own reading.
+	if w.op == opImport {
 		return st.acquire(w)
 	}
-	return providers.ErrInvalid
+	c, err := st.e.cfg.Importer.Read(st.ctx, st.box, w.o)
+	if errors.Is(err, store.ErrNotFound) {
+		w.terminal = true
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	w.c = c
+	switch c.State {
+	case mailboxes.ClaimStored:
+		return st.checking(w)
+	case mailboxes.ClaimExcluded, mailboxes.ClaimGone:
+		w.terminal = true
+		return nil
+	}
+	// Importing, checking or deleting: a younger one waits; a stale one is
+	// taken over by Claim and decided on this step's own reading.
+	return st.acquire(w)
 }
 
 // acquire takes w's claim through Claim and says what is owed by what it
@@ -172,18 +168,13 @@ func (st *step) acquire(w *work) error {
 			continue
 		case mailboxes.AcquiredCheck:
 			w.op = opCheck
-			if w.pass == 0 {
-				w.pass = passUnit
-			}
 			w.opened = true
 			return nil
 		}
-		if c.MayImport() {
-			w.op = opImport
-			w.opened = true
-			return nil
-		}
-		return providers.ErrInvalid
+		// New, fresh or stale: an import's reads are owed.
+		w.op = opImport
+		w.opened = true
+		return nil
 	}
 	return errWait
 }
@@ -412,11 +403,7 @@ func (st *step) admitted(date time.Time) bool {
 	}
 	now := st.e.now()
 	from := st.box.ConnectedAt.AddDate(0, 0, -st.box.HistoryDays).Add(-ConnectMargin)
-	retention := st.box.RetentionDays
-	if retention <= 0 {
-		retention = contracts.MailboxRetentionDefault
-	}
-	return !date.Before(from) && !date.Before(now.AddDate(0, 0, -retention)) && !date.After(now.Add(clockSkew))
+	return !date.Before(from) && !date.Before(now.AddDate(0, 0, -st.box.RetentionDays)) && !date.After(now.Add(clockSkew))
 }
 
 // historyOpen says whether history may still be admitted: no bound of
@@ -425,9 +412,6 @@ func (st *step) historyOpen() bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	s := st.sync
-	if s == nil {
-		return false
-	}
 	if s.Import.StoppedWhy != "" {
 		return false
 	}

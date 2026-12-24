@@ -527,6 +527,11 @@ func (st *step) imapBackfillsDone() (bool, error) {
 	if phase == PhaseSyncing {
 		return true, nil
 	}
+	// A bound ends the history import, but never a reset's enumeration,
+	// which admits the new epoch's mail dated after connecting too.
+	if stopped && phase != PhaseResyncing {
+		return true, nil
+	}
 	for _, f := range st.cursored() {
 		if !f.Included {
 			continue
@@ -535,18 +540,9 @@ func (st *step) imapBackfillsDone() (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if fe.c != nil && !fe.c.BackfillDone && !stopped {
-			return false, nil
-		}
-		if fe.c != nil && !fe.c.BackfillDone && stopped && fe.c.UIDValidity != 0 && st.resyncing() {
+		if fe.c != nil && !fe.c.BackfillDone {
 			return false, nil
 		}
 	}
 	return true, nil
-}
-
-func (st *step) resyncing() bool {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.sync.Phase == PhaseResyncing
 }

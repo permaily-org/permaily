@@ -739,6 +739,24 @@ func TestT179TheProofSlots(t *testing.T) {
 	if rec.CheckedIn != unit.CheckedIn || rec.ReconciledIn == "" || rec.Message != unit.Message {
 		t.Fatalf("the reconciliation erased the unit's proof: %+v → %+v", unit, rec)
 	}
+	// And a later unit's check carries the reconciliation's proof.
+	w.hooks.set(func(h *hooks) {
+		h.live = func(src providers.Source, ctx ctxT, r providers.LiveRequest) (providers.Page, error) {
+			p, err := src.Live(ctx, r)
+			for i := range p.Units {
+				for j := range p.Units[i].Changes {
+					p.Units[i].Changes[j].Class, p.Units[i].Changes[j].Labels = providers.ClassUnknown, nil
+				}
+			}
+			return p, err
+		}
+	})
+	w.fake.Relabel(o, "INBOX")
+	w.settle(a, id, 2)
+	again := w.claim(a, id, o)
+	if again.ReconciledIn != rec.ReconciledIn || again.CheckedIn == rec.CheckedIn {
+		t.Fatalf("a unit's check erased the reconciliation's proof: %+v → %+v", rec, again)
+	}
 }
 
 // T194 (the store): a PutEntry at version V succeeds against an entry
@@ -1096,5 +1114,325 @@ func TestT161T181TheRawStage(t *testing.T) {
 	}
 	if n, _ := a.pool.Held(providersync.ClassRaw); n != 0 {
 		t.Fatal("the reservation outlived the import")
+	}
+}
+
+// A step whose deadline passes after a page was read moves its cursor in
+// memory but writes nothing: no store call is made after the deadline.
+func TestNoWriteAfterTheDeadline(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	for i := range 3 {
+		w.fake.AddExcluded(t, providerstest.Message(i), w.clock.Now())
+	}
+	// The deadline passes while the last record's claim is read: the
+	// cursor moves in memory, and the end write is past the deadline.
+	reads := 0
+	saved := w.st.Interrupt
+	w.st.Interrupt = func(ctx ctxT, step store.Step, partition, key string) error {
+		if step == store.StepRead && strings.HasPrefix(key, inbox.KeySeenProvider) {
+			if reads++; reads == 3 {
+				w.clock.Advance(mailboxes.IngestDeadline)
+			}
+		}
+		return saved(ctx, step, partition, key)
+	}
+	before := readSync(w, a, id).GmailHistory
+	w.poll(a, id)
+	w.st.Interrupt = saved
+	if reads < 3 {
+		t.Fatalf("%d claim reads", reads)
+	}
+	if n := w.st.Late(); n != 0 {
+		t.Fatalf("%d store calls after the deadline", n)
+	}
+	if readSync(w, a, id).GmailHistory != before {
+		t.Fatal("a cursor was written after the deadline")
+	}
+}
+
+// L1: a step whose end sync write fails keeps the away# entry it would
+// have handed off.
+func TestAFailedEndWriteKeepsTheEntry(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	w.fake.Move(o, providerstest.GraphArchive) // a live, included folder
+	// The removal's step: its claim back stored, then its end sync write
+	// fails.
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync})
+	done := pollIn(a, id)
+	cut.Wait(t)
+	cut.Fail(store.ErrConflict)
+	<-done
+	if len(w.away(id)) != 1 {
+		t.Fatalf("%d away# entries after a failed end write, want the one kept", len(w.away(id)))
+	}
+	if !w.stored(a, id, o) {
+		t.Fatal("not kept")
+	}
+}
+
+// A poll finds the schedule's lease held by another holder and does
+// nothing, whatever admission saw.
+func TestAPollKeepsAHeldLease(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	s, _ := a.ScheduleOf(bg, id)
+	s.NextDue = w.clock.Now()
+	s.Lease = &providersync.Lease{Holder: "another", Until: w.clock.Now().Add(providersync.LeaseFor)}
+	must(t, a.PutScheduleAt(bg, id, s))
+	calls := len(w.fake.Calls())
+	a.PollQueued(bg, id)
+	if len(w.fake.Calls()) != calls || len(w.messages(id)) != 0 {
+		t.Fatal("a poll ran under another holder's lease")
+	}
+}
+
+// T207: with notFoundIsEvidence false, a stale import's 404 never deletes
+// what its stopped writer published.
+func TestAStaleImportsNotEvidence404(t *testing.T) {
+	w, a, b, id := graphWorld(t)
+	w.fake.SetCapabilities(providers.Capabilities{WellKnownIsEvidence: true})
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	mark := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2})
+	done := pollIn(a, id)
+	mark.Wait(t)
+	mark.Fail(providersynctest.ErrCut) // A published its item and died
+	<-done
+	if len(w.messages(id)) != 1 {
+		t.Fatal("A did not publish")
+	}
+	w.hooks.set(func(h *hooks) {
+		h.raw = func(providers.Source, ctxT, providers.Occurrence, []byte) (providers.Fetched, error) {
+			return providers.Fetched{}, providers.ErrNotFound
+		}
+		h.evidence = func(src providers.Source, ctx ctxT, s providers.Scope, os []providers.Occurrence) ([]providers.Evidence, error) {
+			out := make([]providers.Evidence, len(os))
+			for i, x := range os {
+				out[i] = providers.Evidence{Occurrence: x, Fact: providers.FactNotFound, Proof: providers.ProofNotFound}
+			}
+			return out, nil
+		}
+	})
+	w.clock.Advance(mailboxes.ClaimStale + time.Second)
+	w.settle(b, id, 2)
+	_ = o
+	if len(w.messages(id)) != 1 {
+		t.Fatal("a 404 that is not evidence deleted what a stopped writer published")
+	}
+}
+
+// T43 (IMAP): a known size over 25 MiB is not fetched, no claim written,
+// counted once, decided again the same way.
+func TestT43IMAPKnownSize(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	big := make([]byte, providers.MaxMessageBytes+1)
+	copy(big, providerstest.Message(1))
+	o := w.fake.Add(t, big, w.clock.Now())
+	next := w.fake.Add(t, providerstest.Message(2), w.clock.Now())
+	raws := 0
+	w.fake.Before = func(c providerstest.Call) error {
+		if c.Method == "raw" {
+			raws++
+		}
+		return nil
+	}
+	w.settle(a, id, 3)
+	if raws != 1 || w.claim(a, id, o) != nil || !w.stored(a, id, next) {
+		t.Fatalf("%d bodies read; claim %+v", raws, w.claim(a, id, o))
+	}
+	if s := readSync(w, a, id); s.TooLarge != 1 {
+		t.Fatalf("too_large %d", s.TooLarge)
+	}
+}
+
+// An IMAP backfill: a UIDVALIDITY changed under it resets the folder; an
+// answer past its bound halves the next slice; a folder gone ends it; a
+// bound of the history import stops admitting history.
+func TestIMAPBackfills(t *testing.T) {
+	w := newWorld(t, contracts.MailboxIMAP)
+	w.history = 30
+	a := w.enclave()
+	w.fill()
+	var old []providers.Occurrence
+	for i := range 6 {
+		old = append(old, w.fake.Add(t, providerstest.Message(i), w.clock.Now().AddDate(0, 0, -1)))
+	}
+	id := w.connect(a)
+	var mode atomic.Int32
+	w.hooks.set(func(h *hooks) {
+		h.enumerate = func(src providers.Source, ctx ctxT, r providers.EnumerateRequest) (providers.Page, error) {
+			switch mode.Load() {
+			case 1:
+				mode.Store(0)
+				return providers.Page{}, providers.ErrPageTooLarge
+			case 2:
+				mode.Store(0)
+				return providers.Page{}, providers.ErrNotFound
+			case 3:
+				mode.Store(0)
+				return providers.Page{}, providers.ErrReset
+			}
+			return src.Enumerate(ctx, r)
+		}
+	})
+	for _, m := range []int32{1, 2, 3} {
+		mode.Store(m)
+		w.settle(a, id, 2)
+	}
+	w.settle(a, id, 4)
+	for _, o := range old {
+		if !w.stored(a, id, o) && w.claim(a, id, o) != nil && w.claim(a, id, o).State == mailboxes.ClaimStored {
+			t.Fatal("inconsistent")
+		}
+	}
+	if n := len(w.messages(id)); n != 6 {
+		t.Fatalf("%d copies after the backfill's failures", n)
+	}
+	// A bound reached: history no longer admitted.
+	w2 := newWorld(t, contracts.MailboxIMAP)
+	w2.history = 30
+	a2 := w2.enclave()
+	w2.fill()
+	o2 := w2.fake.Add(t, providerstest.Message(1), w2.clock.Now().AddDate(0, 0, -1))
+	id2 := w2.connect(a2)
+	var first atomic.Bool
+	w2.hooks.set(func(h *hooks) {
+		h.enumerate = func(src providers.Source, ctx ctxT, r providers.EnumerateRequest) (providers.Page, error) {
+			if first.CompareAndSwap(false, true) {
+				return providers.Page{}, providers.ErrUnavailable // the import began, then stalled
+			}
+			return src.Enumerate(ctx, r)
+		}
+	})
+	w2.poll(a2, id2)
+	w2.clock.Advance(providersync.HistoryTimeMax)
+	w2.settle(a2, id2, 3)
+	if w2.stored(a2, id2, o2) {
+		t.Fatal("history admitted past a bound")
+	}
+}
+
+// Gmail: a page token that no longer works restarts the listing; more than
+// CursorEveryRecords records with nothing to do are passed with the cursor
+// written on the way; an unknown class in a fetched message stores nothing
+// and its unit waits.
+func TestGmailListings(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	for i := range providersync.CursorEveryRecords + 20 {
+		w.fake.AddExcluded(t, providerstest.Message(i), w.clock.Now())
+	}
+	var refused atomic.Int32
+	w.hooks.set(func(h *hooks) {
+		h.live = func(src providers.Source, ctx ctxT, r providers.LiveRequest) (providers.Page, error) {
+			if r.From.PageToken != "" && refused.CompareAndSwap(0, 1) {
+				return providers.Page{}, providers.ErrInvalid
+			}
+			r.Limit = min(r.Limit, 60)
+			return src.Live(ctx, r)
+		}
+	})
+	w.settle(a, id, 2)
+	if refused.Load() != 1 {
+		t.Fatal("no page token was refused")
+	}
+	head := readSync(w, a, id).GmailHistory
+	src, _ := w.fake.Adapter().Open(bg, w.fake.Credential(), &providerstest.Budget{})
+	p, _ := src.Baseline(bg, providers.Scope{Kind: contracts.MailboxGmail})
+	if head != p.HistoryID {
+		t.Fatalf("cursor %d, head %d", head, p.HistoryID)
+	}
+	// An unknown class in a fetched message.
+	o := w.fake.Add(t, providerstest.Message(999), w.clock.Now())
+	w.hooks.set(func(h *hooks) {
+		h.raw = func(src providers.Source, ctx ctxT, x providers.Occurrence, buf []byte) (providers.Fetched, error) {
+			f, err := src.Raw(ctx, x, buf)
+			f.Class = providers.ClassUnknown
+			return f, err
+		}
+	})
+	w.poll(a, id)
+	if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimImporting {
+		t.Fatalf("an unknown class was decided: %+v", c)
+	}
+	// The backfill's token refused.
+	w2 := newWorld(t, contracts.MailboxGmail)
+	w2.history = 30
+	a2 := w2.enclave()
+	w2.fill()
+	for i := range 5 {
+		w2.fake.Add(t, providerstest.Message(i), w2.clock.Now().AddDate(0, 0, -1))
+	}
+	id2 := w2.connect(a2)
+	var listRefused atomic.Int32
+	w2.hooks.set(func(h *hooks) {
+		h.enumerate = func(src providers.Source, ctx ctxT, r providers.EnumerateRequest) (providers.Page, error) {
+			if r.From.PageToken != "" && listRefused.CompareAndSwap(0, 1) {
+				return providers.Page{}, providers.ErrInvalid
+			}
+			r.Limit = 2
+			return src.Enumerate(ctx, r)
+		}
+	})
+	w2.settle(a2, id2, 6)
+	if listRefused.Load() != 1 || len(w2.messages(id2)) != 5 {
+		t.Fatalf("refused %d, %d copies", listRefused.Load(), len(w2.messages(id2)))
+	}
+}
+
+// Graph: a live delta of more than a page, and a folder that answers not
+// found.
+func TestGraphPagesAndAFolderGone(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	for i := range providers.GraphPageSize + 30 {
+		w.fake.Add(t, providerstest.Message(i), w.clock.Now())
+	}
+	w.settle(a, id, 20)
+	if n := len(w.messages(id)); n != providers.GraphPageSize+30 {
+		t.Fatalf("%d copies", n)
+	}
+	w.hooks.set(func(h *hooks) {
+		h.live = func(providers.Source, ctxT, providers.LiveRequest) (providers.Page, error) {
+			return providers.Page{}, providers.ErrNotFound
+		}
+	})
+	w.poll(a, id)
+	if n := len(w.messages(id)); n != providers.GraphPageSize+30 {
+		t.Fatal("a folder answering not found deleted a copy")
+	}
+}
+
+// Failing reads of the due index skip a pass's scan, decide nothing.
+func TestTheDueIndexFailing(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	saved := w.st.Interrupt
+	w.st.Interrupt = func(ctx ctxT, step store.Step, partition, key string) error {
+		if strings.HasPrefix(partition, providersync.PartitionDue) {
+			return errors.New("the index is down")
+		}
+		return saved(ctx, step, partition, key)
+	}
+	w.clock.Advance(providersync.PollEvery + providersync.PollJitter)
+	passes(true, a)
+	if a.Counts()["scan_failed"] == 0 {
+		t.Fatal("a failed scan was not counted")
+	}
+	w.st.Interrupt = saved
+	passes(false, a)
+	if s, _ := a.ScheduleOf(bg, id); s.LastOK.Before(w.clock.Now().Add(-time.Minute)) {
+		t.Fatal("not polled once the index answered")
+	}
+	// A due entry that does not open is deleted; one whose schedule is
+	// gone too.
+	ent := store.Entry{Partition: providersync.DuePartition(w.clock.Now()), Key: fakeID(7), Value: []byte("{}")}
+	w.st.Memory.SetEntry(ent)
+	must(t, a.Schedule(bg, fakeID(8), contracts.MailboxGmail))
+	must(t, a.Unschedule(bg, fakeID(8)))
+	passes(false, a)
+	if _, err := w.st.Memory.GetEntry(bg, ent.Partition, ent.Key); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("a due entry that does not open was kept")
+	}
+	if _, err := w.st.Memory.GetEntry(bg, ent.Partition, fakeID(8)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("a due entry without a schedule was kept")
 	}
 }

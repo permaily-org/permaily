@@ -330,3 +330,41 @@ func (noImporter) OpenProvider(context.Context, string) (mailboxes.ProviderBox, 
 }
 
 type noGrants struct{ mailboxes.GrantStore }
+
+func TestTheHistoryBounds(t *testing.T) {
+	clock := &manualClock{now: time.Unix(1_800_000_000, 0)}
+	e := &Engine{clock: clock, counts: map[string]int64{}}
+	for want, s := range map[string]SyncState{
+		StoppedMessages: {Import: ImportCounts{Stored: HistoryMessagesMax, StartedAt: clock.Now()}},
+		StoppedBytes:    {Import: ImportCounts{Bytes: HistoryBytesMax, StartedAt: clock.Now()}},
+		StoppedTime:     {Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}},
+	} {
+		st := &step{e: e, sync: &s}
+		if st.historyOpen() || s.Import.StoppedWhy != want || st.historyOpen() {
+			t.Fatalf("%s: %+v", want, s.Import)
+		}
+	}
+}
+
+func TestThePoolWakesAWaiter(t *testing.T) {
+	clock := &manualClock{now: time.Unix(1_800_000_000, 0)}
+	p := NewPool(clock)
+	var held []func()
+	for range RawImports {
+		r, _ := p.Reserve(context.Background(), ClassRaw)
+		held = append(held, r)
+	}
+	got := make(chan error, 1)
+	go func() {
+		r, err := p.Reserve(context.Background(), ClassRaw)
+		if err == nil {
+			r()
+		}
+		got <- err
+	}()
+	time.Sleep(10 * time.Millisecond) // the waiter reaches its wait; nothing depends on how long
+	held[0]()
+	if err := <-got; err != nil {
+		t.Fatalf("a waiter was not woken: %v", err)
+	}
+}

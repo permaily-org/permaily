@@ -144,3 +144,21 @@ func (e *Engine) MailboxBudget(mailbox string, kind contracts.MailboxKind, impor
 
 // LogCounts writes the hourly line now (tests only).
 func (e *Engine) LogCounts() { e.logCounts() }
+
+// PollQueued runs one poll of mailbox as a pass would, its schedule as
+// stored: a lease another holds is kept (tests only).
+func (e *Engine) PollQueued(ctx context.Context, mailbox string) {
+	se, err := e.readSchedule(ctx, mailbox)
+	if err != nil {
+		return
+	}
+	q := queued{mailbox: mailbox, account: "?" + mailbox, kind: se.s.Kind, due: store.Entry{Partition: DuePartition(e.now()), Key: mailbox}}
+	e.poll(ctx, q)
+}
+
+// HistoryOpen says whether a sync state with these counts still admits
+// history, on the engine's clock (tests only).
+func (e *Engine) HistoryOpen(s *SyncState) bool {
+	st := &step{e: e, sync: s}
+	return st.historyOpen()
+}

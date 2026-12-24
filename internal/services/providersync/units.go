@@ -30,10 +30,8 @@ func (st *step) run() (bool, error) {
 		more, err = st.runGmail()
 	case contracts.MailboxIMAP:
 		more, err = st.runIMAP()
-	case contracts.MailboxOutlook:
-		more, err = st.runGraph()
 	default:
-		return false, providers.ErrInvalid
+		more, err = st.runGraph()
 	}
 	if werr := st.end(); werr != nil && err == nil && !errors.Is(werr, errSyncLost) {
 		err = werr
@@ -58,9 +56,6 @@ func (st *step) end() error {
 		}
 	}
 	if st.dirty || len(st.handoffs) > 0 {
-		if st.sync == nil {
-			return nil
-		}
 		if err := st.writeSync(); err != nil {
 			return err
 		}
@@ -204,9 +199,6 @@ func (st *step) maybeEndPhase(enumerated bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	s := st.sync
-	if s == nil {
-		return
-	}
 	if s.Phase == PhaseResyncing && enumerated && s.Reconcile == nil {
 		s.Phase = s.PhaseBefore
 		if s.Phase == "" {

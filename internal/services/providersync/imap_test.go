@@ -507,3 +507,33 @@ func TestT175AFoldersFirstCursor(t *testing.T) {
 		t.Fatal("the reconciliation kept a copy its evidence proves gone")
 	}
 }
+
+// A deletion committed and stopped before its finish, in a folder that
+// then vanishes: the missing-folder pass finishes it (the fault sweeps'
+// finding), so the copy does not stay readable.
+func TestAStrandedDeletionInAVanishedFolder(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	w.fake.AddFolder("Old", "")
+	w.settle(a, id, 2)
+	o := w.fake.AddTo("Old", providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	w.fake.Delete(t, o)
+	// The presence pass commits deleting, and its finish fails.
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepDeleteRaw})
+	w.clock.Advance(providersync.PresenceEvery)
+	done := pollIn(a, id)
+	cut.Wait(t)
+	cut.Fail(providersynctest.ErrCut)
+	<-done
+	if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimDeleting {
+		t.Fatalf("claim %+v", c)
+	}
+	w.fake.DeleteFolder("Old")
+	w.clock.Advance(mailboxes.ClaimStale + providersync.MissingFor)
+	w.settle(a, id, 2)
+	w.clock.Advance(providersync.MissingFor)
+	w.settle(a, id, 2)
+	if n := len(w.messages(id)); n != 0 {
+		t.Fatalf("%d copies: the stranded deletion was not finished", n)
+	}
+}
