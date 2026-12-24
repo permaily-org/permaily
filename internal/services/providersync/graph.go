@@ -72,6 +72,11 @@ func (st *step) runGraph() (bool, error) {
 		}
 		effected = p
 	}
+	if st.list == nil {
+		if err := st.listFolders(); err != nil {
+			return false, err
+		}
+	}
 	st.ps.list = st.list
 	if done, err := st.graphFolders(); err != nil || done {
 		return true, err
