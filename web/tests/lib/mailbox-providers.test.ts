@@ -263,7 +263,7 @@ describe('the shapes of a provider mailbox are the contract’s', () => {
     const got = await api.mailbox('mbx_g')
     expect(got.kind).toBe('gmail')
     expect(got.sync?.imported.stored).toBe(3)
-    // Not ApiErrorCodes until pull request 8 gives them words: each fails as other, for now.
+    // ApiErrorCodes since pull request 8 gave them words: each fails as itself.
     expect(api.CONNECT_ERROR_CODES).toEqual([
       'cancelled',
       'admin_approval_needed',
@@ -281,7 +281,112 @@ describe('the shapes of a provider mailbox are the contract’s', () => {
     ])
     for (const code of api.CONNECT_ERROR_CODES) {
       server.on('GET /api/v1/mailboxes/mbx_x', refused(409, code))
-      await expect(api.mailbox('mbx_x')).rejects.toMatchObject({ code: 'other' })
+      await expect(api.mailbox('mbx_x')).rejects.toMatchObject({ code })
     }
+  })
+})
+
+describe('the calls of connecting a mailbox (pull request 8)', () => {
+  const offered = '/api/v1/mailboxes/providers'
+
+  it('takes of what adding offers only what the app knows, and nothing from an answer that is not one', async () => {
+    server.on(
+      `GET ${offered}`,
+      ok({
+        kinds: ['imap', 'pop3', 'gmail', 7],
+        imap: [
+          { id: 'yahoo', brand: 'Yahoo', host: 'imap.mail.yahoo.com', app_passwords: 'https://y' },
+          { id: 'half', brand: 'Half' },
+          { id: '', brand: 'Empty', host: 'h', app_passwords: 'p' },
+          null,
+          'zoho',
+        ],
+        history_days: [90, 7, 0, '30'],
+        history_default: 90,
+        gmail_weekly: 'yes',
+      }),
+    )
+    expect(await api.mailboxProviders()).toEqual({
+      kinds: ['gmail', 'imap'],
+      imap: [
+        { id: 'yahoo', brand: 'Yahoo', host: 'imap.mail.yahoo.com', app_passwords: 'https://y' },
+      ],
+      history_days: [0, 90],
+      history_default: 90,
+      gmail_weekly: false,
+    })
+    server.on(`GET ${offered}`, ok({ kinds: ['gmail'], gmail_weekly: true }))
+    expect(await api.mailboxProviders()).toEqual({
+      kinds: ['gmail'],
+      imap: [],
+      history_days: [],
+      history_default: 30,
+      gmail_weekly: true,
+    })
+    for (const answer of [null, {}, { kinds: 'gmail' }]) {
+      server.on(`GET ${offered}`, ok(answer ?? undefined))
+      expect((await api.mailboxProviders()).kinds).toEqual([])
+    }
+    server.on(`GET ${offered}`, refused(503, 'busy'))
+    await expect(api.mailboxProviders()).rejects.toMatchObject({ code: 'busy' })
+  })
+
+  it('starts a trip and answers only an address', async () => {
+    const start = { provider: 'gmail', history_days: 30, label: 'Work' } as const
+    server.on('POST /api/v1/mailboxes/connect/start', ok({ url: 'https://accounts.google.com/x' }))
+    expect(await api.startConnect(start)).toEqual({
+      url: 'https://accounts.google.com/x',
+      expires_in: 0,
+    })
+    expect(server.asked('POST /api/v1/mailboxes/connect/start')[0].body).toEqual(start)
+    for (const answer of [{ url: '' }, { url: 7 }, {}]) {
+      server.on('POST /api/v1/mailboxes/connect/start', ok(answer))
+      await expect(api.startConnect(start)).rejects.toMatchObject({ code: 'other' })
+    }
+    server.on('POST /api/v1/mailboxes/connect/start', refused(403, 'providers_closed'))
+    await expect(api.startConnect(start)).rejects.toMatchObject({ code: 'providers_closed' })
+  })
+
+  it('connects and reconnects IMAP, and reads the mailbox it answers with every count there', async () => {
+    const made = {
+      id: 'mbx_i',
+      kind: 'imap',
+      state: 'importing',
+      created_at: at,
+      sync: { connected_at: at, history_days: -3, imported: { stored: 'many' }, too_large: 2 },
+    }
+    server.on('POST /api/v1/mailboxes/connect/imap', ok(made))
+    const connect = {
+      host: 'yahoo',
+      username: 'u',
+      app_password: 'p',
+      history_days: 0,
+      label: '',
+    }
+    const got = await api.connectIMAP(connect)
+    expect(server.asked('POST /api/v1/mailboxes/connect/imap')[0].body).toEqual(connect)
+    expect(got.sync).toEqual({
+      connected_at: at,
+      history_days: 0,
+      imported: { stored: 0, bounded: false },
+      too_large: 2,
+      too_complex: 0,
+      partial_folders: false,
+      caught_up: false,
+    })
+    expect(got.label).toBe('')
+    // A reading without its time is no reading.
+    server.on(
+      'POST /api/v1/mailboxes/mbx_i/reconnect/imap',
+      ok({ ...made, sync: { too_large: 1 } }),
+    )
+    expect((await api.reconnectIMAP('mbx_i', { app_password: 'q' })).sync).toBeUndefined()
+    expect(server.asked('POST /api/v1/mailboxes/mbx_i/reconnect/imap')[0].body).toEqual({
+      app_password: 'q',
+    })
+    server.on('POST /api/v1/mailboxes/mbx_i/reconnect/imap', refused(400, 'imap_disabled'))
+    await expect(api.reconnectIMAP('mbx_i', { app_password: 'q' })).rejects.toMatchObject({
+      code: 'imap_disabled',
+    })
   })
 })

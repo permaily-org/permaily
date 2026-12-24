@@ -124,8 +124,11 @@ type ProviderBox struct {
 const redactedBox = "[provider mailbox]"
 
 // String, GoString, Format, LogValue and MarshalJSON keep a box's key, its
-// identifiers and its subject out of every print, log line and JSON,
-// nested values included.
+// identifiers and its subject out of every print, log line and JSON, in
+// exported fields of other values too. The limit, which no method can lift: fmt and slog
+// reach a value held in an unexported field by reflection, which calls
+// none of these methods and prints its fields. Never keep one in an
+// unexported field of anything that is printed or logged.
 func (ProviderBox) String() string                { return redactedBox }
 func (ProviderBox) GoString() string              { return redactedBox }
 func (ProviderBox) Format(f fmt.State, verb rune) { _, _ = io.WriteString(f, redactedBox) }
@@ -210,7 +213,8 @@ func (c *ProviderClaim) MayImport() bool {
 // over only by Claim. ExcludedWhy is one of the Excluded reasons with
 // excluded, and empty otherwise.
 func (c *ProviderClaim) Allows(w ClaimWrite) error {
-	if (w.To == ClaimExcluded) != slices.Contains([]string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}, w.ExcludedWhy) {
+	if w.To == ClaimExcluded && !slices.Contains([]string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}, w.ExcludedWhy) ||
+		w.To != ClaimExcluded && w.ExcludedWhy != "" {
 		return ErrTransition
 	}
 	ok := false
@@ -227,6 +231,32 @@ func (c *ProviderClaim) Allows(w ClaimWrite) error {
 		return ErrTransition
 	}
 	return nil
+}
+
+// Rejection is the write that ends c when the message it reads is refused:
+// excluded with why (its place, too_large from Raw's ErrTooLarge,
+// too_complex from Import's preflight), or gone (Raw's ErrNotFound). A
+// claim acquired new or fresh holds nothing published and is written that
+// end; a stale importing takeover may hold an earlier writer's staged or
+// published parts, so it is written deleting, and Finish removes them: it
+// is never left terminal over a readable item. A claim not acquired by
+// Claim for import (MayImport false) is refused, as is an end other than
+// excluded or gone (ErrTransition). The write it answers always Allows.
+func (c *ProviderClaim) Rejection(to ClaimState, why string) (ClaimWrite, error) {
+	if !c.MayImport() || c.State != ClaimImporting || (to != ClaimExcluded && to != ClaimGone) {
+		return ClaimWrite{}, ErrTransition
+	}
+	w := ClaimWrite{To: to, ExcludedWhy: why}
+	if c.Acquired == AcquiredStale {
+		w = ClaimWrite{To: ClaimDeleting}
+		if to == ClaimExcluded && !slices.Contains([]string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}, why) || to == ClaimGone && why != "" {
+			return ClaimWrite{}, ErrTransition
+		}
+	}
+	if err := c.Allows(w); err != nil {
+		return ClaimWrite{}, err
+	}
+	return w, nil
 }
 
 // Why a claim is ClaimExcluded.
@@ -340,14 +370,25 @@ type Importer interface {
 	// the caller's observation; ErrTransition for a write c.Allows refuses,
 	// before anything is written; ErrClaimTooOld near its expiry.
 	Transit(ctx context.Context, b ProviderBox, c *ProviderClaim, w ClaimWrite) error
-	// Import stores m under c, which is ClaimImporting at c.Version: ADR
-	// 0026's sequence from its parts on, with the provider ingress (no SMTP
-	// quota, no forwarding confirmation, the envelope sender empty,
-	// StoredMeta.Source the kind and Origin m.Origin, DKIM by the image's
-	// uses[kind].dkim), then the item's deletion mark read again, then the
-	// claim marked ClaimStored with m.CheckedIn at c.Version. A provider
-	// mark that meets another version fails and writes nothing (no
-	// fallback, I6). ErrTooComplex after writing the claim excluded.
+	// Import stores m under c, which Claim acquired for import
+	// (c.MayImport) and is ClaimImporting at c.Version: ADR 0026's sequence
+	// from its parts on, with the provider ingress (no SMTP quota, no
+	// forwarding confirmation, the envelope sender empty, StoredMeta.Source
+	// the kind and Origin m.Origin, DKIM by the image's uses[kind].dkim),
+	// then the item's deletion mark read again, then the claim marked
+	// ClaimStored with m.CheckedIn at c.Version. A provider mark that meets
+	// another version fails and writes nothing (no fallback, I6). It applies
+	// Allows as Transit does.
+	//
+	// When the preflight refuses m, Import writes c.Rejection(ClaimExcluded,
+	// ExcludedTooComplex) with m.CheckedIn: excluded (terminal) for a claim
+	// acquired new or fresh; for a stale takeover deleting, then Finish,
+	// and only once Finish has removed the earlier writer's parts does it
+	// return ErrTooComplex. When Finish fails, it returns Finish's error:
+	// the claim is deleting, its finish owed to whoever finds it stale
+	// (HeldDeleting), never terminal over a readable item. The engine ends
+	// Raw's ErrTooLarge (ExcludedTooLarge) and ErrNotFound (ClaimGone) the
+	// same way, with Rejection, Transit and, for deleting, Finish.
 	Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m ImportMessage) error
 	// Finish ends a deletion committed at ClaimDeleting: inbox's Delete
 	// (the mark first, then the raw object, the item, txt#, confirm# and
@@ -397,7 +438,11 @@ const redactedGrant = "[grant]"
 
 // String, GoString, Format, LogValue and MarshalJSON keep a grant's
 // subject, token, username and password out of every print, log line and
-// JSON, nested values included; MarshalGrant is its one encoding.
+// JSON, in exported fields of other values too; MarshalGrant is its one
+// encoding. The limit, which no method can lift: fmt and slog
+// reach a value held in an unexported field by reflection, which calls
+// none of these methods and prints its fields. Never keep one in an
+// unexported field of anything that is printed or logged.
 func (Grant) String() string                { return redactedGrant }
 func (Grant) GoString() string              { return redactedGrant }
 func (Grant) Format(f fmt.State, verb rune) { _, _ = io.WriteString(f, redactedGrant) }

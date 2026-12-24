@@ -77,7 +77,7 @@ func newFloor(t *testing.T, cfg providers.Config) *floor {
 // enclave is an enclave of the floor's image, with the schedule.
 func (f *floor) enclave() *enclave {
 	f.t.Helper()
-	e := f.world.enclaveWith(func(c *mailboxes.Config) { c.Scheduler = f.sched })
+	e := f.enclaveWith(func(c *mailboxes.Config) { c.Scheduler = f.sched })
 	return e
 }
 
