@@ -49,6 +49,9 @@ type session struct {
 	budget providers.Budget
 	caps   imap.CapSet
 
+	// opening is the context the session was opened with: its end ends
+	// the session (Open).
+	opening context.Context
 	release func()
 	stop    func() bool
 
@@ -129,9 +132,26 @@ func (s *session) logout(ctx context.Context) {
 	s.w.revoke()
 }
 
-// call admits one call: the session open, no other call running, the
-// context alive. Its context's end closes the session; done ends the call.
+// live says the session still holds its account: not closed, and its
+// opening context alive.
+func (s *session) live() bool {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	return !closed && (s.opening == nil || s.opening.Err() == nil)
+}
+
+// call admits one call: the session open and its opening context alive,
+// no other call running, the call's context alive. The call's context
+// ending inside it closes the session; done ends the call.
 func (s *session) call(ctx context.Context) (func(), error) {
+	if s.opening != nil && s.opening.Err() != nil {
+		// The step ended: the session ends now, whether or not the
+		// opening context's own goroutine has ended it yet.
+		err := s.opening.Err()
+		s.end(err)
+		return nil, err
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()

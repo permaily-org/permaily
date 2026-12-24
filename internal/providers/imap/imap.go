@@ -57,7 +57,7 @@ type Adapter struct {
 	timeout time.Duration
 
 	mu   sync.Mutex
-	open map[string]bool
+	open map[string]*session // each account's session, while it lives
 }
 
 var (
@@ -71,7 +71,7 @@ func New(cfg Config) *Adapter {
 	if list == nil {
 		list = candidates
 	}
-	a := &Adapter{dial: cfg.Dial, timeout: cfg.Timeout, open: map[string]bool{}}
+	a := &Adapter{dial: cfg.Dial, timeout: cfg.Timeout, open: map[string]*session{}}
 	if a.timeout <= 0 {
 		a.timeout = CommandTimeout
 	}
@@ -140,24 +140,38 @@ func (a *Adapter) Open(ctx context.Context, c providers.Credential, b providers.
 		return nil, providers.ErrInvalid
 	}
 	key := c.IMAP.Host + "\x00" + strings.ToLower(c.IMAP.Username)
+	// The account's slot is held from here, so two Opens never both dial;
+	// a session whose step has ended holds it no more, whether or not its
+	// own goroutine has closed it yet.
+	held := &session{opening: ctx}
 	a.mu.Lock()
-	if a.open[key] {
+	if prev := a.open[key]; prev != nil && prev.live() {
 		a.mu.Unlock()
 		return nil, providers.ErrBusy
 	}
-	a.open[key] = true
+	a.open[key] = held
 	a.mu.Unlock()
-	release := func() {
-		a.mu.Lock()
-		delete(a.open, key)
-		a.mu.Unlock()
+	release := func(s *session) func() {
+		return func() {
+			a.mu.Lock()
+			if a.open[key] == s {
+				delete(a.open, key)
+			}
+			a.mu.Unlock()
+		}
 	}
 	s, err := a.connect(ctx, c.IMAP, b)
 	if err != nil {
-		release()
+		release(held)()
 		return nil, err
 	}
-	s.release = release
+	s.opening = ctx
+	a.mu.Lock()
+	if a.open[key] == held {
+		a.open[key] = s
+	}
+	a.mu.Unlock()
+	s.release = release(s)
 	s.stop = context.AfterFunc(ctx, func() { s.end(ctx.Err()) })
 	return s, nil
 }

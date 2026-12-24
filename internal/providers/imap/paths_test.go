@@ -158,7 +158,7 @@ func TestOpenRefusals(t *testing.T) {
 		t.Fatalf("a failed dial: %v", err)
 	}
 	// The slot is free again after a failed open.
-	a.open["played\x00me@played.test"] = true
+	a.open["played\x00me@played.test"] = &session{opening: bg}
 	if _, err := a.Open(bg, cred, b); !errors.Is(err, providers.ErrBusy) {
 		t.Fatalf("a second session: %v", err)
 	}
@@ -587,5 +587,28 @@ func TestShapes(t *testing.T) {
 	}
 	if usernameShape("a\u0085b") || !usernameShape("ä@x") || passwordShape(string([]byte{0xff})) {
 		t.Error("account shapes")
+	}
+}
+
+// A step's end is seen by the next call and the next Open at once, before
+// the opening context's own goroutine ends the session.
+func TestTheStepsEndIsSeenAtOnce(t *testing.T) {
+	h := &scripted{}
+	s := mustOpen(t, h)
+	step, end := context.WithCancel(bg)
+	end()
+	s.opening = step // no goroutine of its own: only the call can see it
+	before := len(h.commands())
+	if _, err := s.Folders(bg); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a call after the step's end: %v", err)
+	}
+	if got := h.commands(); len(got) != before {
+		t.Fatalf("sent %q", got[before:])
+	}
+	a := New(Config{Hosts: []Host{playedHost()}})
+	a.open["played\x00me@played.test"] = &session{opening: step}
+	cred := providers.Credential{Kind: contracts.MailboxIMAP, IMAP: playedAccount()}
+	if _, err := a.Open(bg, cred, &providerstest.Budget{}); errors.Is(err, providers.ErrBusy) {
+		t.Fatal("an ended step's session still holds the account")
 	}
 }
