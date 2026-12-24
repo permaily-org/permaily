@@ -32,6 +32,7 @@ nix build .#eif             # enclave image + pcrs.json (x86_64 or arm64 Linux)
 scripts/release-image.sh <tag> <dir>  # build a release's image (releases do not publish it) and check it against its attested pcrs.json
 scripts/drift-image.sh      # build and push the hourly drift check's image (docs/operations.md, "The drift check")
 bun run format              # Biome, whole repo
+web/tests/e2e/run.sh        # the web app in Chromium, Firefox and WebKit against a dev enclave, with no network (needs docker)
 cd packages/mail && bun run build  # write the mail's templates into internal/domain/mail/templates (bun run dev previews every message)
 ```
 

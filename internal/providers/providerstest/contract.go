@@ -52,7 +52,9 @@ type Harness struct {
 // that tells present, excluded and deleted apart, and a deleted message's
 // Raw ErrNotFound; a lost position ErrReset; an add-only enumeration;
 // folders listed and classified; every value within its bounds; every
-// method failing after Close; and no secret in any error.
+// method failing after Close; and no secret in any error. Every method of
+// Source is tried with its context ended, with the budget refusing and
+// after Close, and sends nothing in each.
 func Contract(t *testing.T, h Harness) {
 	ctx := context.Background()
 	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
@@ -269,46 +271,117 @@ func Contract(t *testing.T, h Harness) {
 		}
 	})
 
-	t.Run("a refused charge sends nothing", func(t *testing.T) {
+	// A session lives as long as the context it was opened with (Adapter
+	// .Open): once that ends, every method fails and sends nothing, and an
+	// IMAP mailbox's next session opens; a call's own context ending fails
+	// that call alone.
+	t.Run("a session ends with its opening context", func(t *testing.T) {
 		a, c, m := h.New(t)
-		b := &Budget{}
-		s, err := a.Open(ctx, c, b)
+		step, end := context.WithCancel(ctx)
+		s, err := a.Open(step, c, &Budget{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer s.Close()
-		o := m.Add(t, Message(9), at)
-		before := m.Requests()
-		b.Refuse(errors.New("no budget"))
-		if _, err := s.Raw(ctx, o, make([]byte, 1<<16)); err == nil || m.Requests() != before {
-			t.Fatalf("raw without budget: %v, %d requests", err, m.Requests()-before)
-		}
-		b.Refuse(nil)
-		ended, cancel := context.WithCancel(ctx)
+		call, cancel := context.WithCancel(ctx)
 		cancel()
-		if _, err := s.Raw(ended, o, make([]byte, 1<<16)); !errors.Is(err, context.Canceled) || m.Requests() != before {
-			t.Fatalf("raw with an ended context: %v", err)
+		if _, err := s.Live(call, providers.LiveRequest{Scope: m.Scope(), Limit: liveLimit(h.Kind)}); err == nil {
+			t.Fatal("a call with an ended context answered")
 		}
+		if _, err := s.Baseline(ctx, m.Scope()); err != nil {
+			t.Fatalf("the session ended with a call's context: %v", err)
+		}
+		end()
+		before := m.Requests()
+		if _, err := s.Folders(ctx); err == nil || m.Requests() != before {
+			t.Fatalf("the ended session answered: %v", err)
+		}
+		next, err := a.Open(ctx, c, &Budget{})
+		if err != nil {
+			t.Fatalf("the next session: %v", err)
+		}
+		_ = next.Close()
 	})
 
-	t.Run("nothing after close", func(t *testing.T) {
-		a, c, m := h.New(t)
-		s, err := a.Open(ctx, c, &Budget{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		o := m.Add(t, Message(10), time.Now())
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.Close(); err != nil {
-			t.Fatalf("a second close: %v", err)
-		}
-		if _, err := s.Raw(ctx, o, make([]byte, 1<<16)); err == nil {
-			t.Fatal("raw after close")
+	// Every method, not only Raw: with its context ended, with the budget
+	// refusing, and after Close, it sends the provider nothing; ended or
+	// closed, it fails. Only what is documented to send nothing at all
+	// (Graph's Baseline, Gmail's Folders) may answer while the budget
+	// refuses.
+	t.Run("every method: no request when it may not", func(t *testing.T) {
+		for _, way := range []string{"context ended", "budget refuses", "after close"} {
+			t.Run(way, func(t *testing.T) {
+				a, c, m := h.New(t)
+				b := &Budget{}
+				s, err := a.Open(ctx, c, b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				o := m.Add(t, Message(9), at)
+				from := baseline(t, s, m.Scope())
+				enumFrom := providers.Position{}
+				if h.Kind == contracts.MailboxIMAP {
+					enumFrom = from
+					enumFrom.UIDNext = 1
+				}
+				callCtx := ctx
+				switch way {
+				case "context ended":
+					ended, cancel := context.WithCancel(ctx)
+					cancel()
+					callCtx = ended
+				case "budget refuses":
+					b.Refuse(errors.New("no budget"))
+				case "after close":
+					if err := s.Close(); err != nil {
+						t.Fatal(err)
+					}
+					if err := s.Close(); err != nil {
+						t.Fatalf("a second close: %v", err)
+					}
+				}
+				calls := map[string]func() error{
+					"Folders":  func() error { _, err := s.Folders(callCtx); return err },
+					"Baseline": func() error { _, err := s.Baseline(callCtx, m.Scope()); return err },
+					"Live": func() error {
+						_, err := s.Live(callCtx, providers.LiveRequest{Scope: m.Scope(), From: from, Limit: liveLimit(h.Kind)})
+						return err
+					},
+					"Enumerate": func() error {
+						_, err := s.Enumerate(callCtx, providers.EnumerateRequest{Scope: m.Scope(), From: enumFrom, After: at.Add(-24 * time.Hour), Limit: liveLimit(h.Kind)})
+						return err
+					},
+					"Evidence": func() error { _, err := s.Evidence(callCtx, m.Scope(), []providers.Occurrence{o}); return err },
+					"Raw":      func() error { _, err := s.Raw(callCtx, o, make([]byte, 1<<16)); return err },
+				}
+				for name, call := range calls {
+					before := m.Requests()
+					err := call()
+					if sent := m.Requests() - before; sent != 0 {
+						t.Errorf("%s, %s: %d requests sent", name, way, sent)
+					}
+					// Only what is documented to send nothing may answer
+					// while the budget refuses: Graph's Baseline, Gmail's
+					// Folders.
+					sendsNothing := (h.Kind == contracts.MailboxOutlook && name == "Baseline") || (h.Kind == contracts.MailboxGmail && name == "Folders")
+					if err == nil && (way != "budget refuses" || !sendsNothing) {
+						t.Errorf("%s, %s: answered", name, way)
+					}
+					if way == "context ended" && err != nil && !errors.Is(err, context.Canceled) {
+						t.Errorf("%s, %s: %v, not the context's error", name, way, err)
+					}
+				}
+			})
 		}
 		if h.Kind == contracts.MailboxIMAP {
-			// The session is free again: another opens.
+			// A closed session frees the mailbox: another opens.
+			a, c, _ := h.New(t)
+			s, err := a.Open(ctx, c, &Budget{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = s.Close()
 			s2, err := a.Open(ctx, c, &Budget{})
 			if err != nil {
 				t.Fatalf("a session after close: %v", err)
