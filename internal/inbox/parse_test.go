@@ -275,6 +275,9 @@ func TestGmailPredicate(t *testing.T) {
 		"l=":             {{Method: "dkim", Domain: "google.com", Result: "pass", Headers: []string{"from", "to", "subject"}, BodyLimited: true}},
 		"another domain": {{Method: "dkim", Domain: "gmail.com", Result: "pass", Headers: []string{"from", "to", "subject"}}},
 		"a failure":      {{Method: "dkim", Domain: "google.com", Result: "fail: x", Headers: []string{"from", "to", "subject"}}},
+		// A message past the bounds DKIM is checked within (ADR 0042,
+		// "Changed while building pull request 1"), even with Google's name.
+		"not checked": {{Method: "dkim", Domain: "google.com", Result: msgauth.NotChecked, Headers: []string{"from", "to", "subject"}}},
 	} {
 		if verified, other := p.Confirmation.Verdict(auth, address); verified || other {
 			t.Errorf("%s: %v %v", name, verified, other)

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/emersion/go-msgauth/dkim"
+
+	"github.com/permaily-org/permaily/internal/inbox"
 )
 
 // bodyCase is one message of T180's corpus.
@@ -46,7 +48,7 @@ func t180Corpus(t *testing.T, large bool) ([]signer, []bodyCase) {
 	// signer, quadratic in the run.
 	run := strings.Repeat("\r\n", (inbox25MiB-64<<10)/2)
 	raw := signAll(t, []byte(headerOf(false)+"x\r\n"+run+"y\r\n"), corpusSigners, dkim.CanonicalizationRelaxed)
-	return corpusSigners, append(slices.Clip(corpus), bodyCase{name: "a blank run up to SMTP's limit", raw: raw})
+	return corpusSigners, append(slices.Clip(corpus), bodyCase{name: "a blank run up to SMTP's limit", raw: raw, within: false})
 }
 
 var (
@@ -131,15 +133,24 @@ const inbox25MiB = 25 << 20
 // under the race detector.
 func heavy() bool { return !testing.Short() && !raceEnabled }
 
-// T180, this package's half: forwarded mail's DKIM is what it was. Over the
-// whole corpus, DKIM's results and the write sizes each canonicalizer of the
-// pinned verifier receives equal the pre-change verifier's over the same
-// bytes, whatever sizes they hold, and its allocations stay within them.
+// T180, this package's half: forwarded mail's DKIM is what it was within
+// Preflight's bounds. Over the corpus within them, DKIM's results and the
+// write sizes each canonicalizer of the pinned verifier receives equal the
+// pre-change verifier's over the same bytes, whatever sizes they hold. Past
+// them (ADR 0042, "Changed while building pull request 1"), the message is
+// not verified: its one result is NotChecked and no canonicalizer is made.
 func TestT180ForwardedDKIMIsUnchanged(t *testing.T) {
 	signers, corpus := t180Corpus(t, heavy())
 	lookup := lookupOf(signers)
 	rec := instrument(t)
 	for _, c := range corpus {
+		if !c.within {
+			got := DKIM(lookup)(context.Background(), c.raw)
+			if want := []inbox.AuthResult{{Method: "dkim", Result: NotChecked}}; !reflect.DeepEqual(got, want) || len(rec.take()) != 0 {
+				t.Errorf("%s: %+v, want not checked", c.name, got)
+			}
+			continue
+		}
 		want := baselineDKIM(lookup)(context.Background(), c.raw)
 		wantWrites := sequences(rec.take())
 		got := DKIM(lookup)(context.Background(), c.raw)

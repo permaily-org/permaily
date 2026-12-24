@@ -331,3 +331,80 @@ func (m *stageMeter) write(f func()) {
 }
 
 func mib(n uint64) string { return fmt.Sprintf("%.2f MiB", float64(n)/(1<<20)) }
+
+// fastSimple writes what go-msgauth's simple body canonicalizer writes for a
+// body that ends in a byte other than CR and LF followed by CRLF: CRLF
+// normalized, trailing CRLFs dropped, one CRLF added: the same bytes in
+// linear time, where the pinned one rescans what it holds at each write.
+// Signing only (fastSign); every verification uses the pinned one.
+type fastSimple struct {
+	inner canonicalizer
+}
+
+func (f fastSimple) CanonicalizeHeader(s string) string { return f.inner.CanonicalizeHeader(s) }
+func (f fastSimple) CanonicalizeBody(w io.Writer) io.WriteCloser {
+	return &fastBody{w: w}
+}
+
+type fastBody struct {
+	w   io.Writer
+	buf bytes.Buffer
+}
+
+func (b *fastBody) Write(p []byte) (int, error) { return b.buf.Write(p) }
+func (b *fastBody) Close() error {
+	in := b.buf.Bytes()
+	out := make([]byte, 0, len(in)+len(in)/8)
+	prevCR := false
+	for _, c := range in {
+		if c == '\n' && !prevCR {
+			out = append(out, '\r')
+		}
+		out = append(out, c)
+		prevCR = c == '\r'
+	}
+	for len(out) >= 2 && out[len(out)-2] == '\r' && out[len(out)-1] == '\n' {
+		out = out[:len(out)-2]
+	}
+	out = append(out, '\r', '\n')
+	_, err := b.w.Write(out)
+	return err
+}
+
+// fastRelaxed hands the pinned relaxed canonicalizer the body in one write.
+type fastRelaxed struct{ inner canonicalizer }
+
+func (f fastRelaxed) CanonicalizeHeader(s string) string { return f.inner.CanonicalizeHeader(s) }
+func (f fastRelaxed) CanonicalizeBody(w io.Writer) io.WriteCloser {
+	return &fastRelaxedBody{inner: f.inner.CanonicalizeBody(w)}
+}
+
+type fastRelaxedBody struct {
+	inner io.WriteCloser
+	buf   bytes.Buffer
+}
+
+func (b *fastRelaxedBody) Write(p []byte) (int, error) { return b.buf.Write(p) }
+func (b *fastRelaxedBody) Close() error {
+	if _, err := b.inner.Write(b.buf.Bytes()); err != nil {
+		return err
+	}
+	return b.inner.Close()
+}
+
+// fastSign is signAll with the canonicalizers above: a message of megabytes
+// of blank lines is signed in linear time.
+func fastSign(t testing.TB, msg []byte, signers []signer, canon dkim.Canonicalization) []byte {
+	was := map[dkim.Canonicalization]canonicalizer{}
+	for k, c := range dkimCanonicalizers {
+		was[k] = c
+	}
+	dkimCanonicalizers[dkim.CanonicalizationSimple] = fastSimple{was[dkim.CanonicalizationSimple]}
+	dkimCanonicalizers[dkim.CanonicalizationRelaxed] = fastRelaxed{was[dkim.CanonicalizationRelaxed]}
+	defer func() {
+		for k, c := range was {
+			dkimCanonicalizers[k] = c
+		}
+	}()
+	return signAll(t, msg, signers, canon)
+}
