@@ -126,7 +126,7 @@ func Contract(t *testing.T, newWorld func(t *testing.T) World) {
 		t.Run("stops: "+name, func(t *testing.T) {
 			w := newWorld(t)
 			c, account := w.Make(t, ask)
-			_, p, err := w.Connections().Admit(ctx, c)
+			_, p, err := w.Connections().Admit(ctx, c, nil)
 			if err != nil || p == nil {
 				t.Fatalf("no permit: %v", err)
 			}
@@ -143,7 +143,7 @@ func Contract(t *testing.T, newWorld func(t *testing.T) World) {
 			if s := sub(t, w, c); s.Calls || s.Why != stop.why {
 				t.Fatalf("%s: %+v", name, s)
 			}
-			if _, p, err := w.Connections().Admit(ctx, c); err != nil || p != nil {
+			if _, p, err := w.Connections().Admit(ctx, c, nil); err != nil || p != nil {
 				t.Fatalf("%s: admitted after it stopped: %v", name, err)
 			}
 		})
@@ -152,7 +152,7 @@ func Contract(t *testing.T, newWorld func(t *testing.T) World) {
 	t.Run("a permit", func(t *testing.T) {
 		w := newWorld(t)
 		c, _ := w.Make(t, ask)
-		s, p, err := w.Connections().Admit(ctx, c)
+		s, p, err := w.Connections().Admit(ctx, c, nil)
 		if err != nil || p == nil || !s.Calls {
 			t.Fatal(err)
 		}
@@ -167,7 +167,7 @@ func Contract(t *testing.T, newWorld func(t *testing.T) World) {
 		p.Finish()
 		// A permit not started by WriteBy never starts.
 		c2, _ := w.Make(t, ask)
-		_, p2, err := w.Connections().Admit(ctx, c2)
+		_, p2, err := w.Connections().Admit(ctx, c2, nil)
 		if err != nil || p2 == nil {
 			t.Fatal(err)
 		}
@@ -186,7 +186,7 @@ func Contract(t *testing.T, newWorld func(t *testing.T) World) {
 		if _, err := w.Connections().Subscription(ctx, c); !errors.Is(err, webhooks.ErrNoWebhook) {
 			t.Fatal(err)
 		}
-		if _, _, err := w.Connections().Admit(ctx, c); !errors.Is(err, webhooks.ErrNoWebhook) {
+		if _, _, err := w.Connections().Admit(ctx, c, nil); !errors.Is(err, webhooks.ErrNoWebhook) {
 			t.Fatal(err)
 		}
 		if _, err := w.Connections().Pending(ctx, c, e.Through); !errors.Is(err, webhooks.ErrNoWebhook) {
@@ -203,7 +203,7 @@ func Contract(t *testing.T, newWorld func(t *testing.T) World) {
 	t.Run("the vendor stops it", func(t *testing.T) {
 		w := newWorld(t)
 		c, _ := w.Make(t, ask)
-		_, p, _ := w.Connections().Admit(ctx, c)
+		_, p, _ := w.Connections().Admit(ctx, c, nil)
 		call, err := p.Start(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -392,6 +392,40 @@ func Contract(t *testing.T, newWorld func(t *testing.T) World) {
 					}
 				}
 			})
+		}
+	})
+
+	// ADR 0042 (G8, H5, I3): a match stands only while every one of its
+	// messages does, in Recheck and again in Admit, after its read and
+	// before its permit; one deleted is a change, which Admit answers
+	// SkipChanged with no permit.
+	t.Run("every source of a match", func(t *testing.T) {
+		w := newWorld(t)
+		c, _ := w.Make(t, contracts.WebhookRequest{URL: ask.URL, NewMail: true})
+		start := w.Now()
+		first := w.Deliver(t, c, 0, start.Add(time.Second), ArrivalLeaves)
+		w.Deliver(t, c, 1, start.Add(2*time.Second), ArrivalLeaves)
+		e := pending(t, w, c, webhooks.Progress{Cursor: webhooks.Cursor{Received: start}})
+		if e.Match == nil || len(e.Match.Messages) != 2 {
+			t.Fatalf("the match: %+v", e.Match)
+		}
+		s, p, err := w.Connections().Admit(ctx, c, e.Match)
+		if err != nil || !s.Calls || p == nil {
+			t.Fatalf("an unchanged match is not admitted: %v", err)
+		}
+		p.Finish()
+		w.Delete(t, c, first)
+		if ok, err := w.Connections().Recheck(ctx, c, *e.Match); ok || err != nil {
+			t.Fatalf("a match one of whose messages is gone stands: %v", err)
+		}
+		s, p, err = w.Connections().Admit(ctx, c, e.Match)
+		if err != nil || s == nil || s.Calls || s.Why != webhooks.SkipChanged || p != nil {
+			t.Fatalf("admitted a match one of whose messages is gone: %+v %v", s, err)
+		}
+		if s, p, err := w.Connections().Admit(ctx, c, nil); err != nil || !s.Calls || p == nil {
+			t.Fatalf("a scheduled notice is refused: %v", err)
+		} else {
+			p.Finish()
 		}
 	})
 

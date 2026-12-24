@@ -95,7 +95,7 @@ func TestK57TheWebhooksComposition(t *testing.T) {
 	if _, err := a.conns.Subscription(ctx, "con_x"); !errors.Is(err, errNoConnections) {
 		t.Fatal(err)
 	}
-	if _, p, err := a.conns.Admit(ctx, "con_x"); !errors.Is(err, errNoConnections) || p != nil {
+	if _, p, err := a.conns.Admit(ctx, "con_x", nil); !errors.Is(err, errNoConnections) || p != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.conns.Pending(ctx, "con_x", webhooks.Progress{}); !errors.Is(err, errNoConnections) {
