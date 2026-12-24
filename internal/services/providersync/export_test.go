@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/store"
 )
@@ -133,3 +134,13 @@ func (e *Engine) DropTokens() {
 	defer e.mu.Unlock()
 	e.tokens = map[string]heldToken{}
 }
+
+// MailboxBudget is a step's budget for a mailbox of kind (tests only).
+func (e *Engine) MailboxBudget(mailbox string, kind contracts.MailboxKind, importing bool) providers.Budget {
+	b := &stepBudget{e: e, kind: kind, id: mailbox}
+	b.importMode(importing)
+	return b
+}
+
+// LogCounts writes the hourly line now (tests only).
+func (e *Engine) LogCounts() { e.logCounts() }
