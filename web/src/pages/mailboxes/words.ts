@@ -187,7 +187,7 @@ export function reauthWords(
       return `${From} says IMAP is off for this account. Turn it on in its settings, then connect again.`
     default:
       return providerKind(mailbox) === 'gmail' && gmailWeekly
-        ? "Google stopped accepting Permaily's access: while Google tests Permaily, it ends it every 7 days."
+        ? "Gmail stopped accepting Permaily's access. While Google tests Permaily, that happens every 7 days."
         : `${From} stopped accepting Permaily's access.`
   }
 }

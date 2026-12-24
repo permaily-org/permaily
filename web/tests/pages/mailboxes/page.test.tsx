@@ -226,7 +226,7 @@ describe('T51: a provider mailbox’s page in every state', () => {
     await openPage(gmailOf({ state: 'needs_reauth' }, { reauth_why: 'broken' }))
     expect(
       state().getByText(
-        "Google stopped accepting Permaily's access: while Google tests Permaily, it ends it every 7 days. What it copied stays.",
+        "Gmail stopped accepting Permaily's access. While Google tests Permaily, that happens every 7 days. What it copied stays.",
       ),
     ).toBeTruthy()
     await openPage(
