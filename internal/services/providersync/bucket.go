@@ -52,6 +52,14 @@ func (b *bucket) take(cost float64) (time.Duration, bool) {
 	return max(wait, time.Millisecond), false
 }
 
+// available is what the bucket holds now, and its rate a second.
+func (b *bucket) available() (float64, float64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refill(b.clock.Now())
+	return b.tokens, b.rate
+}
+
 // give puts back what a charge spent before another bucket of the same
 // call refused it.
 func (b *bucket) give(cost float64) {

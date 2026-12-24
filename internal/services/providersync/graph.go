@@ -14,12 +14,28 @@ import (
 )
 
 // The most a Graph step opens of a unit's live items and of the pass's
-// copies kept away before reading its listing: what a step's requests can
-// finish, so few claims are left for ClaimStale to free.
+// copies kept away before reading its listing. Within them a step opens
+// what its requests can finish (graphShares), so few claims are left for
+// ClaimStale to free.
 const (
-	graphLiveBatch = 4
-	graphPassBatch = 8
+	graphLiveBatch = 32
+	graphPassBatch = 32
 )
+
+// graphShares sizes a step's Graph effects to the requests it can still
+// start: what the mailbox's bucket holds now and earns before the step's
+// cutoff, less the listing read after the claim writes, the pass taking
+// half while it is due (K4, N2). perItem is what one of live's items asks.
+func (st *step) graphShares(perItem int, passDue bool) (live, pass int) {
+	tokens, rate := st.e.budgets.mailboxBucket(st.id(), contracts.MailboxOutlook).available()
+	r := int(tokens+rate*max(0, (st.ctx.left()-StepCutoff).Seconds())) - (1 + len(providers.GraphExcludedWellKnown))
+	r = max(r, 2)
+	if passDue {
+		pass = (r + 1) / 2
+		r -= pass
+	}
+	return min(graphLiveBatch, max(1, r/perItem)), min(graphPassBatch, max(1, pass))
+}
 
 // roleGone marks a Graph folder's fold# whose folder a complete discovery
 // no longer lists, written before the reconciliation that checks its
@@ -464,10 +480,15 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 // alternating request by request, the pass first, a turn one side cannot
 // use going to the other (K4, N2). It answers whether any effect ran.
 func (st *step) graphTurns(live []*work) (bool, error) {
-	if len(live) > graphLiveBatch {
-		live = live[:graphLiveBatch]
+	perItem := 3
+	if len(live) > 0 && live[0].adm.listed {
+		perItem = 2
 	}
-	away, err := st.awayBatch()
+	liveMost, passMost := st.graphShares(perItem, st.awayDue())
+	if len(live) > liveMost {
+		live = live[:liveMost]
+	}
+	away, err := st.awayBatch(passMost)
 	if err != nil {
 		return false, err
 	}
@@ -545,11 +566,11 @@ type awayItem struct {
 // awayBatch is the next entries of the hourly pass, from sync.away.after,
 // when it is due (sync.away.started_at an hour ago or more, or a pass
 // unfinished).
-func (st *step) awayBatch() ([]*awayItem, error) {
+func (st *step) awayBatch(most int) ([]*awayItem, error) {
 	now := st.e.now()
+	due := st.awayDue()
 	st.mu.Lock()
 	a := st.sync.Away
-	due := a == nil || a.After != awayDone || now.Sub(a.StartedAt) >= AwayEvery
 	var after string
 	if a != nil && a.After != awayDone {
 		after = a.After
@@ -561,7 +582,7 @@ func (st *step) awayBatch() ([]*awayItem, error) {
 	if err := st.alive(); err != nil {
 		return nil, err
 	}
-	page, err := st.e.cfg.Entries.ListEntries(st.ctx, st.partition(), mailboxes.KeyAway, after, graphPassBatch)
+	page, err := st.e.cfg.Entries.ListEntries(st.ctx, st.partition(), mailboxes.KeyAway, after, most)
 	if err != nil {
 		return nil, err
 	}
@@ -580,6 +601,15 @@ func (st *step) awayBatch() ([]*awayItem, error) {
 		out = append(out, &awayItem{key: ent.Key})
 	}
 	return out, nil
+}
+
+// awayDue says the hourly pass is due: its last began AwayEvery ago or
+// more, or it has not passed its last entry.
+func (st *step) awayDue() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	a := st.sync.Away
+	return a == nil || a.After != awayDone || st.e.now().Sub(a.StartedAt) >= AwayEvery
 }
 
 // openAway finds an away# entry's claim and writes its checking (both
