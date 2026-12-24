@@ -125,6 +125,14 @@ type hostResult struct {
 	// (ADR 0042), after it passed checkProviders against this verifier's
 	// pinned policy and determination; nil when the image is older.
 	Providers *attestation.ProvidersStatus `json:"providers,omitempty"`
+	// ProvidersAbsent says the image publishes no providers section: a
+	// release older than ADR 0042's pull request 9. Nothing of providers
+	// was checked, which says nothing of whether they are closed.
+	ProvidersAbsent bool `json:"providers_absent,omitempty"`
+	// Staging says this host was verified as a STAGING image, in the
+	// providers' staging mode (-staging-providers): never a verification of
+	// production.
+	Staging bool `json:"staging,omitempty"`
 }
 
 // rootResult is what the verified enclave reported about the KMS key that
@@ -245,6 +253,11 @@ func run(args []string, stdout, stderr io.Writer, nsmRoot *x509.Certificate) int
 		resolver = fs.String("doh-resolver", "https://cloudflare-dns.com/dns-query", "DNS-over-HTTPS resolver (JSON API) for CAA records")
 		ctAPI    = fs.String("ct-api", "https://api.certspotter.com/v1/issuances", "Certificate Transparency search API (Cert Spotter compatible)")
 		canary   = fs.String("canary", "", "internal/decide/canary.json of the commit the enclave runs, from your checkout (default: read from GitHub at that commit)")
+		// A staging verification (ADR 0042, the staging mode): only of a
+		// staging image, asked for by name, never a production one.
+		stagingProv     = fs.Bool("staging-providers", false, "verify a STAGING image in the providers' staging mode, never production: needs -staging-test-subjects and -staging-ready")
+		stagingSubjects = fs.Int("staging-test-subjects", -1, "with -staging-providers: how many test subjects the staging image compiles")
+		stagingReady    = fs.String("staging-ready", "", "with -staging-providers: whether the staging image must say it is ready, true or false")
 	)
 	prov := provenanceFlags(fs)
 	rec := receiptsFlags(fs)
@@ -289,6 +302,11 @@ func run(args []string, stdout, stderr io.Writer, nsmRoot *x509.Certificate) int
 		return 0
 	}
 
+	staging, err := stagingFlags(*stagingProv, *stagingSubjects, *stagingReady)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 2
+	}
 	expected, source, err := loadPCRs(*pcrsFile, *release)
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
@@ -313,7 +331,7 @@ func run(args []string, stdout, stderr io.Writer, nsmRoot *x509.Certificate) int
 		ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 		r := verify(ctx, client, u, expected, kmsOptions{
 			skip: *skipKMS, alsoAllow: splitList(*kmsAllow), now: time.Now(), trust: trust,
-			canary: canaryOf(&http.Client{Timeout: *timeout}, *canary), root: nsmRoot,
+			canary: canaryOf(&http.Client{Timeout: *timeout}, *canary), root: nsmRoot, staging: staging,
 		})
 		cancel()
 		allOK = allOK && r.OK
@@ -348,11 +366,12 @@ func run(args []string, stdout, stderr io.Writer, nsmRoot *x509.Certificate) int
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(map[string]any{"ok": allOK, "expected_pcrs_source": source, "expected_pcrs": hexPCRs(expected), "hosts": results, "mail": mail, "certificates": certs})
+		_ = enc.Encode(map[string]any{"ok": allOK, "verification": verificationOf(staging), "expected_pcrs_source": source, "expected_pcrs": hexPCRs(expected), "hosts": results, "mail": mail, "certificates": certs})
 	} else {
 		printHuman(stdout, source, expected, results)
 		printMail(stdout, mail)
 		printCertificates(stdout, certs)
+		printVerification(stdout, staging, allOK)
 	}
 	if !allOK {
 		return 1
@@ -380,6 +399,9 @@ type kmsOptions struct {
 	canaryErr      error
 	// root is the root an attestation must chain to; nil is AWS's.
 	root *x509.Certificate
+	// staging, set only by -staging-providers, verifies a staging image in
+	// the providers' staging mode instead of a production one.
+	staging *stagingVerification
 }
 
 func verify(ctx context.Context, client *http.Client, url string, expected map[uint][]byte, kms kmsOptions) hostResult {
@@ -463,14 +485,25 @@ func checkStatus(st *attestation.Status, r hostResult, pcr0 string, kms kmsOptio
 			return r
 		}
 	}
-	if st.Providers != nil {
-		// What the image may reach and read of a person's provider mail,
-		// and whether it may connect one, is checked whatever is skipped.
+	// What the image may reach and read of a person's provider mail, and
+	// whether it may connect one, is checked whatever is skipped: as
+	// production's, or, asked for, as a staging image's.
+	switch {
+	case kms.staging != nil:
+		r.Staging = true
+		if r.Providers, err = checkStagingProviders(st.Providers, *kms.staging); err != nil {
+			r.Providers = nil
+			r.Error = "providers (STAGING verification): " + err.Error()
+			return r
+		}
+	case st.Providers != nil:
 		if r.Providers, err = checkProviders(st.Providers); err != nil {
 			r.Providers = nil
 			r.Error = "providers: " + err.Error()
 			return r
 		}
+	default:
+		r.ProvidersAbsent = true
 	}
 	if kms.skip {
 		r.OK = true
@@ -953,10 +986,18 @@ func printHuman(w io.Writer, source string, expected map[uint][]byte, results []
 	fmt.Fprintln(w)
 	for _, r := range results {
 		if !r.OK {
-			fmt.Fprintf(w, "FAIL  %s\n      %s\n", r.URL, r.Error)
+			label := "FAIL"
+			if r.Staging {
+				label = "STAGING FAIL"
+			}
+			fmt.Fprintf(w, "%s  %s\n      %s\n", label, r.URL, r.Error)
 			continue
 		}
-		fmt.Fprintf(w, "PASS  %s\n", r.URL)
+		if r.Staging {
+			fmt.Fprintf(w, "STAGING PASS  %s (a staging image, not production)\n", r.URL)
+		} else {
+			fmt.Fprintf(w, "PASS  %s\n", r.URL)
+		}
 		fmt.Fprintf(w, "      commit %s, module %s, attested at %s\n", r.Commit, r.ModuleID, r.Timestamp.Format(time.RFC3339))
 		fmt.Fprintf(w, "      TLS key sha256(spki) %s bound in attestation\n", r.SPKIHash)
 		fmt.Fprintf(w, "      certificate names: %s\n", strings.Join(r.CertNames, ", "))
@@ -970,6 +1011,9 @@ func printHuman(w io.Writer, source string, expected map[uint][]byte, results []
 		printConnections(w, r.Connections)
 		printWebhooks(w, r.Webhooks)
 		printProviders(w, r.Providers)
+		if r.ProvidersAbsent {
+			fmt.Fprintln(w, "      providers: this image publishes no providers section (a release older than ADR 0042's pull request 9): nothing of providers was checked, which does not mean they are closed")
+		}
 		if r.TLS != nil && r.TLS.Sealed {
 			fmt.Fprintf(w, "      TLS key created %s, kept sealed with KMS across restarts\n", r.TLS.KeyCreatedAt.UTC().Format(time.RFC3339))
 		}

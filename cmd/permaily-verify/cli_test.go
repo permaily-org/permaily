@@ -34,6 +34,8 @@ type playedEnclave struct {
 	// canary is the SHA-256 of the canary file written in dir, which the
 	// model's baseline is.
 	canary string
+	// providers is /status's providers; nil publishes none.
+	providers atomic.Pointer[attestation.ProvidersStatus]
 }
 
 func newPlayedEnclave(t *testing.T) *playedEnclave {
@@ -55,7 +57,7 @@ func newPlayedEnclave(t *testing.T) *playedEnclave {
 	mux.Handle("/attestation", httpapi.Attestation(fake, func() []byte { return attestation.SPKIHash(e.srv.Certificate()) }))
 	mux.HandleFunc("/status", func(w http.ResponseWriter, _ *http.Request) {
 		e.reads.Add(1)
-		_ = json.NewEncoder(w).Encode(attestation.Status{Commit: buildinfo.Commit, Model: modelStatus(func(m *attestation.ModelStatus) {
+		_ = json.NewEncoder(w).Encode(attestation.Status{Commit: buildinfo.Commit, Providers: e.providers.Load(), Model: modelStatus(func(m *attestation.ModelStatus) {
 			m.PromptCache = e.cache.Load().(string)
 			m.Canary.Baseline = e.canary
 		})})

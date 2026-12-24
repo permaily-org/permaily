@@ -20,6 +20,11 @@ type ProvidersStatus struct {
 	// OutlookOpen is Outlook's own switch: false in every release before
 	// Outlook's.
 	OutlookOpen bool `json:"outlook_open"`
+	// StagingMode is the explicit staging mode: an image of the staging
+	// deployment, open with no determination for its test subjects, every
+	// use closed. The production verifier refuses every image that says
+	// it; only a staging verification, asked for, takes one.
+	StagingMode bool `json:"staging_mode"`
 	// Determination is the dated sections of ADR 0042 holding the owner's
 	// legal determination the image compiles; empty before the opening
 	// release. permaily-verify pins it.
@@ -171,12 +176,13 @@ func (p *ProvidersStatus) Check(pin ProvidersPin) error {
 	switch {
 	case p == nil:
 		return errors.New("the enclave publishes nothing of providers (providers)")
-	case !p.ReadOnly:
-		return errors.New("a provider mailbox may be changed (read_only is false)")
-	case p.Push:
-		return errors.New("a provider pushes mail (push is true)")
-	case p.PollSeconds < ProvidersPollSeconds:
-		return fmt.Errorf("a provider mailbox is polled every %d seconds, more often than every %d", p.PollSeconds, ProvidersPollSeconds)
+	case p.StagingMode:
+		return errors.New("this image is in the staging mode (staging_mode is true): a staging image is never verified as production; only a staging verification, asked for, takes it")
+	}
+	if err := p.checkConstants(); err != nil {
+		return err
+	}
+	switch {
 	case p.Open != pin.Open:
 		return fmt.Errorf("providers.open is %t, not %t", p.Open, pin.Open)
 	case p.OutlookOpen != pin.OutlookOpen:
@@ -184,10 +190,76 @@ func (p *ProvidersStatus) Check(pin ProvidersPin) error {
 	case !slices.Equal(p.Determination, pin.Determination):
 		return fmt.Errorf("the determination is %v, not %v", p.Determination, pin.Determination)
 	}
-	if len(p.Uses) != len(pin.Uses) {
-		return fmt.Errorf("the uses name %d kinds, not %d", len(p.Uses), len(pin.Uses))
+	if err := p.checkUses(pin.Uses); err != nil {
+		return err
 	}
-	for kind, want := range pin.Uses {
+	return p.checkEgressAndScopes(pin.Egress, pin.ReadOnlyScopes)
+}
+
+// ProvidersStagingPin is what a staging verification pins of a staging
+// image in the staging mode (ADR 0042, item 13): its number of test
+// subjects and whether it is ready, given by whoever asks; the egress
+// policy and read-only scopes of the release, as production's pin; and,
+// fixed, the mode, open, Outlook off, no determination, every use closed.
+type ProvidersStagingPin struct {
+	TestSubjects   int
+	Ready          bool
+	Egress         ProvidersEgress
+	ReadOnlyScopes map[string][]string
+}
+
+// CheckStaging says whether p is a staging image in the staging mode as
+// pin says: staging_mode true, open, Outlook off, no determination, every
+// use of every kind closed, pin's number of test subjects and readiness,
+// and the same constants, egress and scopes Check requires. It never
+// passes an image Check would pass, nor Check one it passes.
+func (p *ProvidersStatus) CheckStaging(pin ProvidersStagingPin) error {
+	switch {
+	case p == nil:
+		return errors.New("the enclave publishes nothing of providers (providers): a staging verification needs them")
+	case !p.StagingMode:
+		return errors.New("this image is not in the staging mode (staging_mode is false): a staging verification takes only a staging image in it")
+	case !p.Open:
+		return errors.New("providers.open is false: the staging mode is an open staging image")
+	case p.OutlookOpen:
+		return errors.New("providers.outlook_open is true: a staging image compiles Outlook as production does")
+	case len(p.Determination) != 0:
+		return errors.New("this staging image compiles a determination: the staging mode compiles none")
+	case p.TestSubjects != pin.TestSubjects:
+		return fmt.Errorf("the image has %d test subjects, not %d", p.TestSubjects, pin.TestSubjects)
+	case p.Ready != pin.Ready:
+		return fmt.Errorf("ready is %t, not %t", p.Ready, pin.Ready)
+	}
+	if err := p.checkConstants(); err != nil {
+		return err
+	}
+	closed := map[string]ProvidersUses{"gmail": {}, "outlook": {}, "imap": {}}
+	if err := p.checkUses(closed); err != nil {
+		return err
+	}
+	return p.checkEgressAndScopes(pin.Egress, pin.ReadOnlyScopes)
+}
+
+// checkConstants: read-only, no push, polled no more often than every
+// five minutes.
+func (p *ProvidersStatus) checkConstants() error {
+	switch {
+	case !p.ReadOnly:
+		return errors.New("a provider mailbox may be changed (read_only is false)")
+	case p.Push:
+		return errors.New("a provider pushes mail (push is true)")
+	case p.PollSeconds < ProvidersPollSeconds:
+		return fmt.Errorf("a provider mailbox is polled every %d seconds, more often than every %d", p.PollSeconds, ProvidersPollSeconds)
+	}
+	return nil
+}
+
+// checkUses: exactly want's kinds, each with want's bits.
+func (p *ProvidersStatus) checkUses(want map[string]ProvidersUses) error {
+	if len(p.Uses) != len(want) {
+		return fmt.Errorf("the uses name %d kinds, not %d", len(p.Uses), len(want))
+	}
+	for kind, want := range want {
 		got, ok := p.Uses[kind]
 		switch {
 		case !ok:
@@ -196,6 +268,12 @@ func (p *ProvidersStatus) Check(pin ProvidersPin) error {
 			return fmt.Errorf("the uses of %s are %+v, not %+v", kind, got, want)
 		}
 	}
+	return nil
+}
+
+// checkEgressAndScopes: no Microsoft destination while Outlook is off, the
+// egress exactly egress, every scope one of scopes' for its kind.
+func (p *ProvidersStatus) checkEgressAndScopes(egress ProvidersEgress, scopes map[string][]string) error {
 	if !p.OutlookOpen {
 		for _, d := range p.Egress.Destinations {
 			if slices.Contains(microsoftHosts, d.Host) {
@@ -208,14 +286,14 @@ func (p *ProvidersStatus) Check(pin ProvidersPin) error {
 			}
 		}
 	}
-	if err := sameDestinations(p.Egress.Destinations, pin.Egress.Destinations); err != nil {
+	if err := sameDestinations(p.Egress.Destinations, egress.Destinations); err != nil {
 		return err
 	}
-	if err := sameIMAPHosts(p.Egress.IMAP, pin.Egress.IMAP); err != nil {
+	if err := sameIMAPHosts(p.Egress.IMAP, egress.IMAP); err != nil {
 		return err
 	}
 	for kind, s := range p.Scopes {
-		allowed, ok := pin.ReadOnlyScopes[kind]
+		allowed, ok := scopes[kind]
 		if !ok {
 			return fmt.Errorf("scopes are published for %s, which asks none", kind)
 		}
