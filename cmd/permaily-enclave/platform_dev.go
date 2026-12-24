@@ -266,6 +266,16 @@ type devMailProvider struct {
 	// imapHosts are a test's played IMAP hosts, under names of the closed
 	// list; nil offers the image's (none verified yet).
 	imapHosts []imap.Host
+	// clock, when a test sets it, is the engine's clock instead of
+	// devSyncClock.
+	clock providersync.Clock
+}
+
+func (m *devMailProvider) syncClock() providersync.Clock {
+	if m.clock != nil {
+		return m.clock
+	}
+	return devSyncClock{}
 }
 
 // devSyncClock is the provider engine's clock in dev mode: dev mode's time
@@ -523,7 +533,7 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 	if p.providers, err = composeProviders(providersParts{
 		cfg: cfg.providers, image: imageOf(cfg), dial: mp.dialer(), roots: mp.roots,
 		apps: p.accounts, entries: mem, keys: local, redirect: appURL + httpapi.MailConnectCallback,
-		lookup: lookup, googleKeys: mp.googleKeys, microsoftKeys: mp.microsoftKeys, imapHosts: mp.imapHosts, clock: devSyncClock{},
+		lookup: lookup, googleKeys: mp.googleKeys, microsoftKeys: mp.microsoftKeys, imapHosts: mp.imapHosts, clock: mp.syncClock(),
 		log: log, now: devClock,
 	}); err != nil {
 		return nil, err
