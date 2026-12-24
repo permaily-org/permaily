@@ -14,7 +14,7 @@ import (
 // that is no MailboxOperator) is answered not_found by every route of
 // mailboxes, as an endpoint that is not there, and nothing is asked of it.
 func TestAnAdminWithoutMailboxesFindsNoMailboxRoute(t *testing.T) {
-	mux := http.NewServeMux()
+	mux := NewAppMux()
 	adminMailboxRoutes(mux, "/api/v1/admin", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	var admin AdminOperator = struct{ AdminOperator }{}
 	if _, ok := admin.(MailboxOperator); ok {

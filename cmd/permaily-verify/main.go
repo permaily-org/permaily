@@ -121,6 +121,10 @@ type hostResult struct {
 	// 0039), after it passed checkWebhooks and its published key set was
 	// found to be /status's; nil when the image is older or calls none.
 	Webhooks *webhooksResult `json:"webhooks,omitempty"`
+	// Providers is what the enclave reports of reading mail from providers
+	// (ADR 0042), after it passed checkProviders against this verifier's
+	// pinned policy and determination; nil when the image is older.
+	Providers *attestation.ProvidersStatus `json:"providers,omitempty"`
 }
 
 // rootResult is what the verified enclave reported about the KMS key that
@@ -456,6 +460,15 @@ func checkStatus(st *attestation.Status, r hostResult, pcr0 string, kms kmsOptio
 		if r.Webhooks, err = checkWebhooks(st.Webhooks, deploymentOf(r.URL)); err != nil {
 			r.Webhooks = nil
 			r.Error = "webhooks: " + err.Error()
+			return r
+		}
+	}
+	if st.Providers != nil {
+		// What the image may reach and read of a person's provider mail,
+		// and whether it may connect one, is checked whatever is skipped.
+		if r.Providers, err = checkProviders(st.Providers); err != nil {
+			r.Providers = nil
+			r.Error = "providers: " + err.Error()
 			return r
 		}
 	}
@@ -956,6 +969,7 @@ func printHuman(w io.Writer, source string, expected map[uint][]byte, results []
 		printModel(w, r.Model)
 		printConnections(w, r.Connections)
 		printWebhooks(w, r.Webhooks)
+		printProviders(w, r.Providers)
 		if r.TLS != nil && r.TLS.Sealed {
 			fmt.Fprintf(w, "      TLS key created %s, kept sealed with KMS across restarts\n", r.TLS.KeyCreatedAt.UTC().Format(time.RFC3339))
 		}

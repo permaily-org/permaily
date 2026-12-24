@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -82,10 +83,9 @@ type config struct {
 	// deploy/enclave.json "model"); it is composed wherever the mailboxes
 	// of accounts are.
 	model modelConfig
-	// providers is deploy/enclave.json's "providers" (ADR 0042, pull
-	// request 0): read into the configuration and used for nothing but the
-	// dormant start check (dormantProviders), until pull request 9 composes
-	// reading mail from providers.
+	// providers is deploy/enclave.json's "providers" (ADR 0042): checked
+	// at the start (providersStartable) and composed wherever the
+	// mailboxes of accounts are (providers.go).
 	providers providers.Config
 	// modelTicks is never a flag: the image's model runs on tickers, and
 	// only a test gives ticks of its own.
@@ -190,27 +190,6 @@ func providersFlags(fs *flag.FlagSet, p *providers.Config) {
 	})
 }
 
-// errProvidersOpen refuses to start an image whose providers are not
-// dormant: this release carries nothing that reads a provider mailbox.
-var errProvidersOpen = errors.New("providers: this release reads no provider mailbox; its image must compile providers.open and providers.outlook_open false")
-
-// dormantProviders is the dormant start check (ADR 0042, H15): the image's
-// providers configuration is one ADR 0042 allows, and dormant. A
-// configuration made without the flags, as a test makes one, is
-// providers.Closed()'s.
-func dormantProviders(p providers.Config) error {
-	if p.Uses == nil {
-		p.Uses = providers.Closed().Uses
-	}
-	if err := p.Check(); err != nil {
-		return err
-	}
-	if !p.Dormant() {
-		return errProvidersOpen
-	}
-	return nil
-}
-
 // providerCallback is where a provider sends the browser back, on the app's
 // host: the one route under /api/ that a cross-site navigation reaches.
 const providerCallback = httpapi.ProviderCallback
@@ -218,7 +197,7 @@ const providerCallback = httpapi.ProviderCallback
 // keyRoutes mounts the operator's handoff of the root secret to the next
 // release, and a newer trust root of Sigstore's, each when the platform has
 // it: on their own conditions, whatever else the image runs.
-func keyRoutes(api *http.ServeMux, cfg config, p *platform, log *slog.Logger) {
+func keyRoutes(api *httpapi.AppMux, cfg config, p *platform, log *slog.Logger) {
 	if p.handoff != nil {
 		api.Handle("/v1/admin/handoff", httpapi.TokenAuth(cfg.adminTokenSHA256, httpapi.Handoff(p.handoff, log)))
 	}
@@ -264,7 +243,7 @@ func uint32Flag(dst *uint32) func(string) error {
 }
 
 func run(cfg config, log *slog.Logger) error {
-	if err := dormantProviders(cfg.providers); err != nil {
+	if err := providersStartable(cfg.providers); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -298,6 +277,9 @@ func run(cfg config, log *slog.Logger) error {
 		// the other queued (ADR 0041, "The queue").
 		runNotices(ctx, p.notices)
 	}
+	// Every enclave runs the provider mailboxes' poller, once pull request
+	// 7's engine is composed (ADR 0042, "The poller").
+	p.providers.run(ctx)
 	if p.connections != nil && p.connections.webhooks != nil {
 		// Every enclave runs the webhooks' workers and their hourly repair:
 		// either may call a notice the other queued (ADR 0039, "The queue").
@@ -387,9 +369,25 @@ func run(cfg config, log *slog.Logger) error {
 // handler is every route the enclave serves, on every host: what run
 // serves, and what a test drives with a platform of its own.
 func handler(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) http.Handler {
-	api := http.NewServeMux()
+	return composeHosts(cfg, hosts, p, log).handler
+}
+
+// composedHosts are the muxes of the app's, the api and the mcp hosts,
+// which record every pattern registered on them (the test of every route
+// over a provider mailbox walks them, ADR 0042's T116), and the handler of
+// every host over them; app is nil in an image without accounts.
+type composedHosts struct {
+	app, api, mcp *httpapi.AppMux
+	// common are the paths every host answers (router.New's).
+	common  []string
+	handler http.Handler
+}
+
+// composeHosts mounts every route of every host (handler).
+func composeHosts(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) composedHosts {
+	api := httpapi.NewHostMux("api")
 	api.Handle("/", router.Hello("api"))
-	mcp := http.NewServeMux()
+	mcp := httpapi.NewHostMux("mcp")
 	mcp.Handle("/", router.Hello("mcp"))
 	// The api and mcp hosts' paths are answered only in canonical form,
 	// before any ServeMux would redirect one with its query string (a code,
@@ -402,10 +400,11 @@ func handler(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) http
 		hosts.MTASTS: router.MTASTSPolicy(hosts.Inbox, cfg.mtaSTSMode, 604800),
 	}
 
+	var app *httpapi.AppMux
 	if p.accounts != nil {
 		// The web app and its own API share a host, so the session cookie
 		// never leaves it. Invitations are the operator's, on the API host.
-		app := httpapi.NewAppMux()
+		app = httpapi.NewAppMux()
 		app.Handle("/api/", httpapi.AccountsAPI(p.accounts, log))
 		var mine http.Handler
 		if p.mailboxes != nil {
@@ -417,6 +416,12 @@ func handler(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) http
 			}
 			if p.model != nil {
 				mc.Asker = p.model
+			}
+			if p.providers != nil {
+				// Connecting mailboxes to providers (ADR 0042, "The trip"):
+				// the routes are mounted whatever the image, and answer
+				// providers_closed while it is dormant.
+				mc.Connect = p.providers.connect(p.mailboxes, p.accounts)
 			}
 			// The rules' editor previews a draft as a page of matches is
 			// admitted (ADR 0040, pull request 6): the same matcher, read
@@ -518,12 +523,22 @@ func handler(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) http
 		// What this enclave did with the queue of notices, in mail.notices.
 		status.Notices = p.notices.status
 	}
+	if p.providers != nil {
+		// Reading mail from providers: the compiled configuration, the
+		// egress policy, the scopes, and what is set and ready now.
+		status.Providers = p.providers.status
+	}
 	common := map[string]http.Handler{
 		"/attestation": httpapi.Attestation(p.attester, p.certs.UserData),
 		"/status":      httpapi.Status(status),
 		"/version":     httpapi.Version(),
 	}
-	return router.New(common, byHost)
+	paths := make([]string, 0, len(common))
+	for path := range common {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	return composedHosts{app: app, api: api, mcp: mcp, common: paths, handler: router.New(common, byHost)}
 }
 
 // appOrigin is the app's origin, the only one that may frame a message's
