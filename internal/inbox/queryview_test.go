@@ -10,6 +10,7 @@ import (
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/envelope"
 	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/msgauth"
 	"github.com/permaily-org/permaily/internal/query"
 	"github.com/permaily-org/permaily/internal/store"
 )
@@ -145,6 +146,7 @@ func TestQueryMessageGivesWhatWasRead(t *testing.T) {
 		Subject: "Invoice", Auth: []contracts.AuthCheck{
 			{Method: "dkim", Domain: "good.example", Result: "pass"},
 			{Method: "dkim", Domain: "bad.example", Result: "fail: body hash"},
+			{Method: "dkim", Result: msgauth.NotChecked}, // never signed_by anything
 			{Method: "spf", Domain: "spf.example", Result: "pass"},
 		},
 		Attachments: []contracts.MessageAttachment{{Index: 0, Name: "bill.pdf", Type: "application/pdf", Size: 9}},

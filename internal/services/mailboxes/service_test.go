@@ -991,3 +991,50 @@ func TestAnotherAccountsMailboxInTheListIsNotNamed(t *testing.T) {
 		t.Fatalf("%+v", l)
 	}
 }
+
+// A confirmation signed by Google whose body passes the bounds DKIM is
+// checked within (ADR 0042, "Changed while building pull request 1") is
+// stored and listed, never verified: its signature is not checked at all.
+func TestAMessagePastTheDKIMBoundsIsStoredUnverified(t *testing.T) {
+	markOn(t)
+	w := newWorld(t)
+	w.auth = googleDKIM()
+	a := w.enclave()
+	me := caller("acc_me", w.clock)
+	m := a.mustCreate(t, me)
+	raw := "From: Gmail Team <forwarding-noreply@google.com>\r\nTo: " + m.Address + "\r\n" +
+		"Subject: (#123456789) Gmail Forwarding Confirmation - Receive Mail from first@gmail.com\r\n\r\n" +
+		"first@gmail.com has requested to automatically forward mail to your email address " + m.Address + ".\r\nConfirmation code: 123456789\r\n" +
+		strings.Repeat("\r\n", msgauth.MaxBlankRun) + "end\r\n"
+	var signed bytes.Buffer
+	if err := dkim.Sign(&signed, strings.NewReader(raw), &dkim.SignOptions{Domain: "google.com", Selector: "test", Signer: googleKey, HeaderKeys: []string{"From", "To", "Subject"}, BodyCanonicalization: dkim.CanonicalizationRelaxed}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.deliver(t, signed.Bytes(), m.Address); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(w.messages(m.ID)); n != 1 {
+		t.Fatalf("%d messages stored", n)
+	}
+	got, _ := a.Get(ctx, me, m.ID)
+	if len(got.Confirmations) != 1 || got.Confirmations[0].Verified {
+		t.Fatalf("%+v", got.Confirmations)
+	}
+	if r, _ := a.Record(ctx, m.ID); r.Verified {
+		t.Fatal("the operator sees it verified")
+	}
+	// The same confirmation within the bounds is verified: the bound alone
+	// made the difference.
+	within := strings.Replace(raw, strings.Repeat("\r\n", msgauth.MaxBlankRun), "\r\n", 1)
+	signed.Reset()
+	if err := dkim.Sign(&signed, strings.NewReader(within), &dkim.SignOptions{Domain: "google.com", Selector: "test", Signer: googleKey, HeaderKeys: []string{"From", "To", "Subject"}, BodyCanonicalization: dkim.CanonicalizationRelaxed}); err != nil {
+		t.Fatal(err)
+	}
+	w.clock.add(time.Second)
+	if err := a.deliver(t, signed.Bytes(), m.Address); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := a.Get(ctx, me, m.ID); len(got.Confirmations) != 2 || !got.Confirmations[0].Verified {
+		t.Fatalf("%+v", got.Confirmations)
+	}
+}

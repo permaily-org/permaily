@@ -47,6 +47,8 @@ redact    ./internal/redact  FuzzShapes          500000   40
 redact    ./internal/redact  FuzzSentences       500000   35
 redact    ./internal/redact  FuzzCheck           1000000  22
 redact    ./internal/redact  FuzzJoin            1000000  20
+redact    ./internal/msgauth FuzzPreflight       60000    34
+redact    ./internal/msgauth FuzzDoHReply        1000000  29
 imap      ./internal/providers/imap FuzzScanner  600000   30
 imap      ./internal/providers/imap FuzzWire     150000   30
 imap      ./internal/providers/imap FuzzList     150000   30
