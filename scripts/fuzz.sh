@@ -47,6 +47,12 @@ redact    ./internal/redact  FuzzShapes          500000   40
 redact    ./internal/redact  FuzzSentences       500000   35
 redact    ./internal/redact  FuzzCheck           1000000  22
 redact    ./internal/redact  FuzzJoin            1000000  20
+imap      ./internal/providers/imap FuzzScanner  600000   30
+imap      ./internal/providers/imap FuzzWire     150000   30
+imap      ./internal/providers/imap FuzzList     150000   30
+imap      ./internal/providers/imap FuzzFolderName 500000 30
+imap      ./internal/providers/imap FuzzFetch    80000    30
+imap      ./internal/providers/imap FuzzSearch   20000    30
 '
 
 groups() { awk 'NF && !seen[$1]++ { print $1 }' <<<"$targets"; }

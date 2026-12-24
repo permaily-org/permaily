@@ -287,6 +287,21 @@ linters:
             - unicode/utf8
             - github.com/permaily-org/permaily/internal/contracts
             - github.com/permaily-org/permaily/internal/providers
+        imap-adapter-is-bounded:
+          # The IMAP adapter (ADR 0042, pull request 6) reaches a host only through the dial it is given (the
+          # egress's IMAPDialer, composed by pull request 9), speaks IMAP only through go-imap behind its wrapped
+          # connection, and logs nothing: no name, folder, address, host's text or credential can reach a log line.
+          files: ["**/internal/providers/imap/*.go", "!$test"]
+          list-mode: lax
+          deny:
+            - pkg: github.com/permaily-org/permaily/internal/providers/egress
+              desc: the adapter takes the egress's dial as a function; pull request 9 composes them
+            - pkg: log
+              desc: the IMAP adapter logs nothing
+            - pkg: log/slog
+              desc: the IMAP adapter logs nothing
+            - pkg: github.com/emersion/go-imap/v2/imapserver
+              desc: go-imap's server is imaptest's
         mcp-sdk-only-in-mcpapi:
           # The MCP Go SDK speaks the protocol and nothing else (ADR 0030): only the MCP adapter links it, behind
           # the service's own token and step-up checks.
@@ -334,6 +349,7 @@ linters:
               "!**/internal/services/webhooks/webhookstest/**",
               "!**/internal/webhook/webhooktest/**",
               "!**/internal/providers/providerstest/**",
+              "!**/internal/providers/imap/imaptest/**",
               "!**/internal/services/providersync/providersynctest/**",
             ]
           list-mode: lax
@@ -374,6 +390,8 @@ linters:
               desc: the played vendor and the scripted sender of webhooks are only for tests
             - pkg: github.com/permaily-org/permaily/internal/providers/providerstest
               desc: the played provider and the adapters' contract are only for tests
+            - pkg: github.com/permaily-org/permaily/internal/providers/imap/imaptest
+              desc: the played IMAP host is only for tests
             - pkg: github.com/permaily-org/permaily/internal/services/providersync/providersynctest
               desc: the poller's store with cuts is only for tests
     gosec:
