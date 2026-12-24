@@ -3,6 +3,7 @@ import { TextAction, TextAnchor } from '../../components/ui/index.ts'
 import type * as api from '../../lib/api.ts'
 import { formatClock } from '../../lib/closing.ts'
 import { supportAddress } from '../auth/messages.ts'
+import { providerKind, providerMailboxName, providerStateWords } from '../mailboxes/words.ts'
 import { formatDay } from '../settings/signin/shared.ts'
 
 /**
@@ -19,8 +20,12 @@ export function formatWhen(iso: string): string {
   return day ? `${day}, ${formatClock(new Date(iso))}` : ''
 }
 
-/** A mailbox's state in words, as its row and its inbox say it. */
-export function stateWords(mailbox: api.Mailbox): string {
+/**
+ * A mailbox's state in words, as its row and its inbox say it. A provider mailbox's are its sentence (ADR 0042,
+ * "What the person sees"), with "your provider" for an IMAP host the screen does not name.
+ */
+export function stateWords(mailbox: api.Mailbox, now = Date.now()): string {
+  if (providerKind(mailbox)) return providerStateWords(mailbox, now)
   switch (mailbox.state) {
     case 'waiting':
       return 'Waiting for Gmail'
@@ -35,9 +40,14 @@ export function stateWords(mailbox: api.Mailbox): string {
   }
 }
 
-/** The name a mailbox goes by: its label, or its address when it has none. */
+/**
+ * The name a mailbox goes by: its label, or its address when it has none; a provider mailbox's, the account's address
+ * the provider gave, or its kind's.
+ */
 export function mailboxName(mailbox: api.Mailbox): string {
-  return mailbox.label || mailbox.address || 'Mailbox'
+  if (mailbox.label) return mailbox.label
+  if (providerKind(mailbox)) return providerMailboxName(mailbox)
+  return mailbox.address || 'Mailbox'
 }
 
 /** support@permaily.com, as a `mailto:` link: the app sends nothing itself. */

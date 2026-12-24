@@ -6,10 +6,12 @@ import { current, expectNotKept, named, open, settle } from '../../helpers/app.t
 import { expectAccessible } from '../../helpers/axe.ts'
 import {
   confirmationOf,
+  dormantProviders,
   lost,
   mailboxOf,
   personal,
   personalAddress,
+  providersRoute,
   work,
   workAddress,
 } from '../../helpers/mailboxes.ts'
@@ -170,6 +172,7 @@ describe('W1: connecting a mailbox and its forwarding set-up', () => {
       .on(list, ok({ mailboxes: [], limit: 5 }))
       .on('POST /api/v1/mailboxes', ok(made))
       .on('GET /api/v1/mailboxes/mbx_new', ok(made))
+      .on(providersRoute, ok(dormantProviders))
     const { user } = await open('/accounts/new')
     await screen.findByRole('heading', { level: 1, name: 'Connect a mailbox' })
     expect(screen.getByText('Connecting with a Google account is coming later.')).toBeTruthy()
@@ -199,6 +202,7 @@ describe('W1: connecting a mailbox and its forwarding set-up', () => {
         'POST /api/v1/mailboxes',
         once(refused(409, 'too_many_mailboxes'), refused(400, 'invalid_label')),
       )
+      .on(providersRoute, ok(dormantProviders))
     const { user } = await open('/accounts/new')
     await screen.findByRole('heading', { level: 1, name: 'Connect a mailbox' })
     await user.click(screen.getByRole('button', { name: 'Make the address' }))
@@ -447,7 +451,7 @@ describe('W1: connecting a mailbox and its forwarding set-up', () => {
   })
 
   it('leads the old address of the sample to connecting', async () => {
-    server.signedIn()
+    server.signedIn().on(providersRoute, ok(dormantProviders))
     await open('/accounts/new/forwarding')
     await screen.findByRole('heading', { level: 1, name: 'Connect a mailbox' })
     expect(current()).toBe('/accounts/new')
