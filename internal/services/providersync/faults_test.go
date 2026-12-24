@@ -1,0 +1,187 @@
+package providersync_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/providers/providerstest"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/providersync"
+	"github.com/permaily-org/permaily/internal/store"
+)
+
+// Fault sweeps (T18, T20, T76 across every call): a scenario of each kind
+// is played once without a fault, then again with the n-th store call, or
+// the n-th provider call, failing, for every n; each run then settles. The
+// invariant: the same occurrences are held as without a fault, no copy is
+// held twice, no copy was deleted that the fault-free run kept, and no
+// store call was made after its step's deadline. A fault can delay work;
+// it can never decide it.
+
+// scenario plays a mailbox's life: history, new mail, a deletion, a move to
+// an excluded place, a lost position, and the kind's own (Graph: a copy
+// kept away and deleted; IMAP: a presence pass). It answers the
+// occurrences it made, in order.
+type scenario func(w *world, e *enclave, id string) []providers.Occurrence
+
+func scenarioOf(kind contracts.MailboxKind) scenario {
+	return func(w *world, e *enclave, id string) []providers.Occurrence {
+		var os []providers.Occurrence
+		for i := range 3 {
+			os = append(os, w.fake.Add(w.t, providerstest.Message(i), w.clock.Now()))
+		}
+		w.settle(e, id, 2)
+		w.fake.Delete(w.t, os[0])
+		moved := w.fake.Exclude(w.t, os[1])
+		if moved != os[1] {
+			os = append(os, moved)
+		}
+		os = append(os, w.fake.Add(w.t, providerstest.Message(10), w.clock.Now()))
+		w.settle(e, id, 2)
+		switch kind {
+		case contracts.MailboxOutlook:
+			sub := w.fake.AddFolder(providerstest.GraphJunk, "")
+			w.fake.Move(os[2], sub)
+			w.settle(e, id, 2)
+			w.fake.Delete(w.t, os[2])
+			w.clock.Advance(providersync.AwayEvery)
+		case contracts.MailboxIMAP:
+			w.clock.Advance(providersync.PresenceEvery)
+		}
+		w.settle(e, id, 2)
+		w.fake.LosePosition(w.t)
+		os = append(os, w.fake.Add(w.t, providerstest.Message(20), w.clock.Now()))
+		w.settle(e, id, 3)
+		return os
+	}
+}
+
+// held is which of os a mailbox holds, and whether any is held twice.
+func (w *world) held(e *enclave, id string, os []providers.Occurrence) ([]bool, bool) {
+	out := make([]bool, len(os))
+	for i, o := range os {
+		out[i] = w.stored(e, id, o)
+	}
+	cs := claims(w, e, id)
+	return out, len(w.messages(id)) != countState(cs, mailboxes.ClaimStored)
+}
+
+// faults are a world's armed faults: the n-th store call, and the n-th
+// provider call, fail.
+type faults struct {
+	mu        sync.Mutex
+	store     int
+	provider  int
+	storeN    int
+	providerN int
+	err       error
+	perr      error
+	fired     bool
+}
+
+func (f *faults) storeCall() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.storeN++
+	if f.store > 0 && f.storeN == f.store {
+		f.fired = true
+		return f.err
+	}
+	return nil
+}
+
+func (f *faults) providerCall() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.providerN++
+	if f.provider > 0 && f.providerN == f.provider {
+		f.fired = true
+		return f.perr
+	}
+	return nil
+}
+
+// arm installs f in w: store calls through the store's Interrupt, provider
+// calls through the fake's Before.
+func (w *world) arm(f *faults) {
+	saved := w.st.Interrupt
+	w.st.Interrupt = func(ctx context.Context, step store.Step, partition, key string) error {
+		if err := f.storeCall(); err != nil {
+			return err
+		}
+		return saved(ctx, step, partition, key)
+	}
+	w.fake.Before = func(providerstest.Call) error { return f.providerCall() }
+}
+
+// sweepRun plays the scenario in a fresh world with f armed after the
+// connect, then disarmed, then settles; it answers what is held.
+func sweepRun(t *testing.T, kind contracts.MailboxKind, f *faults) ([]bool, bool, *world, int, int) {
+	w := newWorld(t, kind)
+	w.history = 0
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 2)
+	w.arm(f)
+	os := scenarioOf(kind)(w, a, id)
+	f.mu.Lock()
+	f.store, f.provider = 0, 0
+	sn, pn := f.storeN, f.providerN
+	f.mu.Unlock()
+	w.clock.Advance(mailboxes.ClaimStale + time.Second)
+	switch kind {
+	case contracts.MailboxOutlook:
+		w.clock.Advance(providersync.AwayEvery)
+	case contracts.MailboxIMAP:
+		w.clock.Advance(providersync.PresenceEvery)
+	}
+	w.settle(a, id, 6)
+	held, twice := w.held(a, id, os)
+	return held, twice, w, sn, pn
+}
+
+func TestFaultSweeps(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxIMAP, contracts.MailboxOutlook} {
+		t.Run(string(kind), func(t *testing.T) {
+			golden, twice, _, storeCalls, providerCalls := sweepRun(t, kind, &faults{})
+			if twice {
+				t.Fatal("the fault-free run holds a copy twice")
+			}
+			stride := max(1, storeCalls/300)
+			if testing.Short() {
+				stride = max(1, storeCalls/30)
+			}
+			check := func(what string, f *faults) {
+				t.Helper()
+				held, twice, w, _, _ := sweepRun(t, kind, f)
+				if twice {
+					t.Fatalf("%s: a copy held twice", what)
+				}
+				if !slices.Equal(held, golden) {
+					t.Fatalf("%s: held %v, want %v", what, held, golden)
+				}
+				if n := w.st.Late(); n != 0 {
+					t.Fatalf("%s: %d store calls after a deadline", what, n)
+				}
+			}
+			for n := 1; n <= storeCalls; n += stride {
+				for _, err := range []error{errors.New("the store failed"), store.ErrConflict} {
+					check(fmt.Sprintf("store call %d (%v)", n, err), &faults{store: n, err: err})
+				}
+			}
+			for n := 1; n <= providerCalls; n++ {
+				for _, err := range []error{providers.ErrUnavailable, providers.Throttled(time.Minute), providers.ErrTimeout, providers.ErrInvalid} {
+					check(fmt.Sprintf("provider call %d (%v)", n, err), &faults{provider: n, perr: err})
+				}
+			}
+		})
+	}
+}
