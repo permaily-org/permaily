@@ -311,7 +311,7 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 			if adm.listed && !adm.live && !st.preAdmit(ch.Date, resumed) {
 				return nil
 			}
-			return &work{o: ch.Occurrence, op: opImport, adm: adm}
+			return &work{o: ch.Occurrence, op: opImport, adm: adm, size: ch.Size}
 		},
 	})
 }

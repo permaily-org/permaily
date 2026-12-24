@@ -452,3 +452,18 @@ func TestE37EveryNoticeAboutConnectionsIsASample(t *testing.T) {
 		t.Errorf("%d samples of the notices about connections, want 28", n)
 	}
 }
+
+// ADR 0042, "Notices by mail": a needs-reauth notice of a kind or a reason
+// the words do not know is refused, never interpolated.
+func TestTheReauthNoticesUnknownWords(t *testing.T) {
+	for _, change := range []func(*notices.Facts){
+		func(f *notices.Facts) { f.Provider = contracts.MailboxForwarding },
+		func(f *notices.Facts) { f.Reason = "something else" },
+	} {
+		n := sampleNotice(notices.KindMailboxNeedsReauth, "")
+		change(&n.Facts)
+		if _, _, err := connectionNotice(sampleApp, n); !errors.Is(err, notices.ErrInvalid) {
+			t.Fatalf("%+v: %v", n.Facts, err)
+		}
+	}
+}

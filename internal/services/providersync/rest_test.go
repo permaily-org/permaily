@@ -1634,3 +1634,59 @@ func TestAStaleDueMinute(t *testing.T) {
 		t.Fatal("the next due minute went")
 	}
 }
+
+// A message whose read keeps coming back outside its shape (ErrInvalid, or
+// an empty IMAP body where the listing gave a size) is never stored; its
+// unit waits, and after RawTriesMax reads in a row it is counted as a
+// message that could not be copied, so it never holds its mailbox's stream
+// for ever; a later message is stored.
+func TestAMessageThatCannotBeRead(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxIMAP} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			w.history = 0
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 2)
+			bad := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+			w.hooks.set(func(h *hooks) {
+				h.raw = func(src providers.Source, ctx ctxT, o providers.Occurrence, buf []byte) (providers.Fetched, error) {
+					if o == bad {
+						if kind == contracts.MailboxIMAP {
+							f, err := src.Raw(ctx, o, buf)
+							f.Body = f.Body[:0]
+							return f, err
+						}
+						return providers.Fetched{}, providers.ErrInvalid
+					}
+					return src.Raw(ctx, o, buf)
+				}
+			})
+			w.poll(a, id)
+			if n := len(w.messages(id)); n != 0 {
+				t.Fatal("an unreadable message was stored")
+			}
+			for range providersync.RawTriesMax {
+				w.clock.Advance(mailboxes.ClaimStale + time.Second)
+				w.poll(a, id)
+			}
+			next := w.fake.Add(t, providerstest.Message(2), w.clock.Now())
+			w.settle(a, id, 3)
+			if !w.stored(a, id, next) {
+				t.Fatal("an unreadable message held the stream")
+			}
+			// Ended by its claim's own rejection: excluded too_complex for a
+			// claim made or taken fresh, deleting then gone for a stale
+			// takeover; either holds nothing.
+			if c := w.claim(a, id, bad); c == nil || !(c.State == mailboxes.ClaimExcluded && c.ExcludedWhy == mailboxes.ExcludedTooComplex || c.State == mailboxes.ClaimGone) {
+				t.Fatalf("claim %+v", c)
+			}
+			m, err := a.mb.Get(bg, caller(), id)
+			must(t, err)
+			if m.Sync.TooComplex != 1 {
+				t.Fatalf("the person is not shown the message not copied: %+v", m.Sync)
+			}
+		})
+	}
+}

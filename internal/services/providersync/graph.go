@@ -462,9 +462,9 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				if !held && !st.preAdmit(ch.Date, resumed) {
 					return nil
 				}
-				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, date: ch.Date}}
+				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, date: ch.Date}, size: ch.Size}
 			}
-			return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: true, graphLive: true, date: ch.Date}}
+			return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: true, graphLive: true, date: ch.Date}, size: ch.Size}
 		},
 		batch: func(ws []*work) error {
 			_, err := st.graphTurns(ws)

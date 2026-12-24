@@ -176,7 +176,7 @@ func (st *step) gmailUnit(u providers.Unit) (unitResult, error) {
 			case !held && removedOrOut:
 				return nil
 			case !held:
-				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: ch.Kind == providers.ChangeAdded}}
+				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: ch.Kind == providers.ChangeAdded}, size: ch.Size}
 			case c.State == mailboxes.ClaimStored:
 				if removedOrOut || ch.Class != providers.ClassIncluded {
 					return &work{o: ch.Occurrence, op: opCheck}
@@ -185,7 +185,7 @@ func (st *step) gmailUnit(u providers.Unit) (unitResult, error) {
 			case removedOrOut:
 				return &work{o: ch.Occurrence, op: opCheck}
 			}
-			return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: ch.Kind == providers.ChangeAdded}}
+			return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: ch.Kind == providers.ChangeAdded}, size: ch.Size}
 		},
 	})
 }
@@ -267,7 +267,7 @@ func (st *step) gmailList(resync bool) (bool, error) {
 				if c != nil && c.State != mailboxes.ClaimExcluded && c.State != mailboxes.ClaimGone {
 					return nil
 				}
-				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}}
+				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}, size: ch.Size}
 			},
 		})
 		if err != nil {

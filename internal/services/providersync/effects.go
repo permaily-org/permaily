@@ -247,6 +247,32 @@ func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
 	return nil
 }
 
+// RawTriesMax is how many reads of one message in a row may answer
+// outside their shape before the engine stops waiting for it.
+const RawTriesMax = 3
+
+// unreadable answers a message whose read came back outside its shape. The
+// first RawTriesMax−1 times its unit waits (the claim is taken over and
+// read again once stale); then, so that one message never holds its
+// mailbox's stream for ever, its claim is ended by Rejection(excluded,
+// too_complex) and counted, once, as a message that could not be copied,
+// which the person sees (a stale takeover's rejection is deleting, then
+// gone, and the import that takes it over is ended excluded at once).
+// Excluded is taken over by any later import of the message (a later
+// change, a reset's enumeration), so nothing is lost for good on a
+// transient answer; a read that succeeds forgets the count.
+func (st *step) unreadable(w *work) error {
+	n := st.e.readFailed(st.id(), w.o)
+	if n < RawTriesMax {
+		return errWait
+	}
+	if n == RawTriesMax {
+		st.note(func(s *SyncState) { s.TooComplex++ })
+	}
+	st.e.count("unreadable")
+	return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooComplex)
+}
+
 // notFoundAtImport ends an import the provider answered does not exist:
 // gone. A Graph 404 that is no evidence (notFoundIsEvidence false) never
 // deletes what a stopped writer may have published: that claim waits (T207).
@@ -312,9 +338,14 @@ func (st *step) fetch(w *work) error {
 	case errors.Is(err, providers.ErrTooLarge):
 		st.note(func(s *SyncState) { s.TooLarge++ })
 		return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
+	case errors.Is(err, providers.ErrInvalid), err == nil && len(got.Body) == 0 && w.size != 0:
+		// An answer outside its shape, or an empty body where the listing
+		// said there was one: never stored, never terminal by itself.
+		return st.unreadable(w)
 	case err != nil:
 		return err
 	}
+	st.e.readOK(st.id(), w.o)
 	class := got.Class
 	date := got.Date
 	if st.kind == contracts.MailboxOutlook {

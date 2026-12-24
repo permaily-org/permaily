@@ -92,8 +92,12 @@ type Engine struct {
 	deep     scanPos
 	tokens   map[string]heldToken
 	counts   map[string]int64
-	// limits are the page sizes asked of a scope after one past its bound.
-	limits map[string]int
+	// limits are the page sizes asked of a scope after one past its bound;
+	// unreadable the reads in a row of one message that came back outside
+	// their shape (in memory only, keyed by an HMAC-free composite never
+	// logged).
+	limits     map[string]int
+	unreadable map[string]int
 	work   sync.WaitGroup
 }
 
@@ -127,7 +131,7 @@ func New(cfg Config) (*Engine, error) {
 	return &Engine{
 		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
 		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
-		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{},
+		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{},
 	}, nil
 }
 
@@ -366,6 +370,24 @@ func (e *Engine) logCounts() {
 		attrs = append(attrs, k, counts[k])
 	}
 	e.log.Info("providersync", attrs...)
+}
+
+// readFailed counts one more read of o in mailbox that came back outside
+// its shape, and answers how many in a row.
+func (e *Engine) readFailed(mailbox string, o providers.Occurrence) int {
+	k := mailbox + "\x00" + string(o.Kind) + "\x00" + o.Scope() + "\x00" + o.Identifier()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.unreadable[k]++
+	return e.unreadable[k]
+}
+
+// readOK forgets the failed reads of o.
+func (e *Engine) readOK(mailbox string, o providers.Occurrence) {
+	k := mailbox + "\x00" + string(o.Kind) + "\x00" + o.Scope() + "\x00" + o.Identifier()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.unreadable, k)
 }
 
 // Wait waits for every poll this engine started.
