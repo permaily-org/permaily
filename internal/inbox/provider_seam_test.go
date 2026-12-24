@@ -2,6 +2,7 @@ package inbox_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/envelope"
 	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/inbox/inboxtest"
 	"github.com/permaily-org/permaily/internal/store"
@@ -578,4 +580,39 @@ func TestADeleteWritesTheClaimStoredFirst(t *testing.T) {
 			t.Fatalf("deleted: %v", err)
 		}
 	})
+}
+
+// A claim keeps whole a member a later release wrote, through OpenSeen and
+// SealSeen and a writer's rebuild (Kept), and never keeps a member that is
+// a known field's under another case beside that field.
+func TestAClaimIsKeptWhole(t *testing.T) {
+	w := newWorld(t)
+	key := inbox.KeySeen + strings.Repeat("ab", 32)
+	plain := `{"stored":false,"message":"m1","STATE":"importing","x_later":{"a":1}}`
+	sealed, err := envelope.SealText(w.b.Key, []byte(plain), envelope.AAD(inbox.PurposeSeen, w.b.MailboxID, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := inbox.OpenSeen(w.b, &store.Entry{Key: key, Value: sealed})
+	if err != nil || s.State != "importing" || s.Message != "m1" {
+		t.Fatalf("read: %+v %v", s, err)
+	}
+	rebuilt := s.Kept(inbox.SeenEntry{Message: "m1", Stored: true, State: inbox.SeenStored})
+	for _, v := range []inbox.SeenEntry{*s, rebuilt} {
+		again, err := inbox.SealSeen(w.b, key, &v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := envelope.OpenText(w.b.Key, again, envelope.AAD(inbox.PurposeSeen, w.b.MailboxID, key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(out), `"x_later":{"a":1}`) || strings.Contains(string(out), `"STATE"`) {
+			t.Fatalf("written: %s", out)
+		}
+	}
+	var bad inbox.SeenEntry
+	if err := json.Unmarshal([]byte(`"not a claim"`), &bad); err == nil {
+		t.Fatal("a claim read from a string")
+	}
 }

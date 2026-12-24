@@ -543,17 +543,18 @@ func claimOf(e *store.Entry, seen *inbox.SeenEntry) (*ProviderClaim, error) {
 		Occurrence: o, Key: e.Key, Message: seen.Message, ReceivedAt: seen.ReceivedAt, ExpiresAt: seen.ExpiresAt,
 		RetentionDays: seen.RetentionDays, ClaimedAt: seen.ClaimedAt, State: ClaimState(seen.State), ExcludedWhy: seen.ExcludedWhy,
 		CheckedAt: seen.CheckedAt, CheckedIn: seen.CheckedIn, ReconciledIn: seen.ReconciledIn, Deleted: seen.Deleted, Version: e.Version,
+		sealed: *seen,
 	}, nil
 }
 
 // seenOf is the sealed value of c.
 func seenOf(c *ProviderClaim, storedAt time.Time) inbox.SeenEntry {
-	return inbox.SeenEntry{
+	return c.sealed.Kept(inbox.SeenEntry{
 		Stored: c.State == ClaimStored, Message: c.Message, ReceivedAt: c.ReceivedAt, ExpiresAt: c.ExpiresAt,
 		RetentionDays: c.RetentionDays, ClaimedAt: c.ClaimedAt, StoredAt: storedAt, State: string(c.State),
 		Provider: seenProvider(c.Occurrence), ExcludedWhy: c.ExcludedWhy, CheckedAt: c.CheckedAt, CheckedIn: c.CheckedIn,
 		ReconciledIn: c.ReconciledIn, Deleted: c.Deleted,
-	}
+	})
 }
 
 // claimExpiry is when a claim's entry expires: its copy's expiry plus a day,

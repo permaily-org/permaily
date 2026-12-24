@@ -311,6 +311,10 @@ type ProviderClaim struct {
 	Deleted bool
 	// Acquired is what Claim found and did; empty from Read and List.
 	Acquired Acquisition
+	// sealed is the claim's value as read, whose members a later release
+	// wrote are kept through the service's writes of it (inbox.SeenEntry's
+	// Kept).
+	sealed inbox.SeenEntry
 }
 
 // Terminal says the claim's effect is done (ADR 0042, "Units and

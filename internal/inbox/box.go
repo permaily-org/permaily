@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -287,6 +288,10 @@ type SeenEntry struct {
 	// evidence, no transition; the message is not copied again while the
 	// claim lives, whatever the provider does with it.
 	Deleted bool `json:"deleted,omitempty"`
+
+	// extra is what a later release wrote that this one does not know
+	// (seen_keep.go).
+	extra map[string]json.RawMessage
 }
 
 // SeenProvider is the occurrence a provider claim names, so a claim names
