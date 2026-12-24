@@ -246,7 +246,7 @@ func (t *Transport) origin(d Destination) *http.Transport {
 				return nil, err
 			}
 			if version == HTTP1 {
-				return &gated{Conn: tc, written: make(chan struct{})}, nil
+				return newGated(tc), nil
 			}
 			return tc, nil
 		},
@@ -267,24 +267,33 @@ func (t *Transport) origin(d Destination) *http.Transport {
 // under way, which it would log as unsolicited.
 type gated struct {
 	net.Conn
-	once    sync.Once
-	written chan struct{}
+	writeOnce, closeOnce sync.Once
+	written, closed      chan struct{}
 }
 
-func (g *gated) open() { g.once.Do(func() { close(g.written) }) }
+func newGated(c net.Conn) *gated {
+	return &gated{Conn: c, written: make(chan struct{}), closed: make(chan struct{})}
+}
 
 func (g *gated) Write(p []byte) (int, error) {
-	g.open()
+	g.writeOnce.Do(func() { close(g.written) })
 	return g.Conn.Write(p)
 }
 
+// Read waits for the first write. A close ends the wait with net.ErrClosed
+// and never lets the read through: the connection under it may still hold
+// what a peer sent.
 func (g *gated) Read(p []byte) (int, error) {
-	<-g.written
-	return g.Conn.Read(p)
+	select {
+	case <-g.written:
+		return g.Conn.Read(p)
+	case <-g.closed:
+		return 0, net.ErrClosed
+	}
 }
 
 func (g *gated) Close() error {
-	g.open()
+	g.closeOnce.Do(func() { close(g.closed) })
 	return g.Conn.Close()
 }
 

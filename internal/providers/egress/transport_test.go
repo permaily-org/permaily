@@ -733,7 +733,7 @@ func TestHTTP1LogsNothingAPeerSends(t *testing.T) {
 func TestAnHTTP1ConnectionReadsOnlyOnceItsRequestIsWritten(t *testing.T) {
 	for _, closeFirst := range []bool{false, true} {
 		ours, peer := net.Pipe()
-		g := &gated{Conn: ours, written: make(chan struct{})}
+		g := newGated(ours)
 		go func() { _, _ = io.WriteString(peer, "HTTP/1.1 200 OK\r\n") }()
 		read := make(chan error, 1)
 		go func() {
@@ -763,6 +763,44 @@ func TestAnHTTP1ConnectionReadsOnlyOnceItsRequestIsWritten(t *testing.T) {
 		g.Close()
 		peer.Close()
 	}
+}
+
+// slowClose is a connection with a peer's bytes to read whose Close waits
+// until the test lets it end.
+type slowClose struct {
+	net.Conn
+	closing, end chan struct{}
+}
+
+func (c slowClose) Read(p []byte) (int, error) { return copy(p, "HTTP/1.1 200 OK"), nil }
+
+func (c slowClose) Close() error {
+	close(c.closing)
+	<-c.end
+	return nil
+}
+
+// A read that waits for the request ends with the close itself, not with
+// what a peer sent first, even while the connection under it still closes.
+func TestAReadThatNeverHadARequestEndsWithTheClose(t *testing.T) {
+	c := slowClose{closing: make(chan struct{}), end: make(chan struct{})}
+	g := newGated(c)
+	read := make(chan error, 1)
+	go func() {
+		n, err := g.Read(make([]byte, 64))
+		if n != 0 {
+			err = nil
+		}
+		read <- err
+	}()
+	closed := make(chan struct{})
+	go func() { _ = g.Close(); close(closed) }()
+	<-c.closing
+	if err := <-read; !errors.Is(err, net.ErrClosed) {
+		t.Errorf("a read while the connection closes, no request written: %v", err)
+	}
+	close(c.end)
+	<-closed
 }
 
 // Each HTTP/1.1 destination's connection is gated; an HTTP/2 one is the TLS
