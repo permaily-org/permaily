@@ -1,0 +1,869 @@
+package providersync_test
+
+import (
+	"context"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/providersync"
+)
+
+// A life is a script: the mailbox's kind and settings, the faults, the mail
+// there before connecting, and the steps after, each at a played time. It
+// is all a run needs besides the seed, which also drives the scheduler and
+// the faults' draws, so a failing seed's script can be shrunk step by step
+// and pinned as an ordinary test (simScript.Go).
+
+type simScript struct {
+	Seed          uint64
+	Kind          contracts.MailboxKind
+	HistoryDays   int
+	RetentionDays int
+	// Unlabelled is, of 4, how many Gmail history records name no labels.
+	Unlabelled int
+	PassEvery  time.Duration
+	Faults     simFaultRates
+	// FaultsFor is how long after connecting the faults are armed; Settle
+	// how long the world runs, faults off, after the last step.
+	FaultsFor time.Duration
+	Settle    time.Duration
+	History   []simStep
+	Steps     []simStep
+	// Start is the instant the life connects (the bubble's clock).
+	Start time.Time `json:"-"`
+}
+
+// simFaultRates are per mille of the calls.
+type simFaultRates struct {
+	StoreFail, StoreLost, StoreSlow, StoreNever                     int
+	ProvThrottle, ProvFail, ProvSlow, ProvNever, ProvPage, ProvNone int
+}
+
+// simStep is one change of the world.
+type simStep struct {
+	At time.Duration
+	Op string
+	// N names a message; S and T a place, a folder or an enclave; D a date
+	// mode, a count or minutes; F a message's flags.
+	N    int
+	S, T string
+	D, F int
+}
+
+// Date modes.
+const (
+	dNow = iota
+	dBackdated
+	dOld
+	dNone
+	dFuture
+	dHistory
+)
+
+// Flags of a message.
+const (
+	fLarge = 1 << iota
+	fComplex
+	fUnreadable2
+	fUnreadableAll
+	fUnreadable3
+)
+
+func (s simStep) String() string {
+	var parts []string
+	parts = append(parts, fmt.Sprintf("At: %s", goDuration(s.At)), fmt.Sprintf("Op: %q", s.Op))
+	if s.N != 0 {
+		parts = append(parts, fmt.Sprintf("N: %d", s.N))
+	}
+	if s.S != "" {
+		parts = append(parts, fmt.Sprintf("S: %q", s.S))
+	}
+	if s.T != "" {
+		parts = append(parts, fmt.Sprintf("T: %q", s.T))
+	}
+	if s.D != 0 {
+		parts = append(parts, fmt.Sprintf("D: %d", s.D))
+	}
+	if s.F != 0 {
+		parts = append(parts, fmt.Sprintf("F: %d", s.F))
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+func goDuration(d time.Duration) string {
+	switch {
+	case d == 0:
+		return "0"
+	case d%time.Minute == 0:
+		return fmt.Sprintf("%d * time.Minute", d/time.Minute)
+	case d%time.Second == 0:
+		return fmt.Sprintf("%d * time.Second", d/time.Second)
+	}
+	return fmt.Sprintf("time.Duration(%d)", d)
+}
+
+// Go is the script as a Go literal, to pin as a test.
+func (sc *simScript) Go() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "&simScript{\n\tSeed: %d, Kind: %q, HistoryDays: %d, RetentionDays: %d, Unlabelled: %d, PassEvery: %s,\n", sc.Seed, sc.Kind, sc.HistoryDays, sc.RetentionDays, sc.Unlabelled, goDuration(sc.PassEvery))
+	fmt.Fprintf(&b, "\tFaults: %#v,\n", sc.Faults)
+	fmt.Fprintf(&b, "\tFaultsFor: %s, Settle: %s,\n", goDuration(sc.FaultsFor), goDuration(sc.Settle))
+	b.WriteString("\tHistory: []simStep{\n")
+	for _, s := range sc.History {
+		fmt.Fprintf(&b, "\t\t%s,\n", s)
+	}
+	b.WriteString("\t},\n\tSteps: []simStep{\n")
+	for _, s := range sc.Steps {
+		fmt.Fprintf(&b, "\t\t%s,\n", s)
+	}
+	b.WriteString("\t},\n}")
+	return strings.ReplaceAll(b.String(), "providersync_test.", "")
+}
+
+func (sc *simScript) clone() *simScript {
+	c := *sc
+	c.History = slices.Clone(sc.History)
+	c.Steps = slices.Clone(sc.Steps)
+	return &c
+}
+
+// ---- the generator ----
+
+// simPlaces are the places a kind's message can be put, the included ones
+// first.
+func simPlaces(kind contracts.MailboxKind) (included, excluded []string) {
+	switch kind {
+	case contracts.MailboxGmail:
+		return []string{"inbox", "archive", "starred", "label", "important", "sentinbox"}, []string{"spam", "trash", "sent", "draft"}
+	case contracts.MailboxOutlook:
+		return []string{"inbox", "archive", "f1", "f2", "f1/sub"}, []string{"junk", "deleted", "sent", "drafts", "junk/sub"}
+	}
+	return []string{"INBOX", "Archive", "F1", "F2", "F1/Sub"}, []string{"Junk", "Trash", "Sent", "Drafts", "Junk/Sub"}
+}
+
+// generate makes a life from a seed.
+func generate(seed uint64, kind contracts.MailboxKind, size int) *simScript {
+	g := rand.New(rand.NewPCG(seed, seed^0x1fe))
+	sc := &simScript{Seed: seed, Kind: kind, HistoryDays: []int{0, 30, 90}[g.IntN(3)], RetentionDays: []int{30, 90, 365}[g.IntN(3)], PassEvery: time.Duration(15+g.IntN(46)) * time.Second, Settle: 6 * time.Hour}
+	if kind == contracts.MailboxGmail {
+		sc.Unlabelled = g.IntN(5)
+	}
+	if g.IntN(4) > 0 {
+		sc.Faults = simFaultRates{
+			StoreFail: g.IntN(40), StoreLost: g.IntN(40), StoreSlow: g.IntN(20), StoreNever: g.IntN(8),
+			ProvThrottle: g.IntN(30), ProvFail: g.IntN(40), ProvSlow: g.IntN(30), ProvNever: g.IntN(8), ProvPage: g.IntN(60), ProvNone: g.IntN(60),
+		}
+	}
+	inc, exc := simPlaces(kind)
+	n := 0
+	flags := func() int {
+		switch g.IntN(40) {
+		case 0:
+			return fLarge
+		case 1:
+			return fComplex
+		case 2:
+			return fUnreadable2
+		case 3:
+			return fUnreadableAll
+		}
+		return 0
+	}
+	folderOps := kind != contracts.MailboxGmail
+	// The mail there before connecting.
+	for range g.IntN(size/2 + 1) {
+		n++
+		place := inc[g.IntN(len(inc))]
+		if g.IntN(4) == 0 {
+			place = exc[g.IntN(len(exc))]
+		}
+		d := []int{dHistory, dHistory, dOld, dNone, dFuture, dBackdated}[g.IntN(6)]
+		sc.History = append(sc.History, simStep{Op: "add", N: n, S: place, D: d, F: flags()})
+	}
+	at := time.Duration(0)
+	steps := size + g.IntN(size)
+	life := time.Duration(1+g.IntN(4)) * time.Hour
+	sc.FaultsFor = life + time.Duration(g.IntN(60))*time.Minute
+	enclaves := 2
+	var recent []int
+	for range steps {
+		at += time.Duration(g.Int64N(int64(life) / int64(steps) * 2))
+		pick := func() int {
+			if n == 0 {
+				return 1
+			}
+			// Half the time one of the messages the life touched last, so
+			// that one message lives through several changes in a row.
+			if len(recent) > 0 && g.IntN(2) == 0 {
+				return recent[g.IntN(len(recent))]
+			}
+			return 1 + g.IntN(n)
+		}
+		var s simStep
+		switch r := g.IntN(100); {
+		case r < 30:
+			n++
+			place := inc[g.IntN(len(inc))]
+			if g.IntN(5) == 0 {
+				place = exc[g.IntN(len(exc))]
+			}
+			d := dNow
+			if g.IntN(5) == 0 {
+				d = []int{dBackdated, dOld, dNone, dFuture}[g.IntN(4)]
+			}
+			s = simStep{Op: "add", N: n, S: place, D: d, F: flags()}
+		case r < 40:
+			s = simStep{Op: "move", N: pick(), S: inc[g.IntN(len(inc))]}
+		case r < 48:
+			s = simStep{Op: "move", N: pick(), S: exc[g.IntN(len(exc))]}
+		case r < 53:
+			s = simStep{Op: "restore", N: pick()}
+		case r < 60:
+			s = simStep{Op: "purge", N: pick()}
+		case r < 66:
+			s = simStep{Op: "pdelete", N: pick()}
+		case r < 70:
+			s = simStep{Op: "touch", N: pick()}
+		case r < 78 && folderOps:
+			s = simFolderStep(g, kind)
+		case r < 81:
+			s = simStep{Op: "lose", S: []string{"", inc[g.IntN(len(inc))]}[g.IntN(2)]}
+		case r < 83:
+			s = simStep{Op: "token"}
+		case r < 85:
+			sc.Steps = append(sc.Steps, simStep{At: at, Op: "revoke"})
+			at += time.Duration(5+g.IntN(60)) * time.Minute
+			s = simStep{Op: "reconnect"}
+		case r < 89:
+			e := []string{"A", "B"}[g.IntN(2)]
+			s = simStep{Op: "crash", S: e}
+			if g.IntN(2) == 0 {
+				sc.Steps = append(sc.Steps, simStep{At: at, Op: "crash", S: e})
+				at += time.Duration(g.IntN(10)) * time.Minute
+				s = simStep{Op: "restart", S: e}
+				enclaves++
+			}
+		case r < 91:
+			s = simStep{Op: "outage", D: []int{30, 180, 24 * 60, 3 * 24 * 60}[g.IntN(4)]}
+		case r < 92:
+			s = simStep{Op: "retention", D: []int{7, 30}[g.IntN(2)]}
+		case r < 95:
+			// One message's churn: the person deletes its copy here, then
+			// it goes to an excluded place there and comes back.
+			m := pick()
+			sc.Steps = append(sc.Steps, simStep{At: at, Op: "pdelete", N: m})
+			at += time.Duration(1+g.IntN(15)) * time.Minute
+			sc.Steps = append(sc.Steps, simStep{At: at, Op: "move", N: m, S: exc[g.IntN(len(exc))]})
+			at += time.Duration(1+g.IntN(30)) * time.Minute
+			s = simStep{Op: "restore", N: m}
+		default:
+			n++
+			s = simStep{Op: "add", N: n, S: inc[0], D: dNow}
+		}
+		s.At = at
+		sc.Steps = append(sc.Steps, s)
+		if s.N != 0 {
+			recent = append(recent, s.N)
+			if len(recent) > 4 {
+				recent = recent[1:]
+			}
+		}
+	}
+	if g.IntN(12) == 0 {
+		sc.Steps = append(sc.Steps, simStep{At: at + time.Duration(g.IntN(30))*time.Minute, Op: "disconnect"})
+	}
+	return sc
+}
+
+func simFolderStep(g *rand.Rand, kind contracts.MailboxKind) simStep {
+	if kind == contracts.MailboxOutlook {
+		names := []string{"f1", "f2", "f1/sub", "junk/sub", "f3"}
+		parents := []string{"", "f1", "f2", "junk", "deleted", "inbox"}
+		switch g.IntN(5) {
+		case 0, 1:
+			return simStep{Op: "fadd", S: names[g.IntN(len(names))], T: parents[g.IntN(len(parents))]}
+		case 2:
+			return simStep{Op: "fmove", S: names[g.IntN(len(names))], T: parents[g.IntN(len(parents))]}
+		case 3:
+			return simStep{Op: "fdel", S: names[g.IntN(len(names))]}
+		default:
+			return simStep{Op: "fpurge", S: names[g.IntN(len(names))]}
+		}
+	}
+	names := []string{"F1", "F2", "F1/Sub", "F3", "Junk/Sub"}
+	switch g.IntN(5) {
+	case 0, 1:
+		return simStep{Op: "fadd", S: names[g.IntN(len(names))], T: []string{"", "", `\Junk`, `\Archive`}[g.IntN(4)]}
+	case 2:
+		return simStep{Op: "fmove", S: names[g.IntN(len(names))], T: names[g.IntN(len(names))]}
+	case 3:
+		return simStep{Op: "fdel", S: names[g.IntN(len(names))]}
+	default:
+		return simStep{Op: "frole", S: names[g.IntN(len(names))], T: []string{"", `\Junk`, `\Trash`, `\Archive`}[g.IntN(4)]}
+	}
+}
+
+// ---- playing a step ----
+
+// dateOf is a date mode's date for a message arriving now.
+func (r *simRun) dateOf(d int) time.Time {
+	now := time.Now().UTC().Truncate(time.Second)
+	h := r.script.HistoryDays
+	switch d {
+	case dBackdated:
+		return now.AddDate(0, 0, -2)
+	case dOld:
+		return now.AddDate(0, 0, -(h + 20))
+	case dNone:
+		return time.Time{}
+	case dFuture:
+		return now.AddDate(0, 0, 3)
+	case dHistory:
+		if h == 0 {
+			return now.AddDate(0, 0, -1)
+		}
+		return now.AddDate(0, 0, -1-h/3)
+	}
+	return now
+}
+
+func (r *simRun) newMsg(s simStep) simNewMsg {
+	m := simNewMsg{n: s.N, date: r.dateOf(s.D), large: s.F&fLarge != 0, complex: s.F&fComplex != 0}
+	switch {
+	case s.F&fUnreadableAll != 0:
+		m.unreadable = -1
+	case s.F&fUnreadable3 != 0:
+		m.unreadable = 3
+	case s.F&fUnreadable2 != 0:
+		m.unreadable = 2
+	}
+	return m
+}
+
+// gmailLabels are a place's labels.
+func gmailLabels(place string) []string {
+	return map[string][]string{
+		"inbox": {"INBOX", "UNREAD"}, "archive": nil, "starred": {"INBOX", "STARRED"}, "label": {"Label_7"},
+		"important": {"IMPORTANT", "CATEGORY_UPDATES"}, "sentinbox": {"SENT", "INBOX"}, "spam": {"SPAM"}, "trash": {"TRASH"},
+		"sent": {"SENT"}, "draft": {"DRAFT"},
+	}[place]
+}
+
+// graphFolder is a script's Graph folder name as the provider's id, made
+// on first use under its parent when it is one of the person's.
+func (r *simRun) graphFolder(name string) string {
+	switch name {
+	case "inbox", "":
+		return gInbox
+	case "archive":
+		return gArchive
+	case "junk":
+		return gJunk
+	case "deleted":
+		return gDeleted
+	case "sent":
+		return gSent
+	case "drafts":
+		return gDrafts
+	}
+	if id, ok := r.gnames[name]; ok {
+		return id
+	}
+	parent := ""
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		parent = r.graphFolder(name[:i])
+	}
+	return r.graphFolderAt(name, parent)
+}
+
+func (r *simRun) graphFolderAt(name, parent string) string {
+	if parent == "" {
+		parent = r.graphRoot()
+	}
+	id := r.prov.graphFolderAdd(parent)
+	r.gnames[name] = id
+	return id
+}
+
+// graphRoot: the person's top folders sit beside the well-known ones,
+// under the mailbox's root, which the played provider leaves empty.
+func (r *simRun) graphRoot() string { return "" }
+
+// imapFolder makes a script's IMAP folder when it is not there.
+func (r *simRun) imapFolder(name string) string {
+	r.prov.mu.Lock()
+	f := r.prov.ifold[name]
+	r.prov.mu.Unlock()
+	if f == nil || f.gone {
+		role := ""
+		if strings.HasPrefix(name, "Junk/") {
+			role = ""
+		}
+		r.prov.imapFolderAdd(name, role)
+	}
+	return name
+}
+
+// whereIs is where message n is now: its id, or its IMAP folder and UID.
+func (r *simRun) whereIs(n int) (id, folder string, uid uint32) {
+	p := r.prov
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, k := range sortedMapKeys(p.msgs) {
+		if m := p.msgs[k]; m.n == n && !m.deleted {
+			return k, "", 0
+		}
+	}
+	for _, name := range sortedMapKeys(p.ifold) {
+		f := p.ifold[name]
+		if f.gone {
+			continue
+		}
+		for _, u := range sortedUIDKeys(f.msgs) {
+			if f.msgs[u].n == n {
+				return "", name, u
+			}
+		}
+	}
+	return "", "", 0
+}
+
+// apply plays one step.
+func (r *simRun) apply(s simStep) {
+	r.logf("step %s", s)
+	r.stats["step_"+s.Op]++
+	kind := r.script.Kind
+	switch s.Op {
+	case "add":
+		m := r.newMsg(s)
+		switch kind {
+		case contracts.MailboxGmail:
+			r.prov.gmailAdd(m, gmailLabels(s.S), r.rng.IntN(4) < r.script.Unlabelled)
+		case contracts.MailboxOutlook:
+			r.prov.graphAdd(m, r.graphFolder(s.S))
+		default:
+			r.prov.imapAdd(m, r.imapFolder(s.S))
+		}
+	case "move":
+		id, folder, uid := r.whereIs(s.N)
+		switch {
+		case kind == contracts.MailboxGmail && id != "":
+			r.prov.gmailRelabel(id, gmailLabels(s.S), r.rng.IntN(4) < r.script.Unlabelled)
+		case kind == contracts.MailboxOutlook && id != "":
+			r.prov.graphMove(id, r.graphFolder(s.S))
+		case folder != "":
+			r.prov.imapMove(folder, uid, r.imapFolder(s.S))
+		}
+	case "restore":
+		id, folder, uid := r.whereIs(s.N)
+		inc, _ := simPlaces(kind)
+		switch {
+		case kind == contracts.MailboxGmail && id != "":
+			r.prov.gmailRelabel(id, gmailLabels(inc[0]), r.rng.IntN(4) < r.script.Unlabelled)
+		case kind == contracts.MailboxOutlook && id != "":
+			r.prov.graphMove(id, gInbox)
+		case folder != "":
+			r.prov.imapMove(folder, uid, "INBOX")
+		}
+	case "purge":
+		id, folder, uid := r.whereIs(s.N)
+		switch {
+		case kind == contracts.MailboxGmail && id != "":
+			r.prov.gmailDelete(id)
+		case kind == contracts.MailboxOutlook && id != "":
+			r.prov.graphDelete(id)
+		case folder != "":
+			r.prov.imapExpunge(folder, uid)
+		}
+	case "touch":
+		id, _, _ := r.whereIs(s.N)
+		if id == "" {
+			break
+		}
+		if kind == contracts.MailboxGmail {
+			r.prov.mu.Lock()
+			labels := slices.Clone(r.prov.msgs[id].labels)
+			r.prov.mu.Unlock()
+			if i := slices.Index(labels, "UNREAD"); i >= 0 {
+				labels = slices.Delete(labels, i, i+1)
+			} else {
+				labels = append(labels, "UNREAD")
+			}
+			r.prov.gmailRelabel(id, labels, r.rng.IntN(4) < r.script.Unlabelled)
+		} else {
+			r.prov.graphTouch(id)
+		}
+	case "fadd":
+		if kind == contracts.MailboxOutlook {
+			if _, ok := r.gnames[s.S]; !ok {
+				parent := ""
+				if s.T != "" {
+					parent = r.graphFolder(s.T)
+				}
+				r.graphFolderAt(s.S, parent)
+			}
+		} else {
+			r.prov.imapFolderAdd(s.S, s.T)
+		}
+	case "fmove":
+		if kind == contracts.MailboxOutlook {
+			if id, ok := r.gnames[s.S]; ok {
+				parent := r.graphRoot()
+				if s.T != "" {
+					parent = r.graphFolder(s.T)
+				}
+				r.prov.graphFolderMove(id, parent)
+			}
+		} else {
+			r.prov.imapRename(s.S, s.T)
+		}
+	case "fdel":
+		if kind == contracts.MailboxOutlook {
+			if id, ok := r.gnames[s.S]; ok {
+				r.prov.graphFolderMove(id, gDeleted)
+			}
+		} else {
+			r.prov.imapDelete(s.S)
+		}
+	case "fpurge":
+		if kind == contracts.MailboxOutlook {
+			if id, ok := r.gnames[s.S]; ok {
+				r.prov.graphFolderPurge(id)
+			}
+		} else {
+			r.prov.imapDelete(s.S)
+		}
+	case "frole":
+		r.prov.imapRole(s.S, s.T)
+	case "lose":
+		switch kind {
+		case contracts.MailboxGmail:
+			r.prov.gmailLose()
+		case contracts.MailboxOutlook:
+			if s.S == "" {
+				for _, f := range []string{"inbox", "archive", "f1", "f2", "f1/sub"} {
+					if id, ok := r.gnames[f]; ok || f == "inbox" || f == "archive" {
+						if !ok {
+							id = r.graphFolder(f)
+						}
+						r.prov.graphExpire(id)
+					}
+				}
+			} else if id, ok := r.gnames[s.S]; ok || s.S == "inbox" || s.S == "archive" {
+				if !ok {
+					id = r.graphFolder(s.S)
+				}
+				r.prov.graphExpire(id)
+			}
+		default:
+			if s.S == "" {
+				for _, name := range sortedMapKeys(r.prov.ifold) {
+					r.prov.imapRevalidate(name)
+				}
+			} else {
+				r.prov.imapRevalidate(s.S)
+			}
+		}
+	case "token":
+		r.prov.mu.Lock()
+		r.prov.tokenGen++
+		r.prov.mu.Unlock()
+	case "revoke":
+		if kind == contracts.MailboxIMAP {
+			r.prov.mu.Lock()
+			r.prov.authFail = true
+			r.prov.mu.Unlock()
+		} else {
+			r.tokens.mu.Lock()
+			r.tokens.gone = true
+			r.tokens.mu.Unlock()
+		}
+	case "reconnect":
+		r.prov.mu.Lock()
+		r.prov.authFail = false
+		r.prov.mu.Unlock()
+		r.tokens.mu.Lock()
+		r.tokens.gone = false
+		r.tokens.mu.Unlock()
+		r.reconnect()
+	case "pdelete":
+		r.personDelete(s.N)
+	case "crash", "stop":
+		for _, e := range r.live() {
+			if enclaveOf(e.name) == s.S || strings.HasPrefix(e.name, s.S) {
+				r.stopEnclave(e, s.Op == "crash")
+			}
+		}
+	case "restart":
+		r.gen++
+		r.startEnclave(fmt.Sprintf("%s%d", s.S, r.gen))
+	case "outage":
+		for _, e := range r.live() {
+			r.stopEnclave(e, true)
+		}
+		r.waitStopped()
+		r.idle(time.Duration(s.D) * time.Minute)
+		r.gen++
+		r.startEnclave(fmt.Sprintf("A%d", r.gen))
+		r.startEnclave(fmt.Sprintf("B%d", r.gen))
+	case "retention":
+		days := s.D
+		id := r.mailbox
+		r.personDo("retention", func(ctx context.Context) error {
+			_, err := r.web().Update(ctx, simCaller(), id, contracts.MailboxUpdate{RetentionDays: &days})
+			return err
+		})
+	case "disconnect":
+		id := r.mailbox
+		r.personDo("disconnect", func(ctx context.Context) error {
+			var err error
+			for range 10 {
+				if err = simAttempt(ctx, func(ctx context.Context) error { return r.web().Disconnect(ctx, simCaller(), id) }); err == nil {
+					return nil
+				}
+				time.Sleep(5 * time.Second)
+			}
+			return err
+		})
+	}
+}
+
+// simAttempt is one of the person's requests, under its own deadline.
+func simAttempt(ctx context.Context, f func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return f(ctx)
+}
+
+// web is the service that answers the person's requests: the first live
+// enclave's.
+func (r *simRun) web() *mailboxes.Service {
+	if l := r.live(); len(l) > 0 {
+		return l[0].mb
+	}
+	return r.enclaves[len(r.enclaves)-1].mb
+}
+
+// waitStopped lets every stopped enclave's goroutines end.
+func (r *simRun) waitStopped() {
+	for {
+		running := false
+		for _, e := range r.enclaves {
+			select {
+			case <-e.done:
+			default:
+				running = true
+			}
+		}
+		if !running {
+			return
+		}
+		ws := r.sched.quiet()
+		r.oracle.observe()
+		for _, w := range ws {
+			if w.actor == "P" {
+				r.sched.release(w, simFate{})
+			} else {
+				r.sched.release(w, simFate{never: true})
+			}
+		}
+		if len(ws) == 0 {
+			t := time.NewTimer(time.Minute)
+			select {
+			case <-t.C:
+			case <-r.sched.wake:
+				t.Stop()
+			}
+		}
+	}
+}
+
+// idle lets d pass with no enclave running (the person's actions still
+// run).
+func (r *simRun) idle(d time.Duration) {
+	until := time.Now().Add(d)
+	for time.Now().Before(until) {
+		ws := r.sched.quiet()
+		r.oracle.observe()
+		for _, w := range ws {
+			r.sched.release(w, simFate{})
+		}
+		if len(ws) == 0 {
+			t := time.NewTimer(time.Until(until))
+			select {
+			case <-t.C:
+			case <-r.sched.wake:
+				t.Stop()
+			}
+		}
+	}
+}
+
+// reconnect: the person connects the mailbox again (the grant mended).
+func (r *simRun) reconnect() {
+	id := r.mailbox
+	rc := mailboxes.Reconnection{Subject: r.subject(), Scopes: r.grant().Scopes, Standing: func(context.Context) error { return nil }}
+	if r.script.Kind == contracts.MailboxIMAP {
+		rc.AppPassword = providers.NewSecret(simIMAPPass)
+	} else {
+		rc.RefreshToken = providers.NewSecret("1//sim-refresh-again")
+	}
+	r.personDo("reconnect", func(ctx context.Context) error {
+		var err error
+		for range 10 {
+			if err = simAttempt(ctx, func(ctx context.Context) error {
+				_, err := r.web().ReconnectProvider(ctx, simCaller(), id, rc)
+				return err
+			}); err == nil {
+				return nil
+			}
+			time.Sleep(5 * time.Second)
+		}
+		return err
+	})
+}
+
+// personDelete: the person deletes, here, the copies of message n.
+func (r *simRun) personDelete(n int) {
+	var ids []string
+	for msg, it := range r.oracle.items {
+		if !it.visible {
+			continue
+		}
+		if oc := r.prov.occOf(it.occ); oc != nil && oc.n == n {
+			ids = append(ids, msg)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	slices.Sort(ids)
+	id := r.mailbox
+	r.personDo("delete", func(ctx context.Context) error {
+		var err error
+		for range 5 {
+			err = simAttempt(ctx, func(ctx context.Context) error {
+				box, err := r.web().Open(ctx, simCaller(), id, mailboxes.AccessDeleteMessages)
+				if err != nil {
+					return err
+				}
+				_, err = inbox.NewReaderAt(r.st, time.Now).Delete(ctx, box, ids)
+				return err
+			})
+			if err == nil {
+				return nil
+			}
+			time.Sleep(3 * time.Second)
+		}
+		return err
+	})
+}
+
+func (r *simRun) subject() providers.Subject {
+	switch r.script.Kind {
+	case contracts.MailboxOutlook:
+		return providers.Subject{Kind: contracts.MailboxOutlook, Tenant: "tid-sim", Object: "oid-sim"}
+	case contracts.MailboxIMAP:
+		return providers.Subject{Kind: contracts.MailboxIMAP, Host: simIMAPHost, ID: strings.ToLower(simIMAPUser)}
+	}
+	return providers.Subject{Kind: contracts.MailboxGmail, ID: "google-sub-sim"}
+}
+
+func (r *simRun) grant() mailboxes.Grant {
+	switch r.script.Kind {
+	case contracts.MailboxIMAP:
+		return mailboxes.Grant{IMAP: &providers.IMAPAccount{Host: simIMAPHost, Username: simIMAPUser, AppPassword: providers.NewSecret(simIMAPPass)}, GrantedAt: time.Now()}
+	case contracts.MailboxOutlook:
+		return mailboxes.Grant{RefreshToken: providers.NewSecret("M.sim-refresh"), Scopes: []string{"mail.read"}, GrantedAt: time.Now()}
+	}
+	return mailboxes.Grant{RefreshToken: providers.NewSecret("1//sim-refresh"), Scopes: []string{"https://www.googleapis.com/auth/gmail.readonly"}, GrantedAt: time.Now()}
+}
+
+// connect makes the mailbox (the person's connect, with no faults: the
+// life starts from a made mailbox).
+func (r *simRun) connect() {
+	n := mailboxes.NewProvider{
+		Kind: r.script.Kind, Subject: r.subject(), HistoryDays: r.script.HistoryDays, Label: "Mail", Grant: r.grant(),
+		Standing: func(context.Context) error { return nil },
+	}
+	if r.script.Kind == contracts.MailboxGmail {
+		n.Baseline = func(context.Context) (uint64, error) {
+			r.prov.mu.Lock()
+			defer r.prov.mu.Unlock()
+			return r.prov.seq, nil
+		}
+	}
+	done := make(chan error, 1)
+	r.personDo("connect", func(ctx context.Context) error {
+		m, err := r.web().ConnectProvider(ctx, simCaller(), n)
+		if err == nil {
+			r.mailbox = m.ID
+			if r.script.RetentionDays != 0 {
+				days := r.script.RetentionDays
+				_, err = r.web().Update(ctx, simCaller(), m.ID, contracts.MailboxUpdate{RetentionDays: &days})
+			}
+		}
+		done <- err
+		return err
+	})
+	for {
+		ws := r.sched.quiet()
+		select {
+		case err := <-done:
+			if err != nil {
+				r.t.Fatalf("connect: %v", err)
+			}
+			return
+		default:
+		}
+		for _, w := range ws {
+			r.sched.release(w, simFate{})
+		}
+		if len(ws) == 0 {
+			t := time.NewTimer(time.Second)
+			select {
+			case <-t.C:
+			case <-r.sched.wake:
+				t.Stop()
+			}
+		}
+	}
+}
+
+// probe adds a message dated now to the included place and checks, after
+// PollEvery, its jitter, a pass and a margin, that the person holds it,
+// unless the mailbox is not polled for a reason the record names (ended,
+// its grant broken).
+func (r *simRun) probe() {
+	if r.mailbox == "" || r.oracle.ended() || len(r.live()) == 0 {
+		return
+	}
+	r.msgN = 100000
+	s := simStep{Op: "add", N: r.msgN, S: map[contracts.MailboxKind]string{contracts.MailboxGmail: "inbox", contracts.MailboxOutlook: "inbox", contracts.MailboxIMAP: "INBOX"}[r.script.Kind]}
+	r.apply(s)
+	r.oracle.afterWorld()
+	r.play(time.Now().Add(providersync.PollEvery + providersync.PollJitter + 3*time.Minute))
+	if r.oracle.stop() {
+		// The life ended early on a finding: no bound to judge.
+		return
+	}
+	for _, it := range r.oracle.items {
+		if oc := r.prov.occOf(it.occ); oc != nil && oc.n == r.msgN && it.visible {
+			return
+		}
+	}
+	if b := r.oracle.readBox(); b != nil {
+		if g, err := r.oracle.mb.Grant(context.Background(), *b); err != nil || g.State != mailboxes.GrantOK {
+			r.oracle.gap("probe_grant_broken")
+			return
+		}
+	}
+	r.oracle.fail("slow", "P3", "a message that arrived on a healthy mailbox two hours after the faults stopped was not copied within %s", providersync.PollEvery+providersync.PollJitter+3*time.Minute)
+}
