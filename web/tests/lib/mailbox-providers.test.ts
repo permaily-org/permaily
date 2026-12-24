@@ -1,0 +1,287 @@
+import { describe, expect, it } from 'vitest'
+import * as api from '../../src/lib/api.ts'
+import { ok, refused, server } from '../helpers/server.ts'
+
+// ADR 0042, pull request 0: the web app's shapes of a mailbox read from a provider, and of connecting one, are the
+// contract's. Each value is typed with api.ts's type, every member set where the Go value sets it, so the type checker
+// refuses a member the type lacks; its JSON is the contract's JSON byte for byte, as internal/contracts'
+// TestProviderMailboxShapes writes it (the same values, in Go's member order).
+
+const at = '2026-12-24T10:00:00Z'
+
+describe('the shapes of a provider mailbox are the contract’s', () => {
+  it('writes what the contract writes', () => {
+    const cases: [string, unknown, string][] = [
+      [
+        'a Gmail mailbox importing',
+        {
+          id: 'mbx_g',
+          kind: 'gmail',
+          address: '',
+          label: 'Personal',
+          state: 'importing',
+          created_at: at,
+          retention_days: 90,
+          retention_options: [7, 30, 90, 180, 365],
+          confirmations: [],
+          sync: {
+            display: 'me@gmail.com',
+            connected_at: at,
+            history_days: 30,
+            checked_at: at,
+            imported: { stored: 1240, bounded: false },
+            too_large: 0,
+            too_complex: 0,
+            partial_folders: false,
+            caught_up: false,
+          },
+        } satisfies api.Mailbox,
+        '{"id":"mbx_g","kind":"gmail","address":"","label":"Personal","state":"importing","created_at":"2026-12-24T10:00:00Z","retention_days":90,"retention_options":[7,30,90,180,365],"confirmations":[],"sync":{"display":"me@gmail.com","connected_at":"2026-12-24T10:00:00Z","history_days":30,"checked_at":"2026-12-24T10:00:00Z","imported":{"stored":1240,"bounded":false},"too_large":0,"too_complex":0,"partial_folders":false,"caught_up":false}}',
+      ],
+      [
+        'an IMAP mailbox that needs its app password again',
+        {
+          id: 'mbx_i',
+          kind: 'imap',
+          address: '',
+          label: '',
+          state: 'needs_reauth',
+          created_at: at,
+          retention_days: 30,
+          retention_options: [7, 30, 90, 180, 365],
+          confirmations: [],
+          sync: {
+            connected_at: at,
+            history_days: 0,
+            imap_host: 'zoho-eu',
+            reauth_why: 'imap_disabled',
+            imported: { stored: 20000, bounded: true },
+            too_large: 2,
+            too_complex: 1,
+            partial_folders: true,
+            caught_up: true,
+          },
+        } satisfies api.Mailbox,
+        '{"id":"mbx_i","kind":"imap","address":"","label":"","state":"needs_reauth","created_at":"2026-12-24T10:00:00Z","retention_days":30,"retention_options":[7,30,90,180,365],"confirmations":[],"sync":{"connected_at":"2026-12-24T10:00:00Z","history_days":0,"imap_host":"zoho-eu","reauth_why":"imap_disabled","imported":{"stored":20000,"bounded":true},"too_large":2,"too_complex":1,"partial_folders":true,"caught_up":true}}',
+      ],
+      [
+        'an Outlook mailbox in backoff',
+        {
+          connected_at: at,
+          history_days: 90,
+          backoff_until: at,
+          imported: { stored: 0, bounded: false },
+          too_large: 0,
+          too_complex: 0,
+          partial_folders: false,
+          caught_up: false,
+        } satisfies api.MailboxSync,
+        '{"connected_at":"2026-12-24T10:00:00Z","history_days":90,"backoff_until":"2026-12-24T10:00:00Z","imported":{"stored":0,"bounded":false},"too_large":0,"too_complex":0,"partial_folders":false,"caught_up":false}',
+      ],
+      [
+        'starting a new connection',
+        { provider: 'gmail', history_days: 30, label: 'Work' } satisfies api.ConnectStart,
+        '{"provider":"gmail","history_days":30,"label":"Work"}',
+      ],
+      [
+        'starting to connect again',
+        {
+          provider: 'outlook',
+          history_days: 0,
+          label: '',
+          mailbox: 'mbx_o',
+        } satisfies api.ConnectStart,
+        '{"provider":"outlook","history_days":0,"label":"","mailbox":"mbx_o"}',
+      ],
+      [
+        'where the browser goes',
+        {
+          url: 'https://accounts.google.com/o/oauth2/v2/auth?state=s',
+          expires_in: 600,
+        } satisfies Required<api.ConnectStarted>,
+        '{"url":"https://accounts.google.com/o/oauth2/v2/auth?state=s","expires_in":600}',
+      ],
+      [
+        'an IMAP connection',
+        {
+          host: 'fastmail',
+          username: 'me@fastmail.com',
+          app_password: 'abcd efgh',
+          history_days: 0,
+          label: '',
+        } satisfies Required<api.ConnectIMAP>,
+        '{"host":"fastmail","username":"me@fastmail.com","app_password":"abcd efgh","history_days":0,"label":""}',
+      ],
+      [
+        'an IMAP reconnection',
+        { app_password: 'wxyz' } satisfies Required<api.ReconnectIMAP>,
+        '{"app_password":"wxyz"}',
+      ],
+      [
+        'what adding offers',
+        {
+          kinds: ['gmail', 'imap'],
+          imap: [
+            {
+              id: 'yahoo',
+              brand: 'Yahoo',
+              host: 'imap.mail.yahoo.com',
+              app_passwords: 'https://help.yahoo.com/kb/SLN15241.html',
+            },
+          ],
+          history_days: [0, 30, 90],
+          history_default: 30,
+          gmail_weekly: true,
+        } satisfies Required<api.MailboxProviders>,
+        '{"kinds":["gmail","imap"],"imap":[{"id":"yahoo","brand":"Yahoo","host":"imap.mail.yahoo.com","app_passwords":"https://help.yahoo.com/kb/SLN15241.html"}],"history_days":[0,30,90],"history_default":30,"gmail_weekly":true}',
+      ],
+      [
+        'what a dormant image offers',
+        {
+          kinds: [],
+          imap: [],
+          history_days: [0, 30, 90],
+          history_default: 30,
+          gmail_weekly: false,
+        } satisfies Required<api.MailboxProviders>,
+        '{"kinds":[],"imap":[],"history_days":[0,30,90],"history_default":30,"gmail_weekly":false}',
+      ],
+    ]
+    for (const [name, value, json] of cases) {
+      expect(JSON.stringify(value), name).toBe(json)
+    }
+  })
+
+  it('has the contract’s members and fixed words, each of them', () => {
+    const sync: Required<api.MailboxSync> = {
+      display: '',
+      connected_at: at,
+      history_days: 0,
+      imap_host: '',
+      checked_at: at,
+      backoff_until: at,
+      reauth_why: '',
+      imported: { stored: 0, bounded: false },
+      too_large: 0,
+      too_complex: 0,
+      partial_folders: false,
+      caught_up: false,
+    }
+    // MailboxSync's json tags in internal/contracts/mailboxes.go, in order.
+    expect(Object.keys(sync)).toEqual([
+      'display',
+      'connected_at',
+      'history_days',
+      'imap_host',
+      'checked_at',
+      'backoff_until',
+      'reauth_why',
+      'imported',
+      'too_large',
+      'too_complex',
+      'partial_folders',
+      'caught_up',
+    ])
+    const start: Required<api.ConnectStart> = {
+      provider: 'gmail',
+      history_days: 0,
+      label: '',
+      mailbox: '',
+    }
+    expect(Object.keys(start)).toEqual(['provider', 'history_days', 'label', 'mailbox'])
+    expect(api.PROVIDER_KINDS).toEqual(['gmail', 'outlook', 'imap'])
+    expect(api.PROVIDER_HISTORY_DAYS).toEqual([0, 30, 90])
+    expect(api.PROVIDER_HISTORY_DEFAULT).toBe(30)
+    expect(api.MAILBOX_PROVIDER_STATES).toEqual([
+      'importing',
+      'syncing',
+      'backoff',
+      'resyncing',
+      'needs_reauth',
+      'provider_off',
+    ])
+    expect(api.REAUTH_REASONS).toEqual(['missing', 'broken', 'login_failed', 'imap_disabled'])
+    // contracts.ConnectReasons, in order.
+    expect(api.CONNECT_REASONS).toEqual([
+      'cancelled',
+      'admin_approval_needed',
+      'scope_not_granted',
+      'provider_account_in_use',
+      'provider_account_mismatch',
+      'too_many_mailboxes',
+      'too_many_reconnects',
+      'signed_out',
+      'providers_closed',
+      'provider_failed',
+    ])
+    const kinds: Record<api.MailboxKind, true> = {
+      forwarding: true,
+      gmail: true,
+      outlook: true,
+      imap: true,
+    }
+    expect(Object.keys(kinds)).toEqual(['forwarding', 'gmail', 'outlook', 'imap'])
+  })
+
+  it('reads a connection’s reason, and nothing else as one', () => {
+    for (const reason of api.CONNECT_REASONS) expect(api.connectReasonOf(reason)).toBe(reason)
+    for (const other of [
+      '',
+      null,
+      undefined,
+      'AADSTS65001',
+      'scope',
+      'Cancelled',
+      'provider_failed ',
+    ]) {
+      expect(api.connectReasonOf(other)).toBe('provider_failed')
+    }
+  })
+
+  it('takes a provider mailbox’s answer, and lists the new refusals', async () => {
+    const answer = {
+      id: 'mbx_g',
+      kind: 'gmail',
+      address: '',
+      label: '',
+      state: 'syncing',
+      created_at: at,
+      retention_days: 90,
+      retention_options: [7, 30, 90, 180, 365],
+      confirmations: [],
+      sync: {
+        connected_at: at,
+        history_days: 30,
+        imported: { stored: 3, bounded: false },
+        too_large: 0,
+        too_complex: 0,
+        partial_folders: false,
+        caught_up: false,
+      },
+    }
+    server.on('GET /api/v1/mailboxes/mbx_g', ok(answer))
+    const got = await api.mailbox('mbx_g')
+    expect(got.kind).toBe('gmail')
+    expect(got.sync?.imported.stored).toBe(3)
+    // Not ApiErrorCodes until pull request 8 gives them words: each fails as other, for now.
+    expect(api.CONNECT_ERROR_CODES).toEqual([
+      'cancelled',
+      'admin_approval_needed',
+      'scope_not_granted',
+      'provider_account_in_use',
+      'provider_account_mismatch',
+      'too_many_reconnects',
+      'signed_out',
+      'providers_closed',
+      'invalid_history',
+      'imap_host_unknown',
+      'imap_login_failed',
+      'imap_disabled',
+      'source_closed',
+    ])
+    for (const code of api.CONNECT_ERROR_CODES) {
+      server.on('GET /api/v1/mailboxes/mbx_x', refused(409, code))
+      await expect(api.mailbox('mbx_x')).rejects.toMatchObject({ code: 'other' })
+    }
+  })
+})

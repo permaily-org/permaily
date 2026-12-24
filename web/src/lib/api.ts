@@ -126,8 +126,74 @@ export type LinkedProvider = { provider: Provider; linked_at: string }
 /**
  * `waiting` until mail other than Gmail's confirmations arrives; `paused` while Permaily's operator stops it;
  * `unreadable` when its record can't be read: it shows only its id and `created_at`, and can only be disconnected.
+ * A mailbox read from a provider (ADR 0042, "States") is never `waiting` or `receiving`: it is `importing`,
+ * `syncing`, `backoff`, `resyncing`, `needs_reauth` or `provider_off`, or `paused` or `unreadable`.
  */
-export type MailboxState = 'waiting' | 'receiving' | 'paused' | 'unreadable'
+export type MailboxState = 'waiting' | 'receiving' | 'paused' | 'unreadable' | ProviderMailboxState
+
+/** The states only a mailbox read from a provider is in, `MAILBOX_PROVIDER_STATES`' order (ADR 0042, "States"). */
+export type ProviderMailboxState = (typeof MAILBOX_PROVIDER_STATES)[number]
+
+/**
+ * `importing`: following new mail and copying the history too; `syncing`: up to date, checked every five minutes;
+ * `backoff`: the provider asked to slow down or did not answer, until `sync.backoff_until`; `resyncing`: catching up
+ * after the provider lost Permaily's place; `needs_reauth`: Permaily can't read it any more (`sync.reauth_why`);
+ * `provider_off`: that provider isn't available now. Each with its own words (ADR 0042, "What the person sees").
+ */
+export const MAILBOX_PROVIDER_STATES = [
+  'importing',
+  'syncing',
+  'backoff',
+  'resyncing',
+  'needs_reauth',
+  'provider_off',
+] as const
+
+/**
+ * Where a mailbox's mail comes from (ADR 0042): `forwarding` (every mailbox before it; absent in an answer), or read
+ * from a provider: Gmail's API, Microsoft Graph (Outlook) or IMAP.
+ */
+export type MailboxKind = 'forwarding' | ProviderKind
+
+/** The kinds read from a provider, in the order the app offers them. */
+export const PROVIDER_KINDS = ['gmail', 'outlook', 'imap'] as const
+export type ProviderKind = (typeof PROVIDER_KINDS)[number]
+
+/** How far back a provider mailbox copies mail on connecting; `PROVIDER_HISTORY_DEFAULT` unless the person picks. */
+export const PROVIDER_HISTORY_DAYS = [0, 30, 90] as const
+export const PROVIDER_HISTORY_DEFAULT = 30
+
+/** Why a provider mailbox needs connecting again (`sync.reauth_why`); another value reads as `broken`. */
+export const REAUTH_REASONS = ['missing', 'broken', 'login_failed', 'imap_disabled'] as const
+export type ReauthReason = (typeof REAUTH_REASONS)[number]
+
+/** How much history was copied: messages stored, and whether a bound stopped it before the window did. */
+export type MailboxImported = { stored: number; bounded: boolean }
+
+/**
+ * A provider mailbox's reading (`internal/contracts/mailboxes.go`'s `MailboxSync`): never a folder name, a provider's
+ * error or a count of anything but what was copied.
+ */
+export type MailboxSync = {
+  /** The provider account's address as the provider gave it: untrusted, shown only. Absent: "Gmail account". */
+  display?: string
+  connected_at: string
+  history_days: number
+  /** An IMAP mailbox's host, an `IMAPProvider.id`. */
+  imap_host?: string
+  /** The last poll that read the provider without a failure. */
+  checked_at?: string
+  backoff_until?: string
+  reauth_why?: string
+  imported: MailboxImported
+  /** Messages not copied: over 25 MiB, or past the bounds of headers or structure. */
+  too_large: number
+  too_complex: number
+  /** Folder discovery did not list everything: what was not listed is not copied, nor deleted. */
+  partial_folders: boolean
+  /** A reset ran: mail added meanwhile and dated before the history window may not have been copied. */
+  caught_up: boolean
+}
 
 /** A forwarding confirmation Gmail sent to the mailbox. Anyone can send one that looks like it. */
 export type ForwardingConfirmation = {
@@ -152,7 +218,9 @@ export type ForwardingConfirmation = {
 
 export type Mailbox = {
   id: string
-  /** Where the person forwards their mail, at inbox.permaily.com. Empty when `unreadable`. */
+  /** Where its mail comes from; absent for forwarding. A provider mailbox has no address and has `sync`. */
+  kind?: MailboxKind
+  /** Where the person forwards their mail, at inbox.permaily.com. Empty when `unreadable`, and for a provider's. */
   address: string
   /** The person's own name for it. Empty when they gave none. */
   label: string
@@ -171,9 +239,106 @@ export type Mailbox = {
   source?: { provider: 'gmail'; address: string; verified_at: string }
   /** The newest first, ten at most, for thirty days each. */
   confirmations: ForwardingConfirmation[]
+  /** A provider mailbox's reading; absent for forwarding and when `unreadable`. */
+  sync?: MailboxSync
 }
 
 export type MailboxList = { mailboxes: Mailbox[]; limit: number }
+
+/**
+ * Connecting a mailbox to a provider (ADR 0042, "The trip"), the shapes of `internal/contracts/mailboxes.go`. The calls
+ * that use them come with the screens that do.
+ *
+ * Starting a Gmail or Outlook connection (`POST /api/v1/mailboxes/connect/start`): a new mailbox, or with `mailbox` the
+ * mailbox connected again (no free slot needed).
+ */
+export type ConnectStart = {
+  provider: 'gmail' | 'outlook'
+  history_days: number
+  label: string
+  mailbox?: string
+}
+
+/** Where the browser goes to connect, and for how many seconds the trip is kept. */
+export type ConnectStarted = { url: string; expires_in: number }
+
+/**
+ * Connecting an IMAP mailbox (`POST /api/v1/mailboxes/connect/imap`): `host` is an `IMAPProvider.id`. The app
+ * password is tried once before anything is made, and never answered back or kept in the browser.
+ */
+export type ConnectIMAP = {
+  host: string
+  username: string
+  app_password: string
+  history_days: number
+  label: string
+}
+
+/** A new app password for an IMAP mailbox (`POST /api/v1/mailboxes/{id}/reconnect/imap`): the same host and user. */
+export type ReconnectIMAP = { app_password: string }
+
+/** One host of the closed IMAP list. `app_passwords` is its page about app passwords: shown as text, never a link. */
+export type IMAPProvider = { id: string; brand: string; host: string; app_passwords: string }
+
+/**
+ * What adding a mailbox offers (`GET /api/v1/mailboxes/providers`): the provider kinds that can be connected now (none
+ * while providers are dormant or not ready; Outlook only in a release that switched it on, while its secret is set);
+ * forwarding is always offered and not listed.
+ */
+export type MailboxProviders = {
+  kinds: ProviderKind[]
+  imap: IMAPProvider[]
+  history_days: number[]
+  history_default: number
+  /** Google's testing mode: a Gmail mailbox must be connected again every seven days. */
+  gmail_weekly: boolean
+}
+
+/**
+ * The fixed reasons a connection ends with at `/mailboxes#connect_error=<reason>` (ADR 0042, "The trip", step 7),
+ * `contracts.ConnectReasons`' order. Each has its words; any other value is shown as `provider_failed`.
+ */
+export const CONNECT_REASONS = [
+  'cancelled',
+  'admin_approval_needed',
+  'scope_not_granted',
+  'provider_account_in_use',
+  'provider_account_mismatch',
+  'too_many_mailboxes',
+  'too_many_reconnects',
+  'signed_out',
+  'providers_closed',
+  'provider_failed',
+] as const
+export type ConnectReason = (typeof CONNECT_REASONS)[number]
+
+/**
+ * The refusals of connecting a mailbox and of a provider mailbox's uses that are not `ApiErrorCode`s yet
+ * (`internal/contracts/mailboxes.go`): the connect routes' and `source_closed`. Until the screens that show them give
+ * each its words (ADR 0042, pull request 8, which adds them to `ApiErrorCode` with their words in
+ * `pages/auth/messages.ts`), a request refused with one fails as `other`.
+ */
+export const CONNECT_ERROR_CODES = [
+  'cancelled',
+  'admin_approval_needed',
+  'scope_not_granted',
+  'provider_account_in_use',
+  'provider_account_mismatch',
+  'too_many_reconnects',
+  'signed_out',
+  'providers_closed',
+  'invalid_history',
+  'imap_host_unknown',
+  'imap_login_failed',
+  'imap_disabled',
+  'source_closed',
+] as const
+export type ConnectErrorCode = (typeof CONNECT_ERROR_CODES)[number]
+
+/** The reason of a connection's fragment value, one of `CONNECT_REASONS`; anything else is `provider_failed`. */
+export function connectReasonOf(value: string | null | undefined): ConnectReason {
+  return CONNECT_REASONS.find((r) => r === value) ?? 'provider_failed'
+}
 
 export type MailAddress = { name?: string; address: string }
 
@@ -1435,7 +1600,13 @@ export function finishConfirmEmail(attempt: string, code: string): Promise<Me> {
 // Mailboxes and the inbox: the person's own calls (ADR 0026, "The API"). The admin panel's are elsewhere.
 // ---------------------------------------------------------------------------------------------------------------
 
-const mailboxStates: ReadonlySet<string> = new Set(['waiting', 'receiving', 'paused', 'unreadable'])
+const mailboxStates: ReadonlySet<string> = new Set([
+  'waiting',
+  'receiving',
+  'paused',
+  'unreadable',
+  ...MAILBOX_PROVIDER_STATES,
+])
 
 /** A mailbox as the server answered it, or a failure. An `unreadable` one has only its id and `created_at`. */
 function mailboxOf(answer: Partial<Mailbox> | null): Mailbox {
