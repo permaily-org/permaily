@@ -382,8 +382,8 @@ func (st *step) fetch(w *work) error {
 		return err
 	}
 	defer release()
-	bp := rawBuffers.Get().(*[]byte)
-	defer rawBuffers.Put(bp)
+	bp := st.e.pool.rawBuffer()
+	defer st.e.pool.putRaw(bp)
 	st.budget.importMode(w.adm.listed)
 	got, err := st.source(w).Raw(st.ctx, w.o, *bp)
 	st.budget.importMode(false)
@@ -536,9 +536,7 @@ func (st *step) finishPersons(c *mailboxes.ProviderClaim) error {
 		}
 		st.e.count("person_delete_finished")
 	}
-	st.e.mu.Lock()
-	st.e.personDone[k] = true
-	st.e.mu.Unlock()
+	st.e.rememberPerson(k)
 	return nil
 }
 

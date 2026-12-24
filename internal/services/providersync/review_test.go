@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -492,5 +493,75 @@ func TestF10ABacklogDoesNotHoldTheOtherFolders(t *testing.T) {
 	w.poll(a, id)
 	if !w.stored(a, id, o) {
 		t.Fatalf("new mail waited behind another folder's backlog (%d copies so far)", len(w.messages(id)))
+	}
+}
+
+// F13: a refresh that rotates the refresh token writes the grant, and the
+// step carries the grant it wrote: a second 401 in that step breaks the
+// grant and tells the person (Microsoft rotates at every refresh).
+func TestF13ABreakAfterARotation(t *testing.T) {
+	w, a, _, id := connected(t, contracts.MailboxOutlook)
+	refused := func(rotated string) providerstest.TokenAnswer {
+		return providerstest.TokenAnswer{Refreshed: providers.Refreshed{AccessToken: providers.NewSecret("refused-token"), RefreshToken: providers.NewSecret(rotated), ExpiresAt: start.AddDate(1, 0, 0)}}
+	}
+	w.tokens.answer(refused("M.rotated-1"), refused("M.rotated-2"))
+	w.poll(a, id)
+	g := w.grantOf(a, id)
+	if g.State != mailboxes.GrantBroken || g.BrokenWhy != providers.WhyUnauthorized || len(w.queue.all()) != 1 {
+		t.Fatalf("grant %+v, %d notices, counts %v", g, len(w.queue.all()), a.Counts())
+	}
+}
+
+// F14: a threshold of three counts one outcome in a row: a timeout and then
+// two identity answers break nothing; a third identity answer in a row does.
+func TestF14OneStreakPerOutcome(t *testing.T) {
+	w, a, _, id := connected(t, contracts.MailboxOutlook)
+	w.tokens.answer(
+		providerstest.TokenAnswer{Err: &providers.Failure{Outcome: providers.OutcomeTimeout}},
+		providerstest.TokenAnswer{Err: providers.ErrIdentity},
+		providerstest.TokenAnswer{Err: providers.ErrIdentity},
+		providerstest.TokenAnswer{Err: providers.ErrIdentity},
+	)
+	for i := range 4 {
+		w.poll(a, id)
+		if g := w.grantOf(a, id); (i < 3) != (g.State == mailboxes.GrantOK) {
+			s, _ := a.ScheduleOf(bg, id)
+			t.Fatalf("after %d polls: grant %s, schedule %+v", i+1, g.State, s)
+		}
+		w.clock.Advance(2 * time.Hour)
+	}
+}
+
+// F15: a poll whose next due minute could not be written keeps the due
+// entry it was found by, so the next pass finds the mailbox again instead
+// of waiting for the hourly repair.
+func TestF15ADueEntryIsKeptUntilItsReplacementIsWritten(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	s, err := a.ScheduleOf(bg, id)
+	must(t, err)
+	w.clock.Advance(s.NextDue.Sub(w.clock.Now()))
+	found := providersync.DuePartition(w.clock.Now())
+	if _, err := w.st.Memory.GetEntry(bg, found, id); err != nil {
+		t.Fatalf("no due entry: %v", err)
+	}
+	// The release's due write is the first write to another due minute.
+	var mu sync.Mutex
+	failed := false
+	w.st.Memory.Interrupt = func(ctx context.Context, step store.Step, partition, key string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if step == store.StepEntry && strings.HasPrefix(partition, providersync.PartitionDue) && partition != found && !failed {
+			failed = true
+			return providersynctest.ErrCut
+		}
+		return nil
+	}
+	a.PollNow(bg, id)
+	w.st.Memory.Interrupt = nil
+	if !failed {
+		t.Fatal("no due write")
+	}
+	if _, err := w.st.Memory.GetEntry(bg, found, id); err != nil {
+		t.Fatalf("the due entry the poll was found by is gone, its replacement unwritten: %v", err)
 	}
 }

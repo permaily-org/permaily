@@ -164,6 +164,11 @@ func (e *Engine) release(ctx context.Context, q queued, se *schedEntry, ps *poll
 		return
 	}
 	next := ps.started.Add(PollEvery + jitter(q.mailbox))
+	if ps.outcome == s.LastOutcome {
+		s.Streak++
+	} else {
+		s.Streak = 1
+	}
 	s.LastOutcome = ps.outcome
 	switch ps.outcome {
 	case providers.OutcomeOK, providers.OutcomeReset:
@@ -192,16 +197,20 @@ func (e *Engine) release(ctx context.Context, q queued, se *schedEntry, ps *poll
 		next = s.BackoffUntil
 	}
 	s.NextDue = next
+	dueWritten := true
 	if err := e.putDue(ctx, q.mailbox, next); err != nil {
-		// The schedule still says when: the repair remakes the due minute.
+		// The schedule still says when: the repair remakes the due minute,
+		// and the entry this poll was found by is kept, so the next pass
+		// finds the mailbox again (F15).
 		e.count("due_unwritten")
+		dueWritten = false
 	}
 	if _, err := e.putSchedule(ctx, q.mailbox, &s, se.e.Version); err != nil {
 		// A lease lost or skewed: the other holder's write stands.
 		e.count("release_lost")
 		return
 	}
-	if DuePartition(next) != q.due.Partition {
+	if dueWritten && DuePartition(next) != q.due.Partition {
 		_ = e.cfg.Entries.DeleteEntryAt(ctx, &q.due)
 	}
 	e.count("poll_" + string(ps.outcome))
@@ -430,6 +439,9 @@ func (e *Engine) accessToken(ctx context.Context, st *step, g *mailboxes.Grant, 
 			e.count("grant_write_lost")
 			return providers.Secret{}, false
 		}
+		// The step goes on with the grant it wrote: a break later in the
+		// step is written at that version, not lost to its own write (F13).
+		*g = next
 	}
 	e.mu.Lock()
 	e.tokens[id] = heldToken{token: got.AccessToken, expires: got.ExpiresAt}
@@ -488,9 +500,9 @@ func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, s
 		ps.refreshed = true
 		ps.outcome, ps.failure = providers.OutcomeOK, nil
 		ps.again = true
-	case errors.Is(err, providers.ErrIdentity) && in(providers.OutcomeIdentity) && sched.Failures+1 >= 3:
+	case errors.Is(err, providers.ErrIdentity) && in(providers.OutcomeIdentity) && sched.Streak+1 >= 3:
 		e.breakGrant(ctx, st.box, g, providers.WhyIdentity)
-	case errors.Is(err, providers.ErrForbidden) && in(providers.OutcomeForbidden) && sched.Failures+1 >= 3:
+	case errors.Is(err, providers.ErrForbidden) && in(providers.OutcomeForbidden) && sched.Streak+1 >= 3:
 		e.breakGrant(ctx, st.box, g, providers.WhyForbidden)
 	case errors.Is(err, providers.ErrAuthenticationFailed) && in(providers.OutcomeAuthenticationFailed):
 		e.breakGrant(ctx, st.box, g, providers.WhyLoginFailed)

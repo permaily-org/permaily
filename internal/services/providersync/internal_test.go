@@ -3,6 +3,7 @@ package providersync
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -710,4 +711,36 @@ func mustEntry(t *testing.T, mem *store.Memory, partition, key string) *store.En
 		t.Fatal(err)
 	}
 	return e
+}
+
+// F16: the bodies' buffers are kept by the pool, never more than its raw
+// reservations: a buffer is made only when none is free, and every one
+// made is kept for the next import.
+func TestF16RawBuffersAreBoundedByTheReservations(t *testing.T) {
+	p := NewPool(&manualClock{now: time.Unix(1_800_000_000, 0)})
+	for range 3 {
+		var held []*[]byte
+		for range RawImports {
+			held = append(held, p.rawBuffer())
+		}
+		for _, b := range held {
+			p.putRaw(b)
+		}
+	}
+	if p.RawMade() != RawImports {
+		t.Fatalf("%d buffers made for %d reservations", p.RawMade(), RawImports)
+	}
+}
+
+// F16: the engine's memories of one message (its failed reads, a person's
+// delete finished) are bounded: past memoMax they are forgotten, counted.
+func TestF16TheMemoriesAreBounded(t *testing.T) {
+	e := &Engine{counts: map[string]int64{}, unreadable: map[string]int{}, personDone: map[string]bool{}}
+	for i := range memoMax + 10 {
+		e.readFailed("mbx", providers.Occurrence{Kind: contracts.MailboxGmail, ID: fmt.Sprintf("m%d", i)})
+		e.rememberPerson(fmt.Sprintf("k%d", i))
+	}
+	if len(e.unreadable) > memoMax || len(e.personDone) > memoMax || e.counts["memo_forgotten"] == 0 {
+		t.Fatalf("%d and %d remembered, counts %v", len(e.unreadable), len(e.personDone), e.counts)
+	}
 }

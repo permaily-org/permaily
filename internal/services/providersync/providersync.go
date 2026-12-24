@@ -441,6 +441,9 @@ type Schedule struct {
 	Failures     int                   `json:"failures,omitempty"`
 	LastOK       time.Time             `json:"last_ok,omitzero"`
 	LastOutcome  providers.Outcome     `json:"last_outcome,omitempty"`
+	// Streak is how many polls in a row ended with LastOutcome: the
+	// thresholds of three count one outcome, never a mix (F14).
+	Streak int `json:"streak,omitempty"`
 }
 
 // hexOf says v is lowercase hex of n bytes.
@@ -545,7 +548,7 @@ func (a *Away) Check() error {
 
 // Check says whether s is a schedule its codec writes.
 func (s *Schedule) Check() error {
-	ok := s.V == 1 && s.Kind.FromProvider() && !s.NextDue.IsZero() && s.Failures >= 0 &&
+	ok := s.V == 1 && s.Kind.FromProvider() && !s.NextDue.IsZero() && s.Failures >= 0 && s.Streak >= 0 &&
 		(s.LastOutcome == "" || slices.Contains(providers.Outcomes, s.LastOutcome))
 	if s.Lease != nil {
 		ok = ok && s.Lease.Holder != "" && len(s.Lease.Holder) <= 64 && !s.Lease.Until.IsZero()

@@ -59,11 +59,15 @@ type Pool struct {
 	held  map[Class]int
 	bytes int64
 	wake  chan struct{}
+	// raw are the bodies' buffers free for the next import; rawMade how
+	// many were made.
+	raw     chan *[]byte
+	rawMade int
 }
 
 // NewPool is an empty pool on clock.
 func NewPool(clock Clock) *Pool {
-	return &Pool{clock: clock, held: map[Class]int{}, wake: make(chan struct{})}
+	return &Pool{clock: clock, held: map[Class]int{}, wake: make(chan struct{}), raw: make(chan *[]byte, RawImports)}
 }
 
 // Held is how many reservations of c are held, and the bytes of every
@@ -136,10 +140,36 @@ func (p *Pool) releaser(c Class) func() {
 	}
 }
 
-// rawBuffers are the bodies' buffers, MaxMessageBytes and one byte more,
-// reused across imports: what a raw reservation hands out, a buffer that
-// never grows (Source.Raw writes into it without growing it).
-var rawBuffers = sync.Pool{New: func() any {
+// rawBuffer is a body's buffer, MaxMessageBytes and one byte more, taken
+// under a raw reservation: a free one, or one made when none is free, a
+// buffer that never grows (Source.Raw writes into it without growing it).
+// The pool keeps every buffer it made for the next import, so it holds at
+// most RawImports of them, never more than its reservations (F16; a
+// sync.Pool could keep more, per processor and across collections).
+func (p *Pool) rawBuffer() *[]byte {
+	select {
+	case b := <-p.raw:
+		return b
+	default:
+	}
+	p.mu.Lock()
+	p.rawMade++
+	p.mu.Unlock()
 	b := make([]byte, providers.MaxMessageBytes+1)
 	return &b
-}}
+}
+
+// putRaw gives a body's buffer back; one past RawImports is dropped.
+func (p *Pool) putRaw(b *[]byte) {
+	select {
+	case p.raw <- b:
+	default:
+	}
+}
+
+// RawMade is how many bodies' buffers the pool made.
+func (p *Pool) RawMade() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rawMade
+}

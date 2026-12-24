@@ -386,8 +386,30 @@ func (e *Engine) readFailed(mailbox string, o providers.Occurrence) int {
 	k := mailbox + "\x00" + string(o.Kind) + "\x00" + o.Scope() + "\x00" + o.Identifier()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if _, ok := e.unreadable[k]; !ok && len(e.unreadable) >= memoMax {
+		e.unreadable = map[string]int{}
+		e.counts["memo_forgotten"]++
+	}
 	e.unreadable[k]++
 	return e.unreadable[k]
+}
+
+// memoMax bounds each of the engine's memories of single messages (its
+// failed reads, a person's delete found finished): past it the memory is
+// forgotten whole and counted (F16). Forgetting costs at most a message's
+// wait of RawTriesMax reads more, or one store read more.
+const memoMax = 4096
+
+// rememberPerson remembers that the person's delete of the claim at k
+// needs nothing more in this enclave.
+func (e *Engine) rememberPerson(k string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.personDone[k] && len(e.personDone) >= memoMax {
+		e.personDone = map[string]bool{}
+		e.counts["memo_forgotten"]++
+	}
+	e.personDone[k] = true
 }
 
 // readOK forgets the failed reads of o.
