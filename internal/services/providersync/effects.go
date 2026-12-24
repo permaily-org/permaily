@@ -373,10 +373,16 @@ func (st *step) fetch(w *work) error {
 		// stored; a parent the listing does not place is not terminal).
 		return errWait
 	}
-	if w.adm.gmailBackfill && (got.HistoryID == 0 || got.HistoryID > st.box.GmailBaseline) {
-		// Added or changed after connecting, or not said: the live stream
-		// decides it.
+	if w.adm.gmailBackfill && got.HistoryID > st.box.GmailBaseline {
+		// Added or changed after connecting: the live stream decides it.
 		return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+	}
+	if w.adm.gmailBackfill && got.HistoryID == 0 {
+		// Not said (T94): the live stream brings only what came after the
+		// baseline, so the message is decided by its date under the
+		// admission rule below, as every listed message is; a message
+		// with no date either is skipped and counted (review F4).
+		st.e.count("history_id_missing")
 	}
 	origin := mailboxes.OriginHistory
 	if w.adm.live || (!date.IsZero() && !date.Before(st.box.ConnectedAt)) {

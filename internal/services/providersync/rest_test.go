@@ -865,28 +865,38 @@ func TestMalformedAnswersDecideNothing(t *testing.T) {
 	}
 }
 
-// T41 and T94 (Gmail's backfill): a listed message whose historyId is not
-// given is left to the live stream, never taken as history.
-func TestABackfillLeavesAnUnknownHistoryIDToTheLiveStream(t *testing.T) {
+// T41 and T94 (Gmail's backfill), F4 of the review of #310: a listed
+// message whose historyId is not given is decided by its date under the
+// admission rule, as every listed message is: one from before connecting
+// is history, never left to a live stream that will not bring it; one with
+// no date either is not admitted, and counted as skipped for the person.
+func TestABackfillDecidesAnUnknownHistoryIDByDate(t *testing.T) {
 	w := newWorld(t, contracts.MailboxGmail)
 	w.history = 30
 	a := w.enclave()
 	w.fill()
 	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, -1))
+	undated := w.fake.Add(t, providerstest.Message(2), w.clock.Now().AddDate(0, 0, -2))
 	id := w.connect(a)
 	w.hooks.set(func(h *hooks) {
 		h.raw = func(src providers.Source, ctx ctxT, x providers.Occurrence, buf []byte) (providers.Fetched, error) {
 			f, err := src.Raw(ctx, x, buf)
 			f.HistoryID = 0
+			if x.ID == undated.ID {
+				f.Date = time.Time{}
+			}
 			return f, err
 		}
 	})
 	w.settle(a, id, 3)
-	if w.stored(a, id, o) {
-		t.Fatal("a message with no historyId was taken as history")
+	if !w.stored(a, id, o) {
+		t.Fatalf("a message from before connecting with no historyId was lost: %+v", w.claim(a, id, o))
 	}
-	if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimExcluded {
-		t.Fatalf("claim %+v", c)
+	if w.stored(a, id, undated) {
+		t.Fatal("a message with neither a historyId nor a date was admitted")
+	}
+	if s := readSync(w, a, id); s.Import.Skipped != 1 || s.Import.Stored != 1 {
+		t.Fatalf("counts %+v", s.Import)
 	}
 }
 
