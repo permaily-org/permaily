@@ -116,7 +116,7 @@ type Engine struct {
 	// walkBytes is what the kept walks are estimated to hold, at most
 	// WalkBytes (G10).
 	walkBytes int64
-	work  sync.WaitGroup
+	work      sync.WaitGroup
 }
 
 // heldToken is an access token held in memory, never written anywhere.
