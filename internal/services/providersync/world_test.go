@@ -14,6 +14,8 @@ import (
 	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/keys"
 	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/providers/gmail/gmailtest"
+	"github.com/permaily-org/permaily/internal/providers/imap/imaptest"
 	"github.com/permaily-org/permaily/internal/providers/providerstest"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/services/mailboxes/mailboxestest"
@@ -166,7 +168,9 @@ func (s lazySync) SyncView(ctx context.Context, b inbox.Box, kind contracts.Mail
 // tokens always answers the played provider's access token, valid for a
 // long time, and counts its refreshes.
 type tokens struct {
-	mu    sync.Mutex
+	mu sync.Mutex
+	// token is the access token answered; the fake's when empty.
+	token string
 	n     int
 	err   error
 	queue []providerstest.TokenAnswer
@@ -187,7 +191,11 @@ func (k *tokens) Refresh(ctx context.Context, r providers.Refresh, b providers.B
 	if k.err != nil {
 		return providers.Refreshed{}, k.err
 	}
-	return providers.Refreshed{AccessToken: providers.NewSecret(providerstest.FakeAccessToken), ExpiresAt: start.AddDate(1, 0, 0)}, nil
+	tok := providerstest.FakeAccessToken
+	if k.token != "" {
+		tok = k.token
+	}
+	return providers.Refreshed{AccessToken: providers.NewSecret(tok), ExpiresAt: start.AddDate(1, 0, 0)}, nil
 }
 
 func (k *tokens) count() int {
@@ -279,6 +287,11 @@ type world struct {
 	history int
 	// hooks change what the played provider answers, per method.
 	hooks hooks
+	// real, when set, is a played server and its real adapter, in place of
+	// the fake (real_test.go).
+	real *played
+	// realID is the mailbox a real-adapter test connected.
+	realID string
 }
 
 // hooks are a test's changes to the played provider's answers: each, when
@@ -415,6 +428,10 @@ func (w *world) enclaveWith(change func(*providersync.Config)) *enclave {
 		Reader:    inbox.NewReaderAt(w.st, w.clock.Now),
 		Log:       slog.New(slog.NewJSONHandler(w.logs, nil)),
 	}
+	if w.real != nil {
+		cfg.Adapters[w.kind] = hookedAdapter{Adapter: w.real.adapter, h: &w.hooks}
+		cfg.IMAPHosts = append(cfg.IMAPHosts, providers.IMAPHost{ID: imaptest.HostID, Brand: "Played", Host: imaptest.HostName, FailureDomain: "played"})
+	}
 	if change != nil {
 		change(&cfg)
 	}
@@ -457,6 +474,9 @@ func (w *world) subject() providers.Subject {
 	case contracts.MailboxOutlook:
 		return providers.Subject{Kind: contracts.MailboxOutlook, Tenant: "tid-1", Object: "oid-1"}
 	case contracts.MailboxIMAP:
+		if w.real != nil {
+			return providers.Subject{Kind: contracts.MailboxIMAP, Host: imaptest.HostID, ID: strings.ToLower(imaptest.Username)}
+		}
 		return providers.Subject{Kind: contracts.MailboxIMAP, Host: providerstest.FakeIMAPHost, ID: strings.ToLower(providerstest.FakeIMAPUser)}
 	}
 	return providers.Subject{Kind: contracts.MailboxGmail, ID: "google-sub-1"}
@@ -466,6 +486,10 @@ func (w *world) subject() providers.Subject {
 func (w *world) grant() mailboxes.Grant {
 	switch w.kind {
 	case contracts.MailboxIMAP:
+		if w.real != nil {
+			a := imaptest.Account()
+			return mailboxes.Grant{IMAP: &a, GrantedAt: w.clock.Now()}
+		}
 		return mailboxes.Grant{IMAP: &providers.IMAPAccount{Host: providerstest.FakeIMAPHost, Username: providerstest.FakeIMAPUser, AppPassword: providers.NewSecret(providerstest.FakeAppPassword)}, GrantedAt: w.clock.Now()}
 	case contracts.MailboxOutlook:
 		return mailboxes.Grant{RefreshToken: providers.NewSecret("M.refresh-token"), Scopes: []string{"mail.read"}, GrantedAt: w.clock.Now()}
@@ -483,7 +507,11 @@ func (w *world) connect(e *enclave) string {
 	}
 	if w.kind == contracts.MailboxGmail {
 		n.Baseline = func(context.Context) (uint64, error) {
-			src, err := w.fake.Adapter().Open(bg, w.fake.Credential(), &providerstest.Budget{})
+			adapter, cred := w.fake.Adapter(), w.fake.Credential()
+			if w.real != nil {
+				adapter, cred = w.real.adapter, providers.Credential{Kind: contracts.MailboxGmail, AccessToken: providers.NewSecret(gmailtest.AccessToken)}
+			}
+			src, err := adapter.Open(bg, cred, &providerstest.Budget{})
 			if err != nil {
 				return 0, err
 			}
