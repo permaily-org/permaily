@@ -271,10 +271,43 @@ func Contract(t *testing.T, h Harness) {
 		}
 	})
 
+	// A session lives as long as the context it was opened with (Adapter
+	// .Open): once that ends, every method fails and sends nothing, and an
+	// IMAP mailbox's next session opens; a call's own context ending fails
+	// that call alone.
+	t.Run("a session ends with its opening context", func(t *testing.T) {
+		a, c, m := h.New(t)
+		step, end := context.WithCancel(ctx)
+		s, err := a.Open(step, c, &Budget{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		call, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := s.Live(call, providers.LiveRequest{Scope: m.Scope(), Limit: liveLimit(h.Kind)}); err == nil {
+			t.Fatal("a call with an ended context answered")
+		}
+		if _, err := s.Baseline(ctx, m.Scope()); err != nil {
+			t.Fatalf("the session ended with a call's context: %v", err)
+		}
+		end()
+		before := m.Requests()
+		if _, err := s.Folders(ctx); err == nil || m.Requests() != before {
+			t.Fatalf("the ended session answered: %v", err)
+		}
+		next, err := a.Open(ctx, c, &Budget{})
+		if err != nil {
+			t.Fatalf("the next session: %v", err)
+		}
+		_ = next.Close()
+	})
+
 	// Every method, not only Raw: with its context ended, with the budget
 	// refusing, and after Close, it sends the provider nothing; ended or
-	// closed, it fails. A method that sends nothing at all (Graph's
-	// Baseline, Gmail's Folders) may answer while the budget refuses.
+	// closed, it fails. Only what is documented to send nothing at all
+	// (Graph's Baseline, Gmail's Folders) may answer while the budget
+	// refuses.
 	t.Run("every method: no request when it may not", func(t *testing.T) {
 		for _, way := range []string{"context ended", "budget refuses", "after close"} {
 			t.Run(way, func(t *testing.T) {
@@ -328,7 +361,11 @@ func Contract(t *testing.T, h Harness) {
 					if sent := m.Requests() - before; sent != 0 {
 						t.Errorf("%s, %s: %d requests sent", name, way, sent)
 					}
-					if err == nil && way != "budget refuses" {
+					// Only what is documented to send nothing may answer
+					// while the budget refuses: Graph's Baseline, Gmail's
+					// Folders.
+					sendsNothing := (h.Kind == contracts.MailboxOutlook && name == "Baseline") || (h.Kind == contracts.MailboxGmail && name == "Folders")
+					if err == nil && (way != "budget refuses" || !sendsNothing) {
 						t.Errorf("%s, %s: answered", name, way)
 					}
 					if way == "context ended" && err != nil && !errors.Is(err, context.Canceled) {
