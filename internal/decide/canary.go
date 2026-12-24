@@ -27,7 +27,10 @@ import (
 // every one of their 39 atoms and the probability the re-measure found for
 // each with this prompt version (ADR 0028, "The re-measure"). ADR 0028's
 // pull request 2 measures them again with the enclave's own client before
-// the first release that runs it, and commits what it finds.
+// the first release that runs it, and commits what it finds. When the
+// canary changes and the eval still holds, its values are measured again
+// and released as a new baseline (ADR 0028, "The canary changed
+// (2026-12-24)").
 //
 //go:embed canary.json
 var canaryJSON []byte
