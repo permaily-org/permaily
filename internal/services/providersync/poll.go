@@ -470,9 +470,6 @@ func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, s
 // another version writes nothing: whoever wrote first decided.
 func (e *Engine) breakGrant(ctx context.Context, box mailboxes.ProviderBox, g *mailboxes.Grant, why string) {
 	e.dropToken(box.Box.MailboxID)
-	if g.State == mailboxes.GrantBroken {
-		return
-	}
 	next := *g
 	next.State, next.BrokenAt, next.BreakID, next.BrokenWhy, next.Noticed = mailboxes.GrantBroken, e.now(), random(16), why, false
 	if err := e.cfg.Grants.PutGrant(ctx, box, &next); err != nil {

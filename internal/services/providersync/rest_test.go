@@ -1436,3 +1436,206 @@ func TestTheDueIndexFailing(t *testing.T) {
 		t.Fatal("a due entry without a schedule was kept")
 	}
 }
+
+// More of the engine's refusals, each on its own: a poll whose pages
+// cannot be reserved ends busy; an IMAP failure domain at its two sessions
+// ends a poll busy; an engine without a queue breaks a grant and queues
+// nothing; the repair skips an identifier off its shape and drops the
+// schedule of a mailbox still indexed whose list closed.
+func TestMoreRefusals(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	w.clock.setAuto(false)
+	var held []func()
+	for range providersync.PageReservations {
+		r, err := a.pool.Reserve(bg, providersync.ClassPages)
+		must(t, err)
+		held = append(held, r)
+	}
+	done := pollIn(a, id)
+	for i := 0; i < 50 && len(done) == 0; i++ {
+		time.Sleep(time.Millisecond)
+		w.clock.Advance(time.Second)
+	}
+	if got := <-done; got != providers.OutcomeBusy {
+		t.Fatalf("pages not reserved: %q", got)
+	}
+	for _, r := range held {
+		r()
+	}
+	w.clock.setAuto(true)
+
+	wi, ai, _, idi := imapWorld(t)
+	r1, err := ai.IMAPTrial(bg, providerstest.FakeIMAPHost)
+	must(t, err)
+	r2, err := ai.IMAPTrial(bg, providerstest.FakeIMAPHost)
+	must(t, err)
+	if got := wi.poll(ai, idi); got != providers.OutcomeBusy {
+		t.Fatalf("a failure domain at its sessions: %q", got)
+	}
+	r1()
+	r2()
+
+	wn := newWorld(t, contracts.MailboxGmail)
+	an := wn.enclaveWith(func(c *providersync.Config) { c.Notices = nil })
+	wn.fill()
+	idn := wn.connect(an)
+	wn.tokens.err = providers.ErrInvalidGrant
+	wn.poll(an, idn)
+	if g := wn.grantOf(an, idn); g.State != mailboxes.GrantBroken || g.Noticed {
+		t.Fatalf("grant %+v", g)
+	}
+
+	wr, ar, _, idr := gmailWorld(t)
+	ar2 := wr.enclaveWith(func(c *providersync.Config) {
+		c.Index = func(ctx ctxT, after string, limit int) ([]string, error) {
+			if after == "" {
+				return []string{"not-an-id", idr}, nil
+			}
+			return nil, nil
+		}
+	})
+	// The list closes and the removal stops before ending the mailbox.
+	cut := wr.st.Cut(providersynctest.Match{Step: store.StepRecord, KeyPrefix: "record#mailbox-"})
+	go func() { _ = ar.mb.RemoveAccount(bg, account) }()
+	cut.Wait(t)
+	cut.Fail(errors.New("stopped"))
+	ar2.Repair(bg)
+	if _, err := ar2.ScheduleOf(bg, idr); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("the repair kept the schedule of a mailbox whose list closed")
+	}
+}
+
+// T194's ErrExists: two enclaves find sync missing at once; the second's
+// recreation answers ErrExists, and it reads the other's and goes on.
+func TestTwoEnclavesRemakeSync(t *testing.T) {
+	w, a, b, id := gmailWorld(t)
+	w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	must(t, w.st.Memory.DeleteEntry(bg, inbox.Partition(id), mailboxes.KeySync))
+	// A's recreation waits until B has made it.
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync})
+	done := pollIn(a, id)
+	cut.Wait(t)
+	w.poll(b, id)
+	cut.Release()
+	<-done
+	w.settle(a, id, 4)
+	if s := readSync(w, a, id); s == nil || s.Reconcile != nil {
+		t.Fatalf("sync %+v", s)
+	}
+	if n := len(w.messages(id)); n != 1 {
+		t.Fatalf("%d copies", n)
+	}
+}
+
+// T154: a claim read less than IngestDeadline plus ClockSkew before its
+// expiry gets no transition: its copy expired a day before.
+func TestT154NoTransitionNearExpiry(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	c := w.claim(a, id, o)
+	w.clock.Advance(c.ExpiresAt.Add(providersync.ClaimLifeAfterCopy).Sub(w.clock.Now()) - mailboxes.IngestDeadline)
+	w.fake.Relabel(o, "TRASH")
+	before := w.claim(a, id, o)
+	w.poll(a, id)
+	if after := w.claim(a, id, o); after == nil || after.Version != before.Version {
+		t.Fatalf("a transition near the claim's expiry: %+v → %+v", before, after)
+	}
+}
+
+// Graph: a folder marked gone that is listed again loses its mark; one of
+// two fold# lost resets the other's round too, and its own folder is
+// baselined again.
+func TestGraphFoldersBackAndHalfLost(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	c := w.fake.AddFolder("", "")
+	w.settle(a, id, 2)
+	o := w.fake.AddTo(c, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	var hide atomic.Bool
+	w.hooks.set(func(h *hooks) {
+		h.folders = func(src providers.Source, ctx ctxT) (providers.FolderList, error) {
+			l, err := src.Folders(ctx)
+			if hide.Load() {
+				var keep []providers.Folder
+				for _, f := range l.Folders {
+					if f.ID != c {
+						keep = append(keep, f)
+					}
+				}
+				l.Folders = keep
+			}
+			return l, err
+		}
+	})
+	hide.Store(true)
+	w.poll(a, id)
+	hide.Store(false)
+	w.settle(a, id, 4)
+	if !w.stored(a, id, o) {
+		t.Fatal("a folder hidden for a poll lost its copy")
+	}
+	for _, f := range readFolds(w, a, id) {
+		if f.FolderID == c && f.Role == "gone" {
+			t.Fatal("the mark outlived the folder's return")
+		}
+	}
+	// One fold# lost: a reset, every Graph folder's round started again.
+	for k, f := range readFolds(w, a, id) {
+		if f.FolderID == providerstest.GraphInbox {
+			must(t, w.st.Memory.DeleteEntry(bg, inbox.Partition(id), k))
+		}
+	}
+	w.settle(a, id, 6)
+	if !w.stored(a, id, o) {
+		t.Fatal("a lost fold# led to a deletion")
+	}
+	if s := readSync(w, a, id); s.Reconcile != nil || s.Phase != providersync.PhaseSyncing {
+		t.Fatalf("sync %+v", s)
+	}
+}
+
+// IMAP: a folder that answers not found between its LIST and its EXAMINE
+// is passed for this poll; nothing deleted.
+func TestIMAPAFolderThatAnswersNotFound(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	w.hooks.set(func(h *hooks) {
+		h.live = func(providers.Source, ctxT, providers.LiveRequest) (providers.Page, error) {
+			return providers.Page{}, providers.ErrNotFound
+		}
+	})
+	w.settle(a, id, 2)
+	if !w.stored(a, id, o) {
+		t.Fatal("a folder answering not found deleted a copy")
+	}
+}
+
+// A due minute of an earlier poll whose next one is written goes; the
+// next stays.
+func TestAStaleDueMinute(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	s, _ := a.ScheduleOf(bg, id)
+	stale := store.Entry{Partition: providersync.DuePartition(w.clock.Now()), Key: id}
+	_ = stale
+	// A due minute of now while the schedule says later, the later one there.
+	must(t, a.Unschedule(bg, id))
+	must(t, a.Schedule(bg, id, contracts.MailboxGmail)) // a due minute of now
+	s2, _ := a.ScheduleOf(bg, id)
+	s2.NextDue = w.clock.Now().Add(time.Hour)
+	must(t, a.PutScheduleAt(bg, id, s2))
+	putDue(t, w, a, id, s2.NextDue)
+	s3, _ := a.ScheduleOf(bg, id)
+	s3.NextDue = s2.NextDue
+	must(t, a.PutScheduleAt(bg, id, s3))
+	_ = s
+	passes(false, a)
+	if _, err := w.st.Memory.GetEntry(bg, providersync.DuePartition(w.clock.Now()), id); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("a stale due minute was kept")
+	}
+	if _, err := w.st.Memory.GetEntry(bg, providersync.DuePartition(s2.NextDue), id); err != nil {
+		t.Fatal("the next due minute went")
+	}
+}

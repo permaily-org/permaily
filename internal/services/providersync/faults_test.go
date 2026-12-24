@@ -208,15 +208,18 @@ func sweepRun(t *testing.T, kind contracts.MailboxKind, f *faults) ([]bool, bool
 func TestFaultSweeps(t *testing.T) {
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxIMAP, contracts.MailboxOutlook} {
 		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
 			began := time.Now()
 			golden, twice, _, storeCalls, providerCalls := sweepRun(t, kind, &faults{})
 			t.Logf("%d store calls, %d provider calls, a run takes %v", storeCalls, providerCalls, time.Since(began))
 			if twice {
 				t.Fatal("the fault-free run holds a copy twice")
 			}
-			stride, pstride := max(1, storeCalls/200), 1
+			// Without -short and the race detector every store call has a
+			// deadline passed at it, and every one in 200 fails.
+			stride, lstride, pstride := max(1, storeCalls/200), 1, 1
 			if testing.Short() || raceOn {
-				stride, pstride = max(1, storeCalls/20), max(1, providerCalls/10)
+				stride, lstride, pstride = max(1, storeCalls/20), max(1, storeCalls/20), max(1, providerCalls/10)
 			}
 			check := func(what string, f *faults) {
 				t.Helper()
@@ -236,7 +239,7 @@ func TestFaultSweeps(t *testing.T) {
 					check(fmt.Sprintf("store call %d (%v)", n, err), &faults{store: n, err: err})
 				}
 			}
-			for n := 1; n <= storeCalls; n += stride {
+			for n := 1; n <= storeCalls; n += lstride {
 				check(fmt.Sprintf("deadline at store call %d", n), &faults{store: n, late: true})
 			}
 			for n := 1; n <= providerCalls; n += pstride {

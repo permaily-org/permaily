@@ -698,7 +698,6 @@ type turns struct {
 	turn    int
 	active  [2]bool
 	busy    bool
-	started [2]int
 }
 
 func newTurns(pass, live bool) *turns {
@@ -717,7 +716,6 @@ func (t *turns) take(side int) {
 		t.cond.Wait()
 	}
 	t.busy = true
-	t.started[side]++
 }
 
 func (t *turns) give(side int) {
@@ -736,13 +734,6 @@ func (t *turns) leave(side int) {
 	t.active[side] = false
 	t.turn = 1 - side
 	t.cond.Broadcast()
-}
-
-// Started is how many requests each side started (the pass's, live's).
-func (t *turns) Started() (pass, live int) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.started[sidePass], t.started[sideLive]
 }
 
 // turnSource is a step's Source as one side of turns uses it: each request

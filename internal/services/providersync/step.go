@@ -360,10 +360,9 @@ func (st *step) deleteAway(ent *store.Entry) error {
 // handoff deletes, once this step's end sync write has succeeded, the
 // away# entries it wrote for copies found in a folder included and live
 // (L1, O1).
+//
+// end calls it only after that write succeeded.
 func (st *step) handoff() {
-	if !st.syncOK || st.dirty {
-		return
-	}
 	for _, ent := range st.handoffs {
 		if st.deleteAway(ent) != nil {
 			return
