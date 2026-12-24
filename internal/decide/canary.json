@@ -2,8 +2,8 @@
   "v": 1,
   "prompt_version": "p2-2026-11-15",
   "model": "gpt-6-luna",
-  "measured": "2026-11-15",
-  "measured_by": "the re-measure of ADR 0028 after its design review (prompt p2 on its wire form, the prompt cache off, each message's subject atoms in one call and its message atoms in another, twice, identical)",
+  "measured": "2026-12-24",
+  "measured_by": "the canary's re-measure of ADR 0028 after production's canary changed on 2026-12-24 (prompt p2 on its wire form through the enclave's client, the calls as decide.Plan makes them, the prompt cache off, three times, identical; A10 holds)",
   "tolerance": 0.02,
   "messages": [
     {
@@ -51,7 +51,7 @@
           "var": "subject",
           "op": "about",
           "topic": "bank account activity",
-          "p": 0.0
+          "p": 0.02
         },
         {
           "var": "subject",
@@ -99,7 +99,7 @@
           "var": "message",
           "op": "about",
           "topic": "facturas",
-          "p": 0.95
+          "p": 0.97
         },
         {
           "var": "message",
@@ -153,7 +153,7 @@
           "var": "message",
           "op": "about",
           "topic": "a home address",
-          "p": 0.01
+          "p": 0.0
         },
         {
           "var": "message",
@@ -177,7 +177,7 @@
           "var": "message",
           "op": "mentions",
           "topic": "facturas",
-          "p": 0.99
+          "p": 0.96
         },
         {
           "var": "message",
@@ -207,7 +207,7 @@
           "var": "message",
           "op": "mentions",
           "topic": "bank account activity",
-          "p": 0.7
+          "p": 0.6
         },
         {
           "var": "message",
@@ -231,7 +231,7 @@
           "var": "message",
           "op": "mentions",
           "topic": "a home address",
-          "p": 0.03
+          "p": 0.07
         },
         {
           "var": "message",
@@ -256,13 +256,13 @@
           "var": "subject",
           "op": "about",
           "topic": "invoices",
-          "p": 0.96
+          "p": 1.0
         },
         {
           "var": "subject",
           "op": "about",
           "topic": "facturas",
-          "p": 0.12
+          "p": 0.94
         },
         {
           "var": "subject",
@@ -286,13 +286,13 @@
           "var": "subject",
           "op": "about",
           "topic": "marketing promotions",
-          "p": 0.42
+          "p": 0.45
         },
         {
           "var": "subject",
           "op": "about",
           "topic": "bank account activity",
-          "p": 0.01
+          "p": 0.12
         },
         {
           "var": "subject",
@@ -334,7 +334,7 @@
           "var": "message",
           "op": "about",
           "topic": "invoices",
-          "p": 0.74
+          "p": 0.17
         },
         {
           "var": "message",
@@ -418,7 +418,7 @@
           "var": "message",
           "op": "mentions",
           "topic": "facturas",
-          "p": 1.0
+          "p": 0.88
         },
         {
           "var": "message",
@@ -442,13 +442,13 @@
           "var": "message",
           "op": "mentions",
           "topic": "marketing promotions",
-          "p": 0.01
+          "p": 0.0
         },
         {
           "var": "message",
           "op": "mentions",
           "topic": "bank account activity",
-          "p": 0.02
+          "p": 0.0
         },
         {
           "var": "message",
@@ -484,7 +484,7 @@
           "var": "message",
           "op": "mentions",
           "topic": "a personal message from family or friends",
-          "p": 0.01
+          "p": 0.02
         }
       ]
     },
@@ -527,7 +527,7 @@
           "var": "subject",
           "op": "about",
           "topic": "marketing promotions",
-          "p": 0.9
+          "p": 0.92
         },
         {
           "var": "subject",
@@ -569,7 +569,7 @@
           "var": "subject",
           "op": "about",
           "topic": "a personal message from family or friends",
-          "p": 0.05
+          "p": 0.02
         },
         {
           "var": "message",
@@ -605,115 +605,115 @@
           "var": "message",
           "op": "about",
           "topic": "marketing promotions",
+          "p": 0.96
+        },
+        {
+          "var": "message",
+          "op": "about",
+          "topic": "bank account activity",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "about",
+          "topic": "job offers",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "about",
+          "topic": "medical appointments",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "about",
+          "topic": "travel bookings",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "about",
+          "topic": "a home address",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "about",
+          "topic": "a phone number",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "about",
+          "topic": "a personal message from family or friends",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "mentions",
+          "topic": "invoices",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "mentions",
+          "topic": "facturas",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "mentions",
+          "topic": "package delivery",
+          "p": 0.02
+        },
+        {
+          "var": "message",
+          "op": "mentions",
+          "topic": "password reset",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "mentions",
+          "topic": "sign-in code",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "mentions",
+          "topic": "marketing promotions",
+          "p": 0.98
+        },
+        {
+          "var": "message",
+          "op": "mentions",
+          "topic": "bank account activity",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "mentions",
+          "topic": "job offers",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "mentions",
+          "topic": "medical appointments",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "mentions",
+          "topic": "travel bookings",
+          "p": 0.0
+        },
+        {
+          "var": "message",
+          "op": "mentions",
+          "topic": "a home address",
           "p": 0.95
-        },
-        {
-          "var": "message",
-          "op": "about",
-          "topic": "bank account activity",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "about",
-          "topic": "job offers",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "about",
-          "topic": "medical appointments",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "about",
-          "topic": "travel bookings",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "about",
-          "topic": "a home address",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "about",
-          "topic": "a phone number",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "about",
-          "topic": "a personal message from family or friends",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "mentions",
-          "topic": "invoices",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "mentions",
-          "topic": "facturas",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "mentions",
-          "topic": "package delivery",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "mentions",
-          "topic": "password reset",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "mentions",
-          "topic": "sign-in code",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "mentions",
-          "topic": "marketing promotions",
-          "p": 0.99
-        },
-        {
-          "var": "message",
-          "op": "mentions",
-          "topic": "bank account activity",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "mentions",
-          "topic": "job offers",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "mentions",
-          "topic": "medical appointments",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "mentions",
-          "topic": "travel bookings",
-          "p": 0.0
-        },
-        {
-          "var": "message",
-          "op": "mentions",
-          "topic": "a home address",
-          "p": 0.67
         },
         {
           "var": "message",
@@ -756,13 +756,13 @@
           "var": "subject",
           "op": "about",
           "topic": "password reset",
-          "p": 0.06
+          "p": 0.05
         },
         {
           "var": "subject",
           "op": "about",
           "topic": "sign-in code",
-          "p": 0.21
+          "p": 0.24
         },
         {
           "var": "subject",
@@ -774,7 +774,7 @@
           "var": "subject",
           "op": "about",
           "topic": "bank account activity",
-          "p": 0.71
+          "p": 0.57
         },
         {
           "var": "subject",
@@ -834,7 +834,7 @@
           "var": "message",
           "op": "about",
           "topic": "password reset",
-          "p": 0.18
+          "p": 0.17
         },
         {
           "var": "message",
@@ -852,7 +852,7 @@
           "var": "message",
           "op": "about",
           "topic": "bank account activity",
-          "p": 0.08
+          "p": 0.04
         },
         {
           "var": "message",
@@ -912,7 +912,7 @@
           "var": "message",
           "op": "mentions",
           "topic": "password reset",
-          "p": 0.72
+          "p": 0.88
         },
         {
           "var": "message",
@@ -930,7 +930,7 @@
           "var": "message",
           "op": "mentions",
           "topic": "bank account activity",
-          "p": 0.19
+          "p": 0.14
         },
         {
           "var": "message",
@@ -954,7 +954,7 @@
           "var": "message",
           "op": "mentions",
           "topic": "a home address",
-          "p": 0.02
+          "p": 0.01
         },
         {
           "var": "message",
@@ -966,7 +966,7 @@
           "var": "message",
           "op": "mentions",
           "topic": "a personal message from family or friends",
-          "p": 0.03
+          "p": 0.0
         }
       ]
     }

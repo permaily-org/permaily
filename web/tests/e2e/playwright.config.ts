@@ -1,54 +1,45 @@
 import { defineConfig, devices } from '@playwright/test'
 
-// V63 of ADR 0030: the consent screen in a real browser, against a played vendor. The API is played by the tests
-// (`specs/played.ts`) until the routes of pull request 6 are composed into a dev enclave; the vendor is a small server
-// on another site (127.0.0.1, while the app is on localhost), so the browser arrives at the consent screen by a
-// cross-site navigation, as from a real vendor. Two servers: the app's dev server (`dev`, the flows of consent.spec.ts),
-// and the built app behind the enclave's own router, app host and SPA handler (`production`, production.spec.ts:
-// headers, framing, the paths the server serves, opening a page directly). Chromium only: passkeys are given by its
-// virtual authenticator, which only Chromium has. CI runs both (.github/workflows/ci.yml, `web-e2e`).
-const port = Number(process.env.E2E_APP_PORT ?? 5174)
-const productionPort = Number(process.env.E2E_PRODUCTION_PORT ?? 5175)
+// The web app in real browsers, against a dev enclave (enclave.sh: cmd/permaily-enclave in dev mode, serving the built
+// app with its played providers, vendors and model; every account is made by the tests, its mail read from
+// /dev/outbox). The app is on app.permaily.localhost, which every browser resolves to the loopback address by itself;
+// the vendor is a small server on another site (127.0.0.1), so the browser arrives at the consent screen by a
+// cross-site navigation. Chromium, Firefox and WebKit run every spec; passkeys are given by Chromium's virtual
+// authenticator, which only Chromium has. CI runs them all (.github/workflows/ci.yml, `web-e2e`).
+const enclavePort = Number(process.env.E2E_ENCLAVE_PORT ?? 18443)
+const browsers = (process.env.E2E_BROWSERS ?? 'chromium,firefox,webkit').split(',')
 
 export default defineConfig({
   testDir: 'specs',
   // A flaky test hides a race; fix it instead of retrying.
   retries: 0,
   forbidOnly: true,
+  // One enclave, one outbox: tests run one at a time.
   workers: 1,
   fullyParallel: false,
   timeout: 60_000,
   reporter: process.env.CI ? [['github'], ['list']] : 'list',
   use: {
+    baseURL: `https://app.permaily.localhost:${enclavePort}`,
+    // The dev enclave's certificate is its own.
+    ignoreHTTPSErrors: true,
     trace: 'retain-on-failure',
   },
-  webServer: [
-    {
-      // The app as `bun run dev` serves it, from web/. Its proxy to an enclave is never reached: the tests answer /api.
-      command: `bun run dev --port ${port} --strictPort --host localhost`,
-      cwd: '../..',
-      url: `http://localhost:${port}/`,
-      reuseExistingServer: !process.env.CI,
-      timeout: 120_000,
-    },
-    {
-      // The built app as the enclave serves it (serve.sh, which needs go).
-      command: `./serve.sh ${productionPort}`,
-      url: `http://localhost:${productionPort}/`,
-      reuseExistingServer: !process.env.CI,
-      timeout: 300_000,
-    },
-  ],
-  projects: [
-    {
-      name: 'dev',
-      testMatch: /(consent|rules)\.spec\.ts$/,
-      use: { ...devices['Desktop Chrome'], baseURL: `http://localhost:${port}` },
-    },
-    {
-      name: 'production',
-      testMatch: 'production.spec.ts',
-      use: { ...devices['Desktop Chrome'], baseURL: `http://localhost:${productionPort}` },
-    },
-  ],
+  webServer: {
+    // Builds the app and the dev enclave and runs it, with the played vendors (enclave.sh, which needs go and bun).
+    command: `./enclave.sh ${enclavePort}`,
+    url: `https://app.permaily.localhost:${enclavePort}/`,
+    ignoreHTTPSErrors: true,
+    reuseExistingServer: !process.env.CI,
+    timeout: 300_000,
+  },
+  projects: (
+    [
+      ['chromium', devices['Desktop Chrome']],
+      ['firefox', devices['Desktop Firefox']],
+      ['webkit', devices['Desktop Safari']],
+    ] as const
+  )
+    .filter(([name]) => browsers.includes(name))
+    .map(([name, device]) => ({ name, use: { ...device } })),
 })
