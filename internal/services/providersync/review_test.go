@@ -329,12 +329,15 @@ func without(o providers.Occurrence, p providers.Page) providers.Page {
 	return p
 }
 
-// F5: a live Graph message whose import a cut left importing, then finished
-// by a reconciliation (no listing gives it a date), is still stored as
-// live: its origin is rebuilt from the message's own date.
+// F5 and G8: a live Graph message whose import a cut left importing, then
+// finished by a reconciliation (no listing gives it a date), is still
+// stored as live: its origin is the one its claim stored when the live
+// stream made it, whatever the sender's Date header says.
 func TestF5AReconciliationKeepsALiveOrigin(t *testing.T) {
 	w, a, _, id := graphWorld(t)
-	raw := append([]byte("Date: "+w.clock.Now().Format(time.RFC1123Z)+"\r\n"), providerstest.Message(1)...)
+	// A sender's Date header a year old: what a sender writes is no
+	// origin (G8); the claim's stored one is.
+	raw := append([]byte("Date: "+w.clock.Now().AddDate(-1, 0, 0).Format(time.RFC1123Z)+"\r\n"), providerstest.Message(1)...)
 	o := w.fake.Add(t, raw, w.clock.Now())
 	cut := w.st.Cut(providersynctest.Match{Step: store.StepRaw})
 	done := pollIn(a, id)

@@ -303,6 +303,16 @@ type SeenProvider struct {
 	Folder      string `json:"folder,omitempty"`
 	UIDValidity uint32 `json:"uidvalidity,omitempty"`
 	UID         uint32 `json:"uid,omitempty"`
+	// Origin and Date are what the poller knew of the message when it
+	// claimed it and when it stored it: live or history (as StoredMeta's
+	// Origin), and the provider's date (Gmail's internalDate, Graph's
+	// receivedDateTime, IMAP's INTERNALDATE); stored, never inferred later
+	// (ADR 0042, the second review of #310, G8). Kept says an old IMAP
+	// epoch's copy a reset could not judge stays until its retention or the
+	// person's delete, and nothing checks it again (G2).
+	Origin string    `json:"origin,omitempty"`
+	Date   time.Time `json:"date,omitzero"`
+	Kept   bool      `json:"kept,omitempty"`
 
 	// extra is what a later release wrote that this one does not know
 	// (seen_keep.go).

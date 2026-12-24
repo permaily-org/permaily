@@ -1,10 +1,8 @@
 package providersync
 
 import (
-	"bytes"
 	"encoding/hex"
 	"errors"
-	"net/mail"
 	"slices"
 	"time"
 
@@ -154,7 +152,13 @@ func (st *step) open(w *work) error {
 func (st *step) acquire(w *work) error {
 	imp := st.e.cfg.Importer
 	for range 2 {
-		c, err := imp.Claim(st.ctx, st.box, w.o)
+		// What is known of the message is stored with its claim (G8): the
+		// live stream's origin, the listing's date.
+		origin := ""
+		if w.adm.live {
+			origin = mailboxes.OriginLive
+		}
+		c, err := imp.ClaimAs(st.ctx, st.box, w.o, origin, w.adm.date)
 		switch {
 		case errors.Is(err, inbox.ErrClaimed):
 			return errWait
@@ -269,23 +273,6 @@ func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
 	}
 	w.terminal = true
 	return nil
-}
-
-// headerBytes bounds how much of a message headerDate reads.
-const headerBytes = 64 << 10
-
-// headerDate is a message's Date header, zero when it has none in its
-// first headerBytes or it does not parse.
-func headerDate(raw []byte) time.Time {
-	m, err := mail.ReadMessage(bytes.NewReader(raw[:min(len(raw), headerBytes)]))
-	if err != nil {
-		return time.Time{}
-	}
-	d, err := m.Header.Date()
-	if err != nil {
-		return time.Time{}
-	}
-	return d
 }
 
 // refuse ends an import refused for a reason that is no evidence the
@@ -433,9 +420,9 @@ func (st *step) fetch(w *work) error {
 		class, date, evidence = c, w.adm.date, st.gone(ev)
 		if date.IsZero() && !w.adm.listed {
 			// No listing dated it (a reconciliation or a pass finishing a
-			// stale import): its origin is rebuilt from its own Date
-			// header, which decides nothing else here (F5).
-			date = headerDate(got.Body)
+			// stale import): the date its claim stored (G8, replacing F5's
+			// Date header, which a sender writes).
+			date = w.c.Date
 		}
 	}
 	switch class {
@@ -462,7 +449,8 @@ func (st *step) fetch(w *work) error {
 		st.e.count("history_id_missing")
 	}
 	origin := mailboxes.OriginHistory
-	if w.adm.live || (!date.IsZero() && !date.Before(st.box.ConnectedAt)) {
+	if w.adm.live || w.c.Origin == mailboxes.OriginLive || (!date.IsZero() && !date.Before(st.box.ConnectedAt)) {
+		// The live stream's, now or when the claim was made (G8).
 		origin = mailboxes.OriginLive
 	}
 	if w.adm.listed && !w.adm.live {
@@ -475,7 +463,7 @@ func (st *step) fetch(w *work) error {
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}
 	}
-	err = st.e.cfg.Importer.Import(st.ctx, st.box, w.c, mailboxes.ImportMessage{Raw: got.Body, Origin: origin, CheckedIn: w.nonce})
+	err = st.e.cfg.Importer.Import(st.ctx, st.box, w.c, mailboxes.ImportMessage{Raw: got.Body, Origin: origin, Date: date, CheckedIn: w.nonce})
 	switch {
 	case err == nil:
 		if w.c.State != mailboxes.ClaimStored {

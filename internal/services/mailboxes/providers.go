@@ -309,6 +309,18 @@ type ProviderClaim struct {
 	// the engine asks the provider nothing about it; Allows refuses every
 	// write; Terminal is true.
 	Deleted bool
+	// Origin and Date are what the poller stored of the message (G8): its
+	// origin (OriginLive or OriginHistory; a claim made by the live stream
+	// holds OriginLive from its first write) and its provider date; written
+	// when the claim is made or taken over (ClaimAs) and at its mark
+	// (ImportMessage), kept through every transition. Empty in a claim
+	// written before they were.
+	Origin string
+	Date   time.Time
+	// Kept says an old IMAP epoch's copy that a reset could not judge stays
+	// until its retention or the person's delete, checked by nothing (G2;
+	// Retain).
+	Kept bool
 	// Acquired is what Claim found and did; empty from Read and List.
 	Acquired Acquisition
 	// sealed is the claim's value as read, whose members a later release
@@ -342,8 +354,11 @@ type ClaimWrite struct {
 type ImportMessage struct {
 	// Raw is the message's bytes, in the import's reservation.
 	Raw []byte
-	// Origin is OriginLive or OriginHistory.
+	// Origin is OriginLive or OriginHistory; Date the provider's date of
+	// the message, when the poller knows it. Both are written in the
+	// claim's mark (G8).
 	Origin string
+	Date   time.Time
 	// CheckedIn is the unit's nonce, carried by the claim's terminal write
 	// (stored, or excluded too_complex).
 	CheckedIn string
@@ -375,6 +390,16 @@ type Importer interface {
 	// terminal. Its lifetime is the copy's expiry plus a day (an excluded
 	// one: SeenFor). The cleanup an acquisition owes is Allows'.
 	Claim(ctx context.Context, b ProviderBox, o providers.Occurrence) (*ProviderClaim, error)
+	// ClaimAs is Claim writing what the poller knows of the message when it
+	// claims it (G8): origin ("" when not known yet) and the provider's date
+	// (zero when not known), into a claim it makes or takes over from gone
+	// or excluded; a stale takeover keeps what its first writer wrote,
+	// filling only what was empty.
+	ClaimAs(ctx context.Context, b ProviderBox, o providers.Occurrence, origin string, date time.Time) (*ProviderClaim, error)
+	// Retain marks a stored claim Kept (G2): an old IMAP epoch's copy that
+	// stays, checked by nothing, until its retention or the person's
+	// delete; at c.Version, ErrTransition for a claim not stored.
+	Retain(ctx context.Context, b ProviderBox, c *ProviderClaim) error
 	// Read reads the claim of o as it is, without writing:
 	// store.ErrNotFound when there is none.
 	Read(ctx context.Context, b ProviderBox, o providers.Occurrence) (*ProviderClaim, error)

@@ -2705,3 +2705,75 @@ func TestImportsFinishIn(t *testing.T) {
 		}
 	}
 }
+
+// TestImportsStoreOriginAndDate (G8): what the poller knows of a message is
+// stored with its claim: written by ClaimAs into a claim it makes or takes
+// over fresh, filled only where empty by a stale takeover, replaced by the
+// mark's, kept through every transition; Retain marks a stored claim Kept
+// and refuses any other.
+func TestImportsStoreOriginAndDate(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	day := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+	o := gmailMsg("18f1")
+	cl, err := c.e.Importer().ClaimAs(ctx, b, o, mailboxes.OriginLive, day)
+	if err != nil || cl.Origin != mailboxes.OriginLive || !cl.Date.Equal(day) {
+		t.Fatalf("made: %+v %v", cl, err)
+	}
+	if _, err := c.e.Importer().ClaimAs(ctx, b, gmailMsg("18f9"), "sideways", day); err == nil {
+		t.Fatal("an origin outside its words")
+	}
+	// A stale takeover keeps the first writer's.
+	c.clock.add(mailboxes.ClaimStale)
+	b = c.step(t)
+	taken, err := c.e.Importer().ClaimAs(ctx, b, o, mailboxes.OriginHistory, day.AddDate(0, 0, 1))
+	if err != nil || taken.Acquired != mailboxes.AcquiredStale || taken.Origin != mailboxes.OriginLive || !taken.Date.Equal(day) {
+		t.Fatalf("stale: %+v %v", taken, err)
+	}
+	// The mark's replace them; a transition keeps them.
+	if err := c.e.Importer().Import(ctx, b, taken, mailboxes.ImportMessage{Raw: message("one"), Origin: mailboxes.OriginHistory, Date: day.AddDate(0, 0, 2)}); err != nil {
+		t.Fatal(err)
+	}
+	taken = c.claimState(t, o)
+	if err := c.e.Importer().Transit(ctx, b, taken, mailboxes.ClaimWrite{To: mailboxes.ClaimChecking}); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, o); st.Origin != mailboxes.OriginHistory || !st.Date.Equal(day.AddDate(0, 0, 2)) {
+		t.Fatalf("after its mark and a transition: %+v", st)
+	}
+	if err := c.e.Importer().Retain(ctx, b, taken); !errors.Is(err, mailboxes.ErrTransition) {
+		t.Fatalf("Retain of a claim not stored: %v", err)
+	}
+	if err := c.e.Importer().Transit(ctx, b, taken, mailboxes.ClaimWrite{To: mailboxes.ClaimStored}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.e.Importer().Retain(ctx, b, taken); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, o); !st.Kept || st.State != mailboxes.ClaimStored || st.Origin != mailboxes.OriginHistory {
+		t.Fatalf("retained: %+v", st)
+	}
+	// A fresh takeover (after gone) writes its own and drops Kept.
+	b = c.step(t)
+	gone := gmailMsg("18f2")
+	g, err := c.e.Importer().ClaimAs(ctx, b, gone, mailboxes.OriginLive, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rej, err := g.Rejection(mailboxes.ClaimGone, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.e.Importer().Transit(ctx, b, g, rej); err != nil {
+		t.Fatal(err)
+	}
+	again, err := c.e.Importer().ClaimAs(ctx, b, gone, "", time.Time{})
+	if err != nil || again.Acquired != mailboxes.AcquiredFresh || again.Origin != "" || !again.Date.IsZero() {
+		t.Fatalf("fresh: %+v %v", again, err)
+	}
+	// A deadline passed: nothing retained.
+	c.clock.add(mailboxes.IngestDeadline)
+	if err := c.e.Importer().Retain(ctx, b, taken); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Retain past the deadline: %v", err)
+	}
+}

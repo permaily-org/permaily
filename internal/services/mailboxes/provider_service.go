@@ -522,8 +522,9 @@ func (s *Service) claimKey(b ProviderBox, o providers.Occurrence) (string, error
 	return inbox.KeySeen + k, nil
 }
 
-func seenProvider(o providers.Occurrence) *inbox.SeenProvider {
-	return &inbox.SeenProvider{Kind: string(o.Kind), ID: o.ID, Folder: o.Folder, UIDValidity: o.UIDValidity, UID: o.UID}
+func seenProvider(c *ProviderClaim) *inbox.SeenProvider {
+	o := c.Occurrence
+	return &inbox.SeenProvider{Kind: string(o.Kind), ID: o.ID, Folder: o.Folder, UIDValidity: o.UIDValidity, UID: o.UID, Origin: c.Origin, Date: c.Date, Kept: c.Kept}
 }
 
 func occurrenceOf(p *inbox.SeenProvider) providers.Occurrence {
@@ -543,6 +544,7 @@ func claimOf(e *store.Entry, seen *inbox.SeenEntry) (*ProviderClaim, error) {
 		Occurrence: o, Key: e.Key, Message: seen.Message, ReceivedAt: seen.ReceivedAt, ExpiresAt: seen.ExpiresAt,
 		RetentionDays: seen.RetentionDays, ClaimedAt: seen.ClaimedAt, State: ClaimState(seen.State), ExcludedWhy: seen.ExcludedWhy,
 		CheckedAt: seen.CheckedAt, CheckedIn: seen.CheckedIn, ReconciledIn: seen.ReconciledIn, Deleted: seen.Deleted, Version: e.Version,
+		Origin: seen.Provider.Origin, Date: seen.Provider.Date, Kept: seen.Provider.Kept,
 		sealed: *seen,
 	}, nil
 }
@@ -552,7 +554,7 @@ func seenOf(c *ProviderClaim, storedAt time.Time) inbox.SeenEntry {
 	return c.sealed.Kept(inbox.SeenEntry{
 		Stored: c.State == ClaimStored, Message: c.Message, ReceivedAt: c.ReceivedAt, ExpiresAt: c.ExpiresAt,
 		RetentionDays: c.RetentionDays, ClaimedAt: c.ClaimedAt, StoredAt: storedAt, State: string(c.State),
-		Provider: seenProvider(c.Occurrence), ExcludedWhy: c.ExcludedWhy, CheckedAt: c.CheckedAt, CheckedIn: c.CheckedIn,
+		Provider: seenProvider(c), ExcludedWhy: c.ExcludedWhy, CheckedAt: c.CheckedAt, CheckedIn: c.CheckedIn,
 		ReconciledIn: c.ReconciledIn, Deleted: c.Deleted,
 	})
 }
@@ -611,6 +613,14 @@ func (s *Service) readClaim(ctx context.Context, b ProviderBox, key string) (*Pr
 
 // Claim implements Importer.
 func (s importer) Claim(ctx context.Context, b ProviderBox, o providers.Occurrence) (*ProviderClaim, error) {
+	return s.ClaimAs(ctx, b, o, "", time.Time{})
+}
+
+// ClaimAs implements Importer.
+func (s importer) ClaimAs(ctx context.Context, b ProviderBox, o providers.Occurrence, origin string, date time.Time) (*ProviderClaim, error) {
+	if origin != "" && origin != OriginLive && origin != OriginHistory {
+		return nil, fmt.Errorf("mailboxes: a claim of origin %q", origin)
+	}
 	if err := s.inStep(ctx, b); err != nil {
 		return nil, err
 	}
@@ -622,7 +632,7 @@ func (s importer) Claim(ctx context.Context, b ProviderBox, o providers.Occurren
 		c, e, err := s.readClaim(ctx, b, key)
 		if errors.Is(err, store.ErrNotFound) {
 			now := s.now()
-			c = &ProviderClaim{Occurrence: o, Key: key, State: ClaimImporting}
+			c = &ProviderClaim{Occurrence: o, Key: key, State: ClaimImporting, Origin: origin, Date: date}
 			fresh(c, now, b.RetentionDays)
 			if err := s.putClaim(ctx, b, c, 0, time.Time{}); err == nil {
 				c.Acquired = AcquiredNew
@@ -659,6 +669,7 @@ func (s importer) Claim(ctx context.Context, b ProviderBox, o providers.Occurren
 			// sweep pass an earlier copy left names the new one.
 			c.State = ClaimImporting
 			fresh(c, now, b.RetentionDays)
+			c.Origin, c.Date, c.Kept = origin, date, false
 			c.Acquired = AcquiredFresh
 		case ClaimImporting:
 			if !stale {
@@ -682,6 +693,12 @@ func (s importer) Claim(ctx context.Context, b ProviderBox, o providers.Occurren
 			} else {
 				c.ClaimedAt = now
 				c.Acquired = AcquiredStale
+				if c.Origin == "" {
+					c.Origin = origin
+				}
+				if c.Date.IsZero() {
+					c.Date = date
+				}
 			}
 		case ClaimChecking:
 			if !stale {
@@ -870,6 +887,10 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 	}
 	next := *c
 	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimStored, "", m.CheckedIn, ""
+	next.Origin = m.Origin
+	if !m.Date.IsZero() {
+		next.Date = m.Date
+	}
 	if err := s.putClaim(ctx, b, &next, c.Version, s.now()); errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
 		return ErrMarkLost
 	} else if err != nil {
@@ -961,6 +982,23 @@ func (s *Service) importAuth(ctx context.Context, kind contracts.MailboxKind, ra
 		return nil, true
 	}
 	return auth, false
+}
+
+// Retain implements Importer.
+func (s importer) Retain(ctx context.Context, b ProviderBox, c *ProviderClaim) error {
+	if c.State != ClaimStored || c.Deleted || c.Occurrence.Kind != b.Kind {
+		return ErrTransition
+	}
+	if err := s.inStep(ctx, b); err != nil {
+		return err
+	}
+	next := *c
+	next.Kept = true
+	if err := s.putClaim(ctx, b, &next, c.Version, c.sealed.StoredAt); err != nil {
+		return err
+	}
+	*c = next
+	return nil
 }
 
 // Keep implements Importer.
