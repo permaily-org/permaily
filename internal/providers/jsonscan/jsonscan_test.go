@@ -78,7 +78,11 @@ func TestSkipBounds(t *testing.T) {
 }
 
 // Skipping allocates nothing whatever the value's shape: no answer can make
-// a decoder allocate by what it drops.
+// a decoder allocate by what it drops. runtime.MemStats counts the whole
+// process, the runtime's own background work included, so noise can only
+// add: each shape is measured five times on fresh scanners and the least
+// count is judged, which a decoder that allocates once per value passes
+// none of the times.
 func TestSkipAllocatesNothing(t *testing.T) {
 	for name, in := range map[string]string{
 		"wide":    `[` + strings.TrimSuffix(strings.Repeat(`[],{},"",0,true,null,{"a":[1]},`, 20000), ",") + `]`,
@@ -86,17 +90,21 @@ func TestSkipAllocatesNothing(t *testing.T) {
 		"deep":    strings.Repeat(`[{"a":`, 16) + `"x"` + strings.Repeat(`}]`, 16),
 		"strings": `["` + strings.Repeat(`\u0041\n`, 50000) + `"]`,
 	} {
-		s := New(strings.NewReader(in), 1<<30, errOver, nil)
-		var before, after runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&before)
-		err := s.Skip()
-		runtime.ReadMemStats(&after)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
+		least := ^uint64(0)
+		for range 5 {
+			s := New(strings.NewReader(in), 1<<30, errOver, nil)
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			err := s.Skip()
+			runtime.ReadMemStats(&after)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			least = min(least, after.Mallocs-before.Mallocs)
 		}
-		if n := after.Mallocs - before.Mallocs; n > 4 {
-			t.Errorf("%s: %d allocations", name, n)
+		if least > 4 {
+			t.Errorf("%s: %d allocations at least", name, least)
 		}
 	}
 }

@@ -71,8 +71,8 @@ func TestT35ThePreflightsBounds(t *testing.T) {
 	}
 	// What go-imap's decoder and the preflight could read two ways, or what
 	// nobody asked, is refused: a CR or an LF alone, a line's end inside a
-	// quoted string, a body to a command that asked none or as a quoted
-	// string (which wedges go-imap's client), a FETCH item outside the
+	// quoted string, a body to a command that asked none or as a list or an
+	// atom, a FETCH item outside the
 	// allowlist, a UID past 32 bits.
 	for _, answer := range []string{
 		"* OK hi\n", "* OK hi\rthere\r\n", "* 1 FETCH (FLAGS (\\Seen))\n", "* LIST () \"/\" \"a\r\n",
@@ -84,13 +84,13 @@ func TestT35ThePreflightsBounds(t *testing.T) {
 			t.Errorf("%q: %v", answer, err)
 		}
 	}
-	for _, answer := range []string{"* 1 FETCH (UID 1 BODY[] \"hello\")\r\n", "* 1 FETCH (UID 1 BODY[] (x))\r\n", "* 1 FETCH (UID 1 BODY[] x)\r\n"} {
+	for _, answer := range []string{"* 1 FETCH (UID 1 BODY[] \"a\\x\")\r\n", "* 1 FETCH (UID 1 BODY[] (x))\r\n", "* 1 FETCH (UID 1 BODY[] x)\r\n"} {
 		if err := scan("UID FETCH", true, answer); !errors.Is(err, providers.ErrInvalid) {
 			t.Errorf("a body as %q: %v", answer, err)
 		}
 	}
-	if err := scan("UID FETCH", true, "* 1 FETCH (UID 1 BODY[] NIL MODSEQ (5) FLAGS (\\Seen))\r\n* 2 FETCH (UID 2 INTERNALDATE \"x\" BODY[] {0}\r\n)\r\n"); err != nil {
-		t.Errorf("a body of NIL, and an empty one: %v", err)
+	if err := scan("UID FETCH", true, "* 1 FETCH (UID 1 BODY[] NIL MODSEQ (5) FLAGS (\\Seen))\r\n* 2 FETCH (UID 2 INTERNALDATE \"x\" BODY[] {0}\r\n)\r\n* 3 FETCH (UID 3 BODY[] \"hello\")\r\n"); err != nil {
+		t.Errorf("a body of NIL, an empty one and a quoted one: %v", err)
 	}
 	// A capability list holds atoms only: go-imap's client spins on a
 	// parenthesis in one (found by FuzzWire).

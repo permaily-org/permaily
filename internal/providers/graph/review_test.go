@@ -18,14 +18,21 @@ import (
 	"github.com/permaily-org/permaily/internal/providers/providerstest"
 )
 
-// allocated is what f allocates on the heap, every goroutine counted.
+// allocated is the least f allocates on the heap in three runs, every
+// goroutine counted: runtime.MemStats counts the whole process (the
+// played server's goroutines, the runtime's own work), so noise only adds,
+// and a decoder that allocates past the bound does so every run.
 func allocated(f func()) uint64 {
-	runtime.GC()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	f()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
+	least := ^uint64(0)
+	for range 3 {
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		f()
+		runtime.ReadMemStats(&after)
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
+	return least
 }
 
 // hostilePages are answers inside the 4 MiB wire bound that once made the
