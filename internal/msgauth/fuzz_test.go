@@ -18,6 +18,7 @@ func FuzzPreflight(f *testing.F) {
 		"", "\r\n", "From: a\r\n\r\nbody", "From: a\n continued\n\nbody", " folded first\r\n\r\n", "a\r\r\n\r\nb", "a\rb\n\n",
 		"From: a\r\n\r\n" + strings.Repeat("\r\n", MaxBlankRun/2) + "x", shortLines(MaxHeaderLines) + "\r\n",
 		field("X-Long", MaxHeaderFieldBytes, 78) + "\r\n", h + "\r\n",
+		strings.Repeat("a", MaxHeaderFieldBytes),
 	} {
 		f.Add([]byte(seed))
 	}

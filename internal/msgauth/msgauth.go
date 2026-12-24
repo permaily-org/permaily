@@ -19,18 +19,30 @@ import (
 // MaxSignatures bounds the work per message.
 const MaxSignatures = 5
 
+// NotChecked is the one result DKIM gives forwarded mail past Preflight's
+// bounds, which it does not verify (ADR 0042, "Changed while building pull
+// request 1"). It is a failure like any other: nothing reads it as a pass,
+// and it names no domain.
+const NotChecked = "fail: not checked: the message is too complex to verify"
+
 // LookupTXT resolves TXT records.
 type LookupTXT func(ctx context.Context, name string) ([]string, error)
 
 // DKIM returns an inbox.Authenticator that verifies DKIM signatures of
-// forwarded mail. It hands go-msgauth the message as a bytes.Reader, so a
-// body canonicalizer receives what go-msgauth's reader buffered after the
-// header and then the rest of the body in one write, as it always has (ADR
-// 0042, "Memory", J4 and L7): forwarded mail is not held to Preflight's
-// bounds, and smaller writes would make a canonicalizer rescan an unbounded
-// held run at each one.
+// forwarded mail. A message past Preflight's bounds is not verified: its one
+// result is NotChecked, and it is stored all the same (ADR 0042, "Changed
+// while building pull request 1"). Otherwise it hands go-msgauth the message
+// as a bytes.Reader, so a body canonicalizer receives what go-msgauth's
+// reader buffered after the header and then the rest of the body in one
+// write (through 32 KiB copies of the pipes with several signatures), as it
+// always has ("Memory", J4 and L7): within the bounds that is cheaper in CPU
+// than the 4 KiB writes of imports, and what it holds grows only with the
+// message, which SMTP's admission bounds.
 func DKIM(lookup LookupTXT) inbox.Authenticator {
 	return func(ctx context.Context, raw []byte) []inbox.AuthResult {
+		if Preflight(raw) != nil {
+			return []inbox.AuthResult{{Method: "dkim", Result: NotChecked}}
+		}
 		return verify(ctx, lookup, bytes.NewReader(raw))
 	}
 }
