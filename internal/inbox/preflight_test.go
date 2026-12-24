@@ -41,6 +41,7 @@ func TestPreflightMIME(t *testing.T) {
 		"closing padding": strings.Replace(multipart("b1", 3, 0), "--b1--", "--b1--  ", 1),
 		"no multipart":    "From: a@example.org\r\n\r\n--b1\r\nnot a part\r\n",
 		"no value":        strings.Replace(multipart("b1", 3, 0), `; boundary="b1"`, `; boundary="b1"; note="boundary words"; xboundary=""`, 1),
+		"folded subject":  "From: a@example.org\r\nSubject: a\r\n b\r\n\r\nhi\r\n",
 		"another field":   "From: a@example.org\r\nX-Note: boundary=b1\r\n\r\n" + strings.Repeat("--b1\r\nline\r\n", inbox.MaxMIMEParts),
 	}
 	for name, raw := range ok {
@@ -56,13 +57,15 @@ func TestPreflightMIME(t *testing.T) {
 		"Content-Type: multipart/alternative; boundary=\"inner\"\r\n\r\n" + strings.Repeat("--inner\r\nContent-Type: text/plain\r\n\r\nx\r\n", inbox.MaxMIMEParts) +
 		"--inner--\r\n--outer--\r\n"
 	refused := map[string]string{
-		"one part too many":     multipart("b1", inbox.MaxMIMEParts, 0),
-		"a part's header":       multipart("b1", 2, inbox.MaxHeaderBytes),
-		"nested parts":          nested,
-		"rfc 2231":              strings.Replace(multipart("b1", 3, 0), `boundary="b1"`, `boundary*0="b1"`, 1),
-		"an escaped quote":      strings.Replace(multipart("b1", 3, 0), `boundary="b1"`, `boundary="b\"1"`, 1),
-		"an unterminated quote": strings.Replace(multipart("b1", 3, 0), `boundary="b1"`, `boundary="b1`, 1),
-		"too many boundaries":   "From: a@example.org\r\nContent-Type: multipart/mixed" + strings.Repeat("; boundary=b", inbox.MaxMIMEParts+1) + "\r\n\r\nx\r\n",
+		"one part too many":        multipart("b1", inbox.MaxMIMEParts, 0),
+		"a part's header":          multipart("b1", 2, inbox.MaxHeaderBytes),
+		"nested parts":             nested,
+		"rfc 2231":                 strings.Replace(multipart("b1", 3, 0), `boundary="b1"`, `boundary*0="b1"`, 1),
+		"an escaped quote":         strings.Replace(multipart("b1", 3, 0), `boundary="b1"`, `boundary="b\"1"`, 1),
+		"an unterminated quote":    strings.Replace(multipart("b1", 3, 0), `boundary="b1"`, `boundary="b1`, 1),
+		"a name at the end":        "From: a@example.org\r\nContent-Type: multipart/mixed; boundary\r\n\r\nx\r\n",
+		"an equals before a field": "From: a@example.org\r\nContent-Type: multipart/mixed; boundary=\r\nX-Other: y\r\n\r\nx\r\n",
+		"too many boundaries":      "From: a@example.org\r\nContent-Type: multipart/mixed" + strings.Repeat("; boundary=b", inbox.MaxMIMEParts+1) + "\r\n\r\nx\r\n",
 	}
 	for name, raw := range refused {
 		if err := inbox.PreflightMIME([]byte(raw)); !errors.Is(err, inbox.ErrMIMETooComplex) {
