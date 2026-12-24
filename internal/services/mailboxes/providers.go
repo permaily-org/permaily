@@ -400,14 +400,28 @@ type Importer interface {
 	//
 	// When the preflight refuses m, Import writes c.Rejection(ClaimExcluded,
 	// ExcludedTooComplex) with m.CheckedIn: excluded (terminal) for a claim
-	// acquired new or fresh; for a stale takeover deleting, then Finish,
-	// and only once Finish has removed the earlier writer's parts does it
-	// return ErrTooComplex. When Finish fails, it returns Finish's error:
+	// acquired new or fresh; a stale takeover over an earlier writer's
+	// published copy is kept (Keep: stored over that copy); any other stale
+	// takeover is written deleting, then Finish, and only once Finish has
+	// removed the earlier writer's parts does it return ErrTooComplex (and
+	// ErrTooComplex after a Keep too, c then ClaimStored). When Finish fails, it returns Finish's error:
 	// the claim is deleting, its finish owed to whoever finds it stale
 	// (HeldDeleting), never terminal over a readable item. The engine ends
 	// Raw's ErrTooLarge (ExcludedTooLarge) and ErrNotFound (ClaimGone) the
 	// same way, with Rejection, Transit and, for deleting, Finish.
 	Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m ImportMessage) error
+	// Keep ends a stale importing takeover (c ClaimImporting, acquired
+	// AcquiredStale, at c.Version) whose message was refused for a reason
+	// that is no evidence it is gone: too large, too complex, unreadable,
+	// its date, a place that is not evidence (the review of #310, F1). When
+	// the earlier writer's item is there (every part and the item written,
+	// no deletion mark), the copy stands: the claim is marked ClaimStored
+	// over it with checkedIn, and Keep answers true; later evidence may
+	// still remove it. Otherwise it writes nothing and answers false, and
+	// the claim is ended by its Rejection (deleting, then Finish, which
+	// removes the staged parts). A mark that meets another version is
+	// ErrMarkLost; a claim that is not such a takeover ErrTransition.
+	Keep(ctx context.Context, b ProviderBox, c *ProviderClaim, checkedIn string) (bool, error)
 	// Finish ends a deletion committed at ClaimDeleting: inbox's Delete
 	// (the mark first, then the raw object, the item, txt#, confirm# and
 	// dec#), then the claim written ClaimGone at its deleting version,

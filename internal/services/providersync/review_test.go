@@ -111,3 +111,80 @@ func TestF2TheBackfillLeavesNoUnfinishedClaim(t *testing.T) {
 		t.Fatalf("an importing claim left behind: %+v", w.claim(a, id, o))
 	}
 }
+
+// publishedThenStale leaves a Gmail message's claim importing over a copy
+// its writer published (every part and the item written, the claim's mark
+// cut), and plays the clock past ClaimStale, so the next import is a stale
+// takeover.
+func publishedThenStale(t *testing.T, kind contracts.MailboxKind) (*world, *enclave, string, providers.Occurrence) {
+	t.Helper()
+	w := newWorld(t, kind)
+	w.history = 0
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 3)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2})
+	done := pollIn(a, id)
+	cut.Wait(t)
+	cut.Fail(providersynctest.ErrCut)
+	<-done
+	if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimImporting || len(w.messages(id)) != 1 {
+		t.Fatalf("claim %+v, %d copies: want importing over a published copy", c, len(w.messages(id)))
+	}
+	w.clock.Advance(mailboxes.ClaimStale + time.Second)
+	return w, a, id, o
+}
+
+// F1: a stale importing takeover whose message is then refused for a
+// reason that is no evidence it is gone (too large, unreadable three times)
+// never removes the copy its earlier writer published: the copy stands
+// and the claim is marked stored over it.
+func TestF1ARefusalIsNoDeletion(t *testing.T) {
+	for name, raw := range map[string]func(providers.Source, context.Context, providers.Occurrence, []byte) (providers.Fetched, error){
+		"too large": func(providers.Source, context.Context, providers.Occurrence, []byte) (providers.Fetched, error) {
+			return providers.Fetched{}, providers.ErrTooLarge
+		},
+		"unreadable": func(providers.Source, context.Context, providers.Occurrence, []byte) (providers.Fetched, error) {
+			return providers.Fetched{}, providers.ErrInvalid
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, a, id, o := publishedThenStale(t, contracts.MailboxGmail)
+			w.hooks.set(func(h *hooks) { h.raw = raw })
+			for range 4 {
+				w.poll(a, id)
+				w.clock.Advance(mailboxes.ClaimStale + time.Second)
+			}
+			if !w.stored(a, id, o) || len(w.messages(id)) != 1 {
+				t.Fatalf("claim %+v, %d copies: a refusal removed a published copy", w.claim(a, id, o), len(w.messages(id)))
+			}
+		})
+	}
+}
+
+// F1: accepted evidence still deletes: the stale takeover finds the message
+// in the trash, and the copy goes.
+func TestF1EvidenceStillDeletesAStaleTakeover(t *testing.T) {
+	w, a, id, o := publishedThenStale(t, contracts.MailboxGmail)
+	w.fake.Exclude(t, o)
+	w.settle(a, id, 3)
+	if w.stored(a, id, o) || len(w.messages(id)) != 0 {
+		t.Fatalf("claim %+v, %d copies: evidence did not delete", w.claim(a, id, o), len(w.messages(id)))
+	}
+}
+
+// F1: a Graph stale takeover whose message is now in a child of junk (not
+// evidence, choice 48) keeps the copy its earlier writer published.
+func TestF1AGraphChildOfJunkIsNoDeletion(t *testing.T) {
+	w, a, id, o := publishedThenStale(t, contracts.MailboxOutlook)
+	w.fake.Move(o, w.fake.AddFolder(providerstest.GraphJunk, ""))
+	for range 3 {
+		w.poll(a, id)
+		w.clock.Advance(mailboxes.ClaimStale + time.Second)
+	}
+	if !w.stored(a, id, o) || len(w.messages(id)) != 1 {
+		t.Fatalf("claim %+v, %d copies: a child of junk removed a published copy", w.claim(a, id, o), len(w.messages(id)))
+	}
+}

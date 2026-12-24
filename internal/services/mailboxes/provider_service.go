@@ -890,6 +890,14 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 // readable item. Finish's failure is the answer: the claim is deleting, its
 // finish owed to whoever finds it stale.
 func (s importer) notStored(ctx context.Context, b ProviderBox, c *ProviderClaim, why, nonce string) error {
+	if c.Acquired == AcquiredStale {
+		// A bound is no evidence the message is gone: an earlier writer's
+		// published copy stands (F1).
+		kept, err := s.Keep(ctx, b, c, nonce)
+		if err != nil || kept {
+			return err
+		}
+	}
 	w, err := c.Rejection(ClaimExcluded, why)
 	if err != nil {
 		return err
@@ -953,6 +961,47 @@ func (s *Service) importAuth(ctx context.Context, kind contracts.MailboxKind, ra
 		return nil, true
 	}
 	return auth, false
+}
+
+// Keep implements Importer.
+func (s importer) Keep(ctx context.Context, b ProviderBox, c *ProviderClaim, checkedIn string) (bool, error) {
+	if c.State != ClaimImporting || c.Acquired != AcquiredStale || c.Occurrence.Kind != b.Kind || c.Deleted {
+		return false, ErrTransition
+	}
+	if err := s.nearExpiry(claimExpiry(c)); err != nil {
+		return false, err
+	}
+	// The item is the last part Store writes: there, the copy was
+	// published whole. A deletion mark (a finish or the person's delete
+	// under way) leaves it to that deletion.
+	history, err := s.reader.History(ctx, b.Box, c.Message)
+	if errors.Is(err, contracts.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	gone, err := s.writer.Gone(ctx, b.Box, c.Message)
+	if err != nil || gone {
+		return false, err
+	}
+	// The mark, within the step's deadline, at the version of the
+	// takeover; no fallback (I6).
+	if err := s.inStep(ctx, b); err != nil {
+		return false, err
+	}
+	next := *c
+	next.State, next.ExcludedWhy, next.CheckedAt, next.CheckedIn, next.ReconciledIn = ClaimStored, "", s.now(), checkedIn, ""
+	if err := s.putClaim(ctx, b, &next, c.Version, s.now()); errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+		return false, ErrMarkLost
+	} else if err != nil {
+		return false, err
+	}
+	*c = next
+	if s.cfg.Arrivals != nil && !history {
+		s.cfg.Arrivals.Arrived(b.Box.MailboxID, c.ReceivedAt)
+	}
+	return true, nil
 }
 
 // Finish implements Importer.

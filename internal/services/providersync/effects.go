@@ -229,7 +229,9 @@ func (st *step) finish(w *work) error {
 // reject ends an import that is not stored through the claim's own
 // Rejection: excluded (its place, too_large) or gone for a claim acquired
 // new or fresh; a stale takeover is written deleting and finished, so it
-// never ends terminal over a readable item.
+// never ends terminal over a readable item. Only accepted evidence (a
+// Gmail excluded label, not found, an excluded well-known parent) comes
+// here for a stale takeover; every other refusal goes through refuse.
 func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
 	imp := st.e.cfg.Importer
 	cw, err := w.c.Rejection(to, why)
@@ -250,6 +252,30 @@ func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
 	}
 	w.terminal = true
 	return nil
+}
+
+// refuse ends an import refused for a reason that is no evidence the
+// message is gone (too large, too complex, unreadable, its date, a place
+// that is not evidence; review of #310, F1): a stale takeover keeps the
+// copy an earlier writer published, marked stored over it
+// (Importer.Keep), and later evidence may still remove it; one that holds
+// only staged parts, or a claim acquired new or fresh, is ended by its
+// Rejection as reject does.
+func (st *step) refuse(w *work, to mailboxes.ClaimState, why string) error {
+	if w.c != nil && w.c.Acquired == mailboxes.AcquiredStale && w.c.State == mailboxes.ClaimImporting {
+		kept, err := st.e.cfg.Importer.Keep(st.ctx, st.box, w.c, w.nonce)
+		switch {
+		case errors.Is(err, mailboxes.ErrMarkLost):
+			return errWait
+		case err != nil:
+			return st.refused(w, err)
+		case kept:
+			st.e.count("stale_kept")
+			w.terminal = true
+			return nil
+		}
+	}
+	return st.reject(w, to, why)
 }
 
 // RawTriesMax is how many reads of one message in a row may answer
@@ -275,7 +301,7 @@ func (st *step) unreadable(w *work) error {
 		st.note(func(s *SyncState) { s.TooComplex++ })
 	}
 	st.e.count("unreadable")
-	return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooComplex)
+	return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooComplex)
 }
 
 // notFoundAtImport ends an import the provider answered does not exist:
@@ -321,8 +347,11 @@ func (st *step) fetch(w *work) error {
 		switch {
 		case ev.Fact == providers.FactNotFound:
 			return st.notFoundAtImport(w)
-		case class == providers.ClassExcluded:
+		case class == providers.ClassExcluded && st.gone(ev):
 			return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+		case class == providers.ClassExcluded:
+			// A child of junk, say: excluded, but no evidence (choice 48).
+			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		case class != providers.ClassIncluded:
 			return errWait
 		}
@@ -342,7 +371,7 @@ func (st *step) fetch(w *work) error {
 		return st.notFoundAtImport(w)
 	case errors.Is(err, providers.ErrTooLarge):
 		st.note(func(s *SyncState) { s.TooLarge++ })
-		return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
+		return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
 	case errors.Is(err, providers.ErrInvalid), err == nil && len(got.Body) == 0 && w.size != 0:
 		// An answer outside its shape, or an empty body where the listing
 		// said there was one: never stored, never terminal by itself.
@@ -353,6 +382,10 @@ func (st *step) fetch(w *work) error {
 	st.e.readOK(st.id(), w.o)
 	class := got.Class
 	date := got.Date
+	// Gmail's labels in the answer are evidence (an excluded label); an
+	// IMAP folder's class is not, nor a Graph parent below an excluded
+	// well-known folder (choice 48).
+	evidence := st.kind == contracts.MailboxGmail
 	if st.kind == contracts.MailboxOutlook {
 		// The parent after the body and before Store.
 		ev, c, err := st.graphParent(w)
@@ -362,10 +395,13 @@ func (st *step) fetch(w *work) error {
 		if ev.Fact == providers.FactNotFound {
 			return st.notFoundAtImport(w)
 		}
-		class, date = c, w.adm.date
+		class, date, evidence = c, w.adm.date, st.gone(ev)
 	}
 	switch class {
 	case providers.ClassExcluded:
+		if !evidence {
+			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+		}
 		return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 	case providers.ClassIncluded:
 	default:
@@ -375,7 +411,7 @@ func (st *step) fetch(w *work) error {
 	}
 	if w.adm.gmailBackfill && got.HistoryID > st.box.GmailBaseline {
 		// Added or changed after connecting: the live stream decides it.
-		return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+		return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 	}
 	if w.adm.gmailBackfill && got.HistoryID == 0 {
 		// Not said (T94): the live stream brings only what came after the
@@ -391,11 +427,11 @@ func (st *step) fetch(w *work) error {
 	if w.adm.listed && !w.adm.live {
 		if !st.admitted(date) {
 			st.note(func(s *SyncState) { s.Import.Skipped++ })
-			return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}
 		if date.Before(st.box.ConnectedAt.Add(-ConnectMargin)) && !w.adm.reset && !st.historyOpen() {
 			st.note(func(s *SyncState) { s.Import.Skipped++ })
-			return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}
 	}
 	err = st.e.cfg.Importer.Import(st.ctx, st.box, w.c, mailboxes.ImportMessage{Raw: got.Body, Origin: origin, CheckedIn: w.nonce})
@@ -411,12 +447,17 @@ func (st *step) fetch(w *work) error {
 		w.terminal = true
 		st.e.count("stored")
 		return nil
-	case errors.Is(err, mailboxes.ErrTooComplex):
-		st.note(func(s *SyncState) { s.TooComplex++ })
-		w.terminal = true
-		return nil
-	case errors.Is(err, providers.ErrTooLarge):
-		st.note(func(s *SyncState) { s.TooLarge++ })
+	case errors.Is(err, mailboxes.ErrTooComplex), errors.Is(err, providers.ErrTooLarge):
+		// Refused by the preflight or its bound; a stale takeover over an
+		// earlier writer's published copy keeps it, stored (F1), and the
+		// person is not told it could not be copied.
+		if w.c.State != mailboxes.ClaimStored {
+			if errors.Is(err, providers.ErrTooLarge) {
+				st.note(func(s *SyncState) { s.TooLarge++ })
+			} else {
+				st.note(func(s *SyncState) { s.TooComplex++ })
+			}
+		}
 		w.terminal = true
 		return nil
 	case errors.Is(err, mailboxes.ErrImportBusy):
