@@ -615,4 +615,7 @@ func TestAClaimIsKeptWhole(t *testing.T) {
 	if err := json.Unmarshal([]byte(`"not a claim"`), &bad); err == nil {
 		t.Fatal("a claim read from a string")
 	}
+	if err := json.Unmarshal([]byte(`{"provider":"not an occurrence"}`), &bad); err == nil {
+		t.Fatal("an occurrence read from a string")
+	}
 }

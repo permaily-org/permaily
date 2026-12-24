@@ -38,9 +38,7 @@ var (
 // not hold, compared without regard to case.
 func unknownMembers(data []byte, names map[string]bool) map[string]json.RawMessage {
 	var all map[string]json.RawMessage
-	if json.Unmarshal(data, &all) != nil {
-		return nil
-	}
+	_ = json.Unmarshal(data, &all) // data decoded as the struct already: an object
 	var out map[string]json.RawMessage
 	for k, v := range all {
 		known := false
@@ -65,10 +63,8 @@ func withMembers(out []byte, extra map[string]json.RawMessage) ([]byte, error) {
 	if len(extra) == 0 {
 		return out, nil
 	}
-	var all map[string]json.RawMessage
-	if err := json.Unmarshal(out, &all); err != nil {
-		return nil, err
-	}
+	all := map[string]json.RawMessage{}
+	_ = json.Unmarshal(out, &all) // out is the struct's own encoding: an object
 	for k, v := range extra {
 		if _, ok := all[k]; !ok {
 			all[k] = v

@@ -3,6 +3,9 @@ package mailboxes_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -329,5 +332,41 @@ func TestImportRefusesBoundariesTheParserReadsAcrossFolds(t *testing.T) {
 				t.Fatal("stored")
 			}
 		})
+	}
+}
+
+// The re-review of #306 (P2): ordinary mail is stored. An attachment named
+// in RFC 2231 form, and every message of the inbox's real-shaped corpus,
+// are imported whole, not refused as too complex.
+func TestImportStoresOrdinaryMail(t *testing.T) {
+	invoice := "From: a@example.org\r\nSubject: factura\r\nContent-Type: multipart/mixed; boundary=b1\r\n\r\n--b1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nadjunta\r\n" +
+		"--b1\r\nContent-Type: application/pdf; name*=utf-8''factura-%C3%B1.pdf\r\nContent-Disposition: attachment; filename*=utf-8''factura-%C3%B1.pdf\r\n\r\nJVBERi0=\r\n--b1--\r\n"
+	messages := map[string][]byte{"rfc 2231 attachment": []byte(invoice)}
+	files, err := filepath.Glob("../../inbox/testdata/mail/*.eml")
+	if err != nil || len(files) < 12 {
+		t.Fatalf("the corpus: %d files, %v", len(files), err)
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages[filepath.Base(f)] = raw
+	}
+	c := newClaims(t)
+	b := c.step(t)
+	n := 0
+	for name, raw := range messages {
+		n++
+		cl, err := c.e.Importer().Claim(ctx, b, gmailMsg(fmt.Sprintf("18c%d", n)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.e.Importer().Import(ctx, b, cl, mailboxes.ImportMessage{Raw: raw, Origin: mailboxes.OriginLive}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if got := len(c.ids()); got != len(messages) {
+		t.Fatalf("%d of %d stored", got, len(messages))
 	}
 }

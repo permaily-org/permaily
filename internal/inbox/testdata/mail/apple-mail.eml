@@ -1,0 +1,38 @@
+From: Bea <bea@icloud.example>
+Content-Type: multipart/alternative;
+	boundary="Apple-Mail=_3F2C9E4B-1D2A-4C6E-9B1F-2A7D8E5C4B3A"
+Mime-Version: 1.0 (Mac OS X Mail 16.0 \(3774.600.62\))
+Subject: Fotos
+Date: Wed, 25 Nov 2026 18:01:44 +0100
+Message-Id: <5B1E0C2A-7F3D-4A8B-9C6E-1D2F3A4B5C6D@icloud.example>
+To: me@example.org
+
+--Apple-Mail=_3F2C9E4B-1D2A-4C6E-9B1F-2A7D8E5C4B3A
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/plain;
+	charset=utf-8
+
+Te mando las fotos del s=C3=A1bado.
+
+--Apple-Mail=_3F2C9E4B-1D2A-4C6E-9B1F-2A7D8E5C4B3A
+Content-Type: multipart/mixed;
+	boundary="Apple-Mail=_8A7B6C5D-4E3F-2A1B-0C9D-8E7F6A5B4C3D"
+
+--Apple-Mail=_8A7B6C5D-4E3F-2A1B-0C9D-8E7F6A5B4C3D
+Content-Transfer-Encoding: 7bit
+Content-Type: text/html;
+	charset=us-ascii
+
+<html><body>Te mando las fotos.</body></html>
+--Apple-Mail=_8A7B6C5D-4E3F-2A1B-0C9D-8E7F6A5B4C3D
+Content-Disposition: inline;
+	filename*=utf-8''S%C3%A1bado.jpeg
+Content-Type: image/jpeg;
+	x-unix-mode=0644;
+	name*=utf-8''S%C3%A1bado.jpeg
+Content-Transfer-Encoding: base64
+
+/9j/4AAQSkZJRgABAQ==
+--Apple-Mail=_8A7B6C5D-4E3F-2A1B-0C9D-8E7F6A5B4C3D--
+
+--Apple-Mail=_3F2C9E4B-1D2A-4C6E-9B1F-2A7D8E5C4B3A--

@@ -1,6 +1,8 @@
 package inbox_test
 
 import (
+	"bytes"
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -61,6 +63,8 @@ func TestPreflightMIMEAgreesWithTheParser(t *testing.T) {
 		"upper case":            "CONTENT-TYPE: MULTIPART/MIXED; BOUNDARY=\"b1\"",
 		"parameters unreadable": "Content-Type: multipart/mixed; boundary=b1; boundary=b2",
 		"nbsp before equals":    "Content-Type: multipart/mixed; boundary\u00a0=b1",
+		"nbsp before the name":  "Content-Type: multipart/mixed; \u00a0boundary=b1",
+		"nbsp after equals":     "Content-Type: multipart/mixed; boundary=\u00a0b1",
 	} {
 		raw := []byte(bigPart(ct))
 		_, _, h := inbox.ParserMIME(raw)
@@ -132,6 +136,18 @@ func FuzzPreflightMIME(f *testing.F) {
 		if len(raw) > 1<<20 {
 			return
 		}
-		agreesWithTheParser(t, raw)
+		if agreesWithTheParser(t, raw) {
+			return
+		}
+		// The acceptance side: a message the parser reads cleanly and
+		// within the bounds is refused only over a boundary (the exceptions
+		// of TestPreflightMIMEExceptions, E1 to E7), never for anything
+		// else it holds.
+		p := inbox.Parse(context.Background(), raw)
+		_, parts, maxHeader := inbox.ParserMIME(raw)
+		if !p.Meta.Partial && !p.Meta.Unparsed && parts <= inbox.MaxMIMEParts && maxHeader <= inbox.MaxHeaderBytes &&
+			!bytes.Contains(bytes.ToLower(raw), []byte("boundary")) {
+			t.Fatalf("refused a message the parser reads cleanly, with no boundary in it:\n%q", clip(raw))
+		}
 	})
 }
