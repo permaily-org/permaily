@@ -47,6 +47,22 @@ var defaultEgress = []string{
 	"graph.facebook.com:443",        // Meta: the code for an access token, and who holds it
 	"login.microsoftonline.com:443", // Microsoft: the code for an ID token, and the keys it is signed with
 	"api.openai.com:443",            // the model (ADR 0028): internal/decide/openai's Hosts()
+	// Mail from providers (ADR 0042, Egress): the destinations of
+	// internal/providers/egress's Policy, which the enclave enforces before
+	// it connects; this list is defence in depth. Google's tokens and keys
+	// are above. Microsoft's rows (Graph) join with Outlook's release only
+	// (decision 18); login.microsoftonline.com is above, for signing in.
+	"gmail.googleapis.com:443", // the Gmail API
+	// The closed list of IMAP hosts (internal/providers/imap), on 993 only.
+	"imap.mail.yahoo.com:993",
+	"imap.aol.com:993",
+	"imap.mail.me.com:993",
+	"imap.fastmail.com:993",
+	"imap.gmx.com:993",
+	"imap.gmx.net:993",
+	"imap.zoho.com:993",
+	"imap.zoho.eu:993",
+	"imappro.zoho.com:993",
 }
 
 func uint32Flag(dst *uint32) func(string) error {
