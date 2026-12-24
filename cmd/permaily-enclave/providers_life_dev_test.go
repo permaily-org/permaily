@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -409,14 +411,18 @@ func TestT54EveryKindsLife(t *testing.T) {
 		kind    contracts.MailboxKind
 		add     func(subject string, at time.Time) providers.Occurrence
 		del     func(o providers.Occurrence)
+		move    func(o providers.Occurrence)
 		connect func(again string) string
 		brk     func() (heal func())
 	}
 	lives := []kindLife{
 		{
 			kind: contracts.MailboxGmail,
-			add:  func(s string, at time.Time) providers.Occurrence { return w.gm.Add(t, rawMail(s, "Text of "+s, at), at) },
+			add: func(s string, at time.Time) providers.Occurrence {
+				return w.gm.Add(t, rawMail(s, "Text of "+s, at), at)
+			},
 			del:  func(o providers.Occurrence) { w.gm.Delete(t, o) },
+			move: func(o providers.Occurrence) { w.gm.Exclude(t, o) },
 			connect: func(again string) string {
 				return pw.connectOAuth(t, w, ana, contracts.MailboxGmail, w.google, again)
 			},
@@ -435,7 +441,8 @@ func TestT54EveryKindsLife(t *testing.T) {
 			add: func(s string, at time.Time) providers.Occurrence {
 				return w.im.AddTo("INBOX", rawMail(s, "Text of "+s, at), at)
 			},
-			del: func(o providers.Occurrence) { w.im.Expunge(o) },
+			del:  func(o providers.Occurrence) { w.im.Expunge(o) },
+			move: func(o providers.Occurrence) { w.im.Exclude(t, o) },
 			connect: func(again string) string {
 				if again != "" {
 					var m contracts.Mailbox
@@ -462,7 +469,8 @@ func TestT54EveryKindsLife(t *testing.T) {
 			add: func(s string, at time.Time) providers.Occurrence {
 				return providers.Occurrence{Kind: contracts.MailboxOutlook, ID: w.gr.Deliver("inbox", at, rawMail(s, "Text of "+s, at))}
 			},
-			del: func(o providers.Occurrence) { w.gr.Purge(o.ID) },
+			del:  func(o providers.Occurrence) { w.gr.Purge(o.ID) },
+			move: func(o providers.Occurrence) { w.gr.Exclude(t, o) },
 			connect: func(again string) string {
 				return pw.connectOAuth(t, w, ana, contracts.MailboxOutlook, w.msft, again)
 			},
@@ -509,6 +517,11 @@ func TestT54EveryKindsLife(t *testing.T) {
 			// A deletion at the provider is mirrored.
 			l.del(first)
 			pw.until(t, 30, "a deletion mirrored", func() bool { _, ok := pw.messages(ana, id)["Heron "+string(l.kind)+" first"]; return !ok })
+			// A move into spam is mirrored as a deletion (choice 4).
+			spam := l.add("Heron "+string(l.kind)+" spam", devClock())
+			pw.until(t, 6, "the message to move copied", has("Heron "+string(l.kind)+" spam"))
+			l.move(spam)
+			pw.until(t, 30, "a move mirrored", func() bool { _, ok := pw.messages(ana, id)["Heron "+string(l.kind)+" spam"]; return !ok })
 			// The person's own deletion holds: not copied again.
 			msg := pw.messages(ana, id)["Heron "+string(l.kind)+" second"]
 			if a := pw.call(ana, "DELETE", "/api/v1/mailboxes/"+id+"/messages/"+msg, ""); a.code >= 300 {
@@ -584,5 +597,183 @@ func TestT54EveryKindsLife(t *testing.T) {
 		if strings.Contains(out, secret) {
 			t.Fatalf("the log holds %q", secret)
 		}
+	}
+}
+
+// T68 (ADR 0042, E2), as far as it goes without a staging instance: an
+// open image's Gmail and IMAP mailboxes, imported; a rollback to the
+// dormant image over the same storage, which composes no engine, polls and
+// connects nothing and reaches no provider, while the person still lists,
+// reads, downloads and deletes their copies; then forward again to an open
+// image, whose engine goes on from where the first left: nothing lost or
+// rewritten, the copy deleted while dormant not copied again, new mail
+// copied.
+func TestT68RollbackAndForward(t *testing.T) {
+	w := newPlayedWorld(t)
+	a := w.start(t, nil, w.lifeProviders())
+	w.setSecrets(t, a, false)
+	w.auth.Redirect = fmt.Sprintf("https://app.permaily.test:%d%s", a.cfg.port, httpapi.MailConnectCallback)
+	ana, _ := a.signUp("ana@example.org")
+	at := devClock().Add(-3 * 24 * time.Hour)
+	w.gm.Add(t, rawMail("Kept gmail", "kept", at), at)
+	w.gm.Add(t, rawMail("Deleted gmail", "deleted while dormant", at), at)
+	w.im.AddTo("INBOX", rawMail("Kept imap", "kept", at), at)
+	gmailBox := a.connectOAuth(t, w, ana, contracts.MailboxGmail, w.google, "")
+	var imapBox contracts.Mailbox
+	a.decode(a.call(ana, "POST", "/api/v1/mailboxes/connect/imap",
+		`{"host":"fastmail","username":"`+imaptest.Username+`","app_password":"`+imaptest.Password+`","history_days":30,"label":"imap"}`), 201, &imapBox)
+	a.until(t, 12, "both imported", func() bool {
+		return len(a.messages(ana, gmailBox)) == 2 && len(a.messages(ana, imapBox.ID)) == 1
+	})
+	before := map[string]map[string]string{gmailBox: a.messages(ana, gmailBox), imapBox.ID: a.messages(ana, imapBox.ID)}
+
+	d := startProviders(t, a.shared, imageProviders(t), nil)
+	if d.p.providers.sync != nil {
+		t.Fatal("the dormant image composed an engine")
+	}
+	del := before[gmailBox]["Deleted gmail"]
+	if r := d.call(ana, "DELETE", "/api/v1/mailboxes/"+gmailBox+"/messages/"+del, ""); r.code >= 300 {
+		t.Fatalf("delete while dormant: %d %s", r.code, r.body)
+	}
+	for _, id := range []string{gmailBox, imapBox.ID} {
+		if st := d.mailboxState(ana, id); st != contracts.MailboxProviderOff {
+			t.Errorf("%s while dormant: %s", id, st)
+		}
+		for _, m := range d.messages(ana, id) {
+			if r := d.call(ana, "GET", "/api/v1/mailboxes/"+id+"/messages/"+m+"/raw", ""); r.code != 200 {
+				t.Errorf("a download while dormant: %d", r.code)
+			}
+		}
+	}
+	if r := d.call(ana, "POST", "/api/v1/mailboxes/connect/start", `{"provider":"gmail","history_days":30,"label":"x"}`); !strings.Contains(r.body, "providers_closed") {
+		t.Fatalf("connecting while dormant: %s", r.body)
+	}
+	if d.dials.count() != 0 {
+		t.Fatalf("the dormant image dialled %d times", d.dials.count())
+	}
+
+	b := w.start(t, a.shared, w.lifeProviders())
+	now := devClock()
+	w.gm.Add(t, rawMail("After gmail", "after", now), now)
+	w.im.AddTo("INBOX", rawMail("After imap", "after", now), now)
+	b.until(t, 12, "new mail copied after going forward", func() bool {
+		_, g := b.messages(ana, gmailBox)["After gmail"]
+		_, i := b.messages(ana, imapBox.ID)["After imap"]
+		return g && i
+	})
+	for i := 0; i < 3; i++ {
+		b.poll(t)
+	}
+	after := map[string]map[string]string{gmailBox: b.messages(ana, gmailBox), imapBox.ID: b.messages(ana, imapBox.ID)}
+	if _, ok := after[gmailBox]["Deleted gmail"]; ok {
+		t.Fatal("the copy deleted while dormant was copied again")
+	}
+	if after[gmailBox]["Kept gmail"] != before[gmailBox]["Kept gmail"] || after[imapBox.ID]["Kept imap"] != before[imapBox.ID]["Kept imap"] {
+		t.Fatalf("a copy was lost or rewritten: %v, before %v", after, before)
+	}
+}
+
+// bigMail is a message of about size bytes of text.
+func bigMail(subject string, size int, at time.Time) []byte {
+	line := strings.Repeat("The osprey ledger, line of text. ", 2) + "\r\n"
+	var b strings.Builder
+	b.WriteString("From: Kestrel <kestrel@played.example>\r\nTo: osprey@played.example\r\nSubject: " + subject +
+		"\r\nDate: " + at.Format(time.RFC1123Z) + "\r\nContent-Type: text/plain\r\n\r\n")
+	for b.Len() < size {
+		b.WriteString(line)
+	}
+	return []byte(b.String())
+}
+
+// T146 and T81, as far as they go on this machine (the enclave's own
+// figures come from staging): the composed service's heap while two raw
+// imports of 20 MiB (a Gmail mailbox and an IMAP one, of two accounts, so
+// both run at once) are read through the real egress and stored beside an
+// SMTP delivery of 20 MiB, sampled every 5 ms; its growth over the idle
+// heap stays within what the record sizes for them: two raw imports' class
+// (73 MiB each), a poll's pages for each (16 MiB), and a held message's
+// three times its size (ADR 0026, "Admission"), with what the played
+// servers in the same process hold to answer them.
+func TestT146ThePeakThroughTheComposedImage(t *testing.T) {
+	const size = 20 << 20
+	w := newPlayedWorld(t)
+	pw := w.start(t, nil, w.lifeProviders())
+	w.setSecrets(t, pw, false)
+	w.auth.Redirect = fmt.Sprintf("https://app.permaily.test:%d%s", pw.cfg.port, httpapi.MailConnectCallback)
+	ana, _ := pw.signUp("ana@example.org")
+	bea, _ := pw.signUp("bea@example.org")
+	at := devClock().Add(-2 * 24 * time.Hour)
+	w.gm.Add(t, bigMail("Big gmail", size, at), at)
+	w.im.AddTo("INBOX", bigMail("Big imap", size, at), at)
+	var fwd contracts.Mailbox
+	pw.decode(pw.call(ana, "POST", "/api/v1/mailboxes", `{"label":"Forwarded"}`), 201, &fwd)
+	gmailBox := pw.connectOAuth(t, w, ana, contracts.MailboxGmail, w.google, "")
+	var imapBox contracts.Mailbox
+	pw.decode(pw.call(bea, "POST", "/api/v1/mailboxes/connect/imap",
+		`{"host":"fastmail","username":"`+imaptest.Username+`","app_password":"`+imaptest.Password+`","history_days":30,"label":"imap"}`), 201, &imapBox)
+
+	forwarded := string(bigMail("Big forwarded", size, devClock()))
+	// What is live, not what waits for a collection: the collector runs
+	// at a tenth of the heap's growth meanwhile, as GOMEMLIMIT makes it run
+	// near the image's bound.
+	defer debug.SetGCPercent(debug.SetGCPercent(10))
+	runtime.GC()
+	var base runtime.MemStats
+	runtime.ReadMemStats(&base)
+	var peak atomic.Uint64
+	stop := make(chan struct{})
+	sampled := make(chan struct{})
+	go func() {
+		defer close(sampled)
+		var m runtime.MemStats
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+			runtime.ReadMemStats(&m)
+			for p := peak.Load(); m.HeapInuse > p && !peak.CompareAndSwap(p, m.HeapInuse); p = peak.Load() {
+			}
+		}
+	}()
+	smtpDone := make(chan struct{})
+	go func() {
+		defer close(smtpDone)
+		pw.send(forwarded, fwd.Address)
+	}()
+	start := time.Now()
+	pw.until(t, 12, "both big messages imported", func() bool {
+		_, g := pw.messages(ana, gmailBox)["Big gmail"]
+		_, i := pw.messages(bea, imapBox.ID)["Big imap"]
+		return g && i
+	})
+	<-smtpDone
+	took := time.Since(start)
+	close(stop)
+	<-sampled
+	growth := int64(peak.Load()) - int64(base.HeapInuse)
+	const mib = 1 << 20
+	// What the record sizes for the enclave's side, and what the played
+	// servers in this same process hold to answer (Gmail's raw message as
+	// base64 in JSON, IMAP's literal, the SMTP client's dot-encoding): at
+	// most three times a message's size, beside it. The enclave's own
+	// figures, alone, come from staging (T81).
+	record := int64(providersync.RawImports*providersync.RawImportBytes + 2*providersync.PageBytes + 3*25*mib)
+	bound := record + 3*size
+	t.Logf("idle heap %d MiB, peak %d MiB, growth %d MiB (the record's %d MiB for the enclave, %d MiB with the played servers), two imports beside an SMTP delivery in %s",
+		base.HeapInuse/mib, peak.Load()/mib, growth/mib, record/mib, bound/mib, took.Round(time.Millisecond))
+	if !raceOn && growth > bound {
+		t.Fatalf("the heap grew %d MiB, past the %d MiB the record sizes with the played servers", growth/mib, bound/mib)
+	}
+	if n := pw.engine(t).Pool().RawMade(); n > providersync.RawImports {
+		t.Fatalf("%d bodies' buffers made", n)
+	}
+	// After the imports only the egress's idle connections hold theirs
+	// (one an origin, kept until they close).
+	pool := pw.engine(t).Pool()
+	conns, _ := pool.Held(providersync.ClassConnection)
+	if n, bytes := pool.Held(providersync.ClassRaw); n != 0 || bytes != int64(conns)*providersync.ConnectionBytes || conns > 3 {
+		t.Fatalf("after the imports: %d raw reservations, %d connections, %d bytes held", n, conns, bytes)
 	}
 }
