@@ -95,7 +95,7 @@ type Engine struct {
 	counts   map[string]int64
 	// limits are the page sizes asked of a scope after one past its bound.
 	limits map[string]int
-	work     sync.WaitGroup
+	work   sync.WaitGroup
 }
 
 // heldToken is an access token held in memory, never written anywhere.

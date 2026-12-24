@@ -121,7 +121,6 @@ func (st *step) bootstrap() error {
 	return nil
 }
 
-
 // resetAll starts the reset of every scope after a local checkpoint lost
 // (G4): Gmail's new baseline and enumeration; for Graph, a new round
 // written to every fold# before the sync write that clears its live; for

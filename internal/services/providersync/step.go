@@ -99,7 +99,9 @@ func (st *step) mac(purpose, v string, n int) string {
 }
 
 // folderHMAC names a folder in sync.folders and its fold# key.
-func (st *step) folderHMAC(folder string) string { return st.mac("permaily fold v1", folder, FolderHMACBytes) }
+func (st *step) folderHMAC(folder string) string {
+	return st.mac("permaily fold v1", folder, FolderHMACBytes)
+}
 
 // unitID and unitDigest bind a unit's progress to its identity and to what
 // its page lists (ADR 0042, "Units and progress").
