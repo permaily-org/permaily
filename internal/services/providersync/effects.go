@@ -458,10 +458,17 @@ func (st *step) fetch(w *work) error {
 		var ev providers.Evidence
 		var class providers.Class
 		var err error
+		kept := false
 		if parent, ok := st.keptParent(w); ok {
-			ev = providers.Evidence{Occurrence: w.o, Fact: providers.FactPresent, Parent: parent}
-			class, err = st.placeOf(w, parent)
-		} else {
+			// Kept, a parent only spares the read when it places the
+			// message included: anything else is read again now, since
+			// only fresh evidence decides an exclusion (and, for a stale
+			// takeover, a deletion).
+			if c, perr := st.placeOf(w, parent); perr == nil && c == providers.ClassIncluded {
+				ev, class, kept = providers.Evidence{Occurrence: w.o, Fact: providers.FactPresent, Parent: parent}, c, true
+			}
+		}
+		if !kept {
 			ev, class, err = st.graphParent(w)
 		}
 		if err != nil {

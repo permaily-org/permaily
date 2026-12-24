@@ -1388,3 +1388,18 @@ func TestTheBackfillPassesOverAMessageTooComplex(t *testing.T) {
 		t.Fatalf("%d reads, claim %+v", reads, c)
 	}
 }
+
+// A parent kept between steps (H7) only spares a read: one that places the
+// message anywhere but included is read again in the step, since only
+// fresh evidence decides an exclusion (and, for a stale takeover, a
+// deletion). Here a kept parent says junk while the message is in the
+// inbox: the step reads it afresh and copies the message.
+func TestAKeptParentIsNeverEvidence(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	a.KeepParent(id, o.ID, providerstest.GraphJunk)
+	w.settle(a, id, 3)
+	if !w.stored(a, id, o) {
+		t.Fatalf("a kept parent decided an exclusion: claim %+v", w.claim(a, id, o))
+	}
+}

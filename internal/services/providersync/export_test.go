@@ -188,3 +188,9 @@ func (e *Engine) Remembered(mailbox string) bool {
 // Prune forgets the mailboxes this enclave has not polled for ForgetAfter
 // (tests only).
 func (e *Engine) Prune() { e.pruneIdle(e.now()) }
+
+// KeepParent puts a message's parent in the enclave's memory as an earlier
+// step's read before its body would (H7; tests only).
+func (e *Engine) KeepParent(mailbox, id, parent string) {
+	keepIn(e, &e.keptParents, mailbox+"\x00"+id, keptPlace{value: parent, at: e.now()})
+}
