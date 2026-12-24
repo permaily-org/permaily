@@ -519,7 +519,7 @@ func (o *simOracle) settled() {
 			// Not polled while it needs reauthorising: it keeps what it
 			// holds ("States").
 			o.gap("needs_reauth_keeps")
-		case exp == expMustNot && n == 1 && oc.unanswered && (oc.status == stGone || oc.status == stExcluded):
+		case exp == expMustNot && n == 1 && oc.unanswered && (oc.status == stGone || oc.status == stExcluded || oc.status == stGoneEpoch):
 			// Its check was answered with no fact: no evidence, the copy
 			// stays until a later event names it, or its retention ends.
 			o.gap("no_evidence_copy_stays")
@@ -550,7 +550,7 @@ func (o *simOracle) settled() {
 	} else {
 		o.fail("owed", "P2", "no sync state at the end")
 	}
-	o.checkCounts(view)
+	o.checkCounts(view, sync)
 	o.checkSchedule()
 }
 
@@ -665,6 +665,12 @@ func (o *simOracle) admission(oc *simOcc, view contracts.MailboxSync) (simExpect
 	sc := o.r.script
 	if oc.servedLive {
 		return expMust, "told as live"
+	}
+	if oc.everLive {
+		// Told as live in an included place before a move to another: a
+		// copy made then stays, the move no evidence ("Deletions"); one
+		// not made is the new place's to decide by its date.
+		return expEither, "live_before_a_move"
 	}
 	if oc.date.After(oc.arrived.Add(mailboxes.ClockSkew)) {
 		// Listed while its date was in the future: not admitted then.
@@ -792,7 +798,7 @@ func (o *simOracle) syncView() (contracts.MailboxSync, *providersync.SyncState) 
 // preflight's bounds, and those whose reads kept answering outside their
 // shape; and each complex body the engine was bound to meet (served live,
 // or before a reset lost its scope) counted.
-func (o *simOracle) checkCounts(view contracts.MailboxSync) {
+func (o *simOracle) checkCounts(view contracts.MailboxSync, s *providersync.SyncState) {
 	var large, cplx int
 	for _, c := range o.allClaims() {
 		n := c.Counts()
@@ -807,22 +813,36 @@ func (o *simOracle) checkCounts(view contracts.MailboxSync) {
 	}
 	p.mu.Unlock()
 	// Of the complex bodies it met, those the admission rule bound it to
-	// admit reach the preflight: a message refused by its date, or once a
-	// bound stopped history, is not (the copies' own expectations).
+	// admit, still in an included place, reach the preflight: a message
+	// refused by its date, or once a bound stopped history, is not (the
+	// copies' own expectations), nor one that left before an attempt
+	// finished (faults can stop each).
 	metComplex := 0
 	for _, oc := range met {
-		if oc == nil {
+		// Still in an included place: one moved out, or deleted, before an
+		// attempt finished its preflight is refused for its place.
+		if oc == nil || oc.status != stIncluded {
 			continue
 		}
 		if exp, _ := o.admission(oc, view); exp == expMust {
 			metComplex++
 		}
 	}
-	if view.TooLarge != large || large > metLarge {
-		o.fail("counts", "P3", "too_large shows %d, its claims count %d, the engine met %d messages too large", view.TooLarge, large, metLarge)
+	// The estimate is the claims' after the last walk; the person is
+	// shown it, and never fewer than the import's result, frozen when it
+	// ended (a message deleted since stays told).
+	estLarge, estComplex, frozenLarge, frozenComplex := view.TooLarge, view.TooComplex, 0, 0
+	if s != nil {
+		estLarge, estComplex = s.TooLarge, s.TooComplex
+		if r := s.Import.Result; r != nil {
+			frozenLarge, frozenComplex = r.TooLarge, r.TooComplex
+		}
 	}
-	if view.TooComplex != cplx || cplx < metComplex || cplx > readComplex+unread {
-		o.fail("counts", "P3", "too_complex shows %d, its claims count %d, the engine met %d messages too complex (read %d) and %d unreadable", view.TooComplex, cplx, metComplex, readComplex, unread)
+	if estLarge != large || view.TooLarge != max(large, frozenLarge) || large > metLarge {
+		o.fail("counts", "P3", "too_large shows %d (estimate %d, the import's %d), its claims count %d, the engine met %d messages too large", view.TooLarge, estLarge, frozenLarge, large, metLarge)
+	}
+	if estComplex != cplx || view.TooComplex != max(cplx, frozenComplex) || cplx < metComplex || cplx > readComplex+unread {
+		o.fail("counts", "P3", "too_complex shows %d (estimate %d, the import's %d), its claims count %d, the engine met %d messages too complex (read %d) and %d unreadable", view.TooComplex, estComplex, frozenComplex, cplx, metComplex, readComplex, unread)
 	}
 }
 

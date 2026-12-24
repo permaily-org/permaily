@@ -532,7 +532,15 @@ func (st *step) fetch(w *work) error {
 	case providers.ClassIncluded:
 	default:
 		// Unknown: not stored, the unit waits (an unknown raw is not
-		// stored; a parent the listing does not place is not terminal).
+		// stored; a parent the listing does not place is not terminal),
+		// but never for ever: a stale takeover, or the reconciliation
+		// finishing one, ends it through a refusal, which keeps a copy an
+		// earlier writer published and is taken over by a later change
+		// (found by the simulation: a reconciliation held for ever).
+		if w.pass == passReconcile || w.c.Acquired == mailboxes.AcquiredStale {
+			st.e.count("import_unplaced")
+			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+		}
 		return errWait
 	}
 	if w.adm.gmailBackfill && got.HistoryID > st.box.GmailBaseline {

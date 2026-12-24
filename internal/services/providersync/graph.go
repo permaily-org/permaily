@@ -582,10 +582,12 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 			keepIn(st.e, &st.e.keptPages, pk, keptPage{round: round, link: link, page: page, at: st.e.now()})
 		}
 	}
-	if err == nil && !kept && round && link == "" && fe.c.Unit != nil && !fe.c.RoundOwed {
-		// The round started again over a unit an earlier attempt began:
-		// what it did is not in this snapshot. Written with the unit's
-		// start, before any effect of this attempt (D1).
+	if err == nil && round && link == "" && fe.c.Unit != nil && !fe.c.RoundOwed && !st.sameUnit(fe, page) {
+		// The round started again over a unit an earlier attempt began,
+		// from a snapshot that lists something else (read now, or kept
+		// from a read whose step's write was lost): what that attempt did
+		// is not in this snapshot. Written with the unit's start, before
+		// any effect of this attempt (D1).
 		fe.c.RoundOwed = true
 		fe.dirty = true
 		st.e.count("round_restarted")
@@ -645,6 +647,16 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	return false, true, nil
 }
 
+// sameUnit says a round's first page lists what the unit an earlier
+// attempt began listed: the same snapshot, nothing it did left out.
+func (st *step) sameUnit(fe *foldEntry, page providers.Page) bool {
+	if len(page.Units) == 0 {
+		return false
+	}
+	u := page.Units[0]
+	return st.unitID("graph\x00"+fe.c.FolderID, u) == fe.c.Unit.ID && st.unitDigest(u) == fe.c.Unit.Digest
+}
+
 // graphReset starts a folder's resync: its new round written to its fold#
 // first, then the sync write that clears its live and starts the
 // reconciliation of every Graph claim of the mailbox (ADR 0042, "Resets",
@@ -689,7 +701,11 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				}
 				return nil
 			}
-			if !f.Included || (c != nil && c.State == mailboxes.ClaimStored) {
+			if c != nil && c.State == mailboxes.ClaimStored || !f.Included && !held {
+				// A folder not included reads its delta for removals, and
+				// finishes a claim an earlier attempt opened, which its
+				// import ends through a refusal (found by the simulation:
+				// a folder deleted into Deleted Items left one importing).
 				return nil
 			}
 			if round {

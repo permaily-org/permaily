@@ -161,6 +161,15 @@ func (st *step) baseline(folders []providers.Folder) error {
 			if err != nil {
 				return err
 			}
+			st.mu.Lock()
+			resyncing := st.sync.Resync != nil
+			st.mu.Unlock()
+			if st.kind == contracts.MailboxIMAP && resyncing {
+				// Baselined by the resync a lost checkpoint started: a
+				// reset's cursor (G4), whose enumeration admits as a
+				// reset's does and lets an old epoch's copy go (H1).
+				c.Reset = true
+			}
 			fe.c = c
 			if err := st.writeFold(fe); err != nil {
 				if errors.Is(err, store.ErrExists) || errors.Is(err, store.ErrConflict) {

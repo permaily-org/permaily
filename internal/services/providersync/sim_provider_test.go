@@ -125,6 +125,10 @@ type simOcc struct {
 	// servedLive: the engine was told of it as a live change after it last
 	// entered an included place.
 	servedLive bool
+	// everLive: it was told as a live change in an included place at some
+	// time: a copy the engine made then stays through moves between
+	// included places, which are no evidence ("Deletions").
+	everLive bool
 	// unanswered: a check of it was answered with no fact since its status
 	// last changed (no evidence: the copy stays, "Deletions").
 	unanswered bool
@@ -983,7 +987,7 @@ func (p *simProvider) served(o providers.Occurrence, live bool) {
 		return
 	}
 	if oc := p.occ[simOccKey(o)]; oc != nil && oc.status == stIncluded {
-		oc.servedLive = true
+		oc.servedLive, oc.everLive = true, true
 	}
 }
 

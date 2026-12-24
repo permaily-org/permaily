@@ -126,6 +126,36 @@ var simPinned = []struct {
 		name: "a kept old epoch's copy is checked by no presence pass", defect: "D8", want: "",
 		script: generate(60, contracts.MailboxIMAP, 30),
 	},
+	// Found by the long run of 12,000 lives after D1 to D8 (generated
+	// lives, size 30, pinned as generated):
+	{
+		// D9: a Graph folder deleted into Deleted Items is excluded, and
+		// its delta skipped every addition, so a claim an earlier attempt
+		// opened there stayed importing for ever.
+		name: "an excluded Graph folder finishes the claims an attempt opened", defect: "D9", want: "",
+		script: generate(838, contracts.MailboxOutlook, 30),
+	},
+	{
+		// D10: a stale import whose parent no listing places waited for
+		// ever, and held its reconciliation with it.
+		name: "a stale import no listing places ends through a refusal", defect: "D10", want: "",
+		script: generate(1674, contracts.MailboxOutlook, 30),
+	},
+	{
+		// D11 (D1's other face): a round read again from its first page,
+		// whose step's write was lost, replayed from the page kept in
+		// memory: the restart is told by the page's content, kept or read.
+		name: "a Graph round restarted is told by its first page's content", defect: "D11", want: "",
+		script: generate(2007, contracts.MailboxOutlook, 30),
+	},
+	{
+		// D12: every fold# lost, the resync it started baselined each
+		// folder as new, not as a reset's: an old epoch's copy waited for
+		// ever for a reset's enumeration that would never come. A lost
+		// checkpoint is a reset (G4): its cursors are a reset's.
+		name: "a cursor baselined by a lost checkpoint's resync is a reset's", defect: "D12", want: "",
+		script: generate(2912, contracts.MailboxIMAP, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
