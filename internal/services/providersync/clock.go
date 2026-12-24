@@ -2,6 +2,7 @@ package providersync
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -62,7 +63,7 @@ func withDeadline(parent context.Context, clock Clock, deadline time.Time) (*dea
 // the deadline, whether or not the timer has fired yet.
 func (c *deadlineCtx) Err() error {
 	if err := c.Context.Err(); err != nil {
-		if cause := context.Cause(c.Context); cause == context.DeadlineExceeded {
+		if cause := context.Cause(c.Context); errors.Is(cause, context.DeadlineExceeded) {
 			return cause
 		}
 		return err

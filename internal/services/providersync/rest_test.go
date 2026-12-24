@@ -562,7 +562,7 @@ func TestT18T19ReplaysAndLostCursors(t *testing.T) {
 	cur, _ := w.st.Memory.GetEntry(bg, inbox.Partition(id), mailboxes.KeySync)
 	put := *oldSync
 	put.Version = cur.Version
-	w.st.Memory.SetEntry(put)
+	w.st.SetEntry(put)
 	must(t, a.PutScheduleAt(bg, id, oldSched))
 	w.settle(a, id, 6)
 	if !w.stored(a, id, kept) || len(w.messages(id)) != 1 {
@@ -577,7 +577,7 @@ func TestT18T19ReplaysAndLostCursors(t *testing.T) {
 	cc, _ := w.st.Memory.GetEntry(bg, inbox.Partition(id), oldClaim.Key)
 	back := *oldClaim
 	back.Version = cc.Version
-	w.st.Memory.SetEntry(back)
+	w.st.SetEntry(back)
 	w.fake.LosePosition(t)
 	w.settle(a, id, 6)
 	if n := len(w.messages(id)); n != 0 {
@@ -805,7 +805,7 @@ func TestEntriesThatDoNotOpen(t *testing.T) {
 			for _, prefix := range []string{mailboxes.KeySync, mailboxes.KeyFold, mailboxes.KeyAway} {
 				for _, e := range entries(w, id, prefix) {
 					e.Value = []byte(`{"sealed":"AAAA"}`)
-					w.st.Memory.SetEntry(e)
+					w.st.SetEntry(e)
 				}
 			}
 			w.clock.Advance(providersync.AwayEvery)
@@ -820,7 +820,7 @@ func TestEntriesThatDoNotOpen(t *testing.T) {
 			ent, err := w.st.Memory.GetEntry(bg, providersync.SchedulePartition(id), id)
 			must(t, err)
 			ent.Value = []byte(`{"sealed":"AAAA"}`)
-			w.st.Memory.SetEntry(*ent)
+			w.st.SetEntry(*ent)
 			if _, err := a.ScheduleOf(bg, id); !errors.Is(err, providersync.ErrCodec) {
 				t.Fatalf("a schedule that does not open: %v", err)
 			}
@@ -1017,18 +1017,6 @@ func TestMoreStepOutcomes(t *testing.T) {
 	if got := w3.poll(off, id3); got != providers.OutcomeOff {
 		t.Fatalf("a host off the list: %q", got)
 	}
-}
-
-// arrivals records the hints of mail stored (inbox.Arrivals).
-type arrivals struct {
-	mu sync.Mutex
-	n  int
-}
-
-func (a *arrivals) Arrived(string, time.Time) {
-	a.mu.Lock()
-	a.n++
-	a.mu.Unlock()
 }
 
 // T97 (the engine's half): what webhooks select. Mail from the live stream,
@@ -1254,9 +1242,8 @@ func TestIMAPBackfills(t *testing.T) {
 	w.history = 30
 	a := w.enclave()
 	w.fill()
-	var old []providers.Occurrence
 	for i := range 60 {
-		old = append(old, w.fake.Add(t, providerstest.Message(i), w.clock.Now().AddDate(0, 0, -1)))
+		w.fake.Add(t, providerstest.Message(i), w.clock.Now().AddDate(0, 0, -1))
 	}
 	id := w.connect(a)
 	var mode atomic.Int32
@@ -1420,7 +1407,7 @@ func TestTheDueIndexFailing(t *testing.T) {
 	// A due entry that does not open is deleted; one whose schedule is
 	// gone too.
 	ent := store.Entry{Partition: providersync.DuePartition(w.clock.Now()), Key: fakeID(7), Value: []byte("{}")}
-	w.st.Memory.SetEntry(ent)
+	w.st.SetEntry(ent)
 	must(t, a.Schedule(bg, fakeID(8), contracts.MailboxGmail))
 	must(t, a.Unschedule(bg, fakeID(8)))
 	passes(false, a)
@@ -1679,7 +1666,9 @@ func TestAMessageThatCannotBeRead(t *testing.T) {
 			// Ended by its claim's own rejection: excluded too_complex for a
 			// claim made or taken fresh, deleting then gone for a stale
 			// takeover; either holds nothing.
-			if c := w.claim(a, id, bad); c == nil || !(c.State == mailboxes.ClaimExcluded && c.ExcludedWhy == mailboxes.ExcludedTooComplex || c.State == mailboxes.ClaimGone) {
+			c := w.claim(a, id, bad)
+			excluded := c != nil && c.State == mailboxes.ClaimExcluded && c.ExcludedWhy == mailboxes.ExcludedTooComplex
+			if c == nil || !excluded && c.State != mailboxes.ClaimGone {
 				t.Fatalf("claim %+v", c)
 			}
 			m, err := a.mb.Get(bg, caller(), id)

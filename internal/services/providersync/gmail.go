@@ -10,11 +10,6 @@ import (
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 )
 
-// gmailPage is the history page size a step asks; a page past MaxPageBytes
-// is asked again smaller, down to one record, past which the mailbox
-// resets (ADR 0042, "Units and progress", T123).
-type gmailPage struct{ limit int }
-
 // runGmail is a Gmail step: the live stream first, then a reset's
 // enumeration or the backfill, then a reconciliation, one unit with effects
 // at most; it says whether there is more to do.

@@ -114,7 +114,6 @@ type Engine struct {
 type heldToken struct {
 	token   providers.Secret
 	expires time.Time
-	version uint64
 }
 
 var (

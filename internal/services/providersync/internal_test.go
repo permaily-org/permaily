@@ -106,7 +106,7 @@ func TestShapes(t *testing.T) {
 	if !sameScopes(nil, []string{"x"}) || sameScopes([]string{"a"}, []string{"a", "b"}) || sameScopes([]string{"a"}, []string{"b"}) || !sameScopes([]string{"a"}, []string{"a"}) {
 		t.Fatal("sameScopes")
 	}
-	if jitter("mbx_a") >= PollJitter || jitter("mbx_a") != jitter("mbx_a") {
+	if j := jitter("mbx_a"); j >= PollJitter || j != jitter("mbx_a") || j == jitter("mbx_b") {
 		t.Fatal("jitter")
 	}
 	n := ReauthNotice("acc_a", "mbx_aaaaaaaaaaaaaaaaaaaaaaaaaa", contracts.MailboxIMAP, "0123456789abcdef0123456789abcdef", providers.WhyLoginDisabled, time.Unix(1_800_000_000, 0))

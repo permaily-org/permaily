@@ -100,7 +100,7 @@ func TestT14AGrantCopiedFromAnotherMailbox(t *testing.T) {
 	must(t, err)
 	copied := *mine
 	copied.Value = theirs.Value
-	w.st.Memory.SetEntry(copied)
+	w.st.SetEntry(copied)
 	if got := w.poll(a, id); got != providers.OutcomeBroken {
 		t.Fatalf("outcome %q", got)
 	}
@@ -410,7 +410,7 @@ func TestT102TheWeeklyExpiry(t *testing.T) {
 	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
 	w.settle(a, id, 2)
 	w.tokens.err = providers.ErrInvalidGrant
-	a.Engine.PollNow(bg, id)
+	a.PollNow(bg, id)
 	w.clock.Advance(7 * 24 * time.Hour)
 	w.fake.LosePosition(t)
 	w.tokens.err = nil

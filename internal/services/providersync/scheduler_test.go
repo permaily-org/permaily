@@ -475,6 +475,4 @@ func TestT23NoPollPastPollBudget(t *testing.T) {
 	}
 }
 
-var errAny = errors.New("any")
-
 var _ = store.ErrNotFound

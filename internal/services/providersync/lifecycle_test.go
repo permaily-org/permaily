@@ -31,7 +31,7 @@ func (w *world) sweptFully(e *enclave) {
 // partition is every entry of a mailbox's partition.
 func (w *world) partition(id string) []store.Entry {
 	var out []store.Entry
-	for _, e := range w.st.Memory.AllEntries() {
+	for _, e := range w.st.AllEntries() {
 		if e.Partition == inbox.Partition(id) {
 			out = append(out, e)
 		}
@@ -106,7 +106,7 @@ func TestT40EveryKeyOfAProviderMailboxIsDeleted(t *testing.T) {
 				want = append(want, mailboxes.KeyAway)
 			}
 			for _, k := range want {
-				if !keys[k] && !(k == "msg#" && len(w.messages(id)) > 0) {
+				if !keys[k] && (k != "msg#" || len(w.messages(id)) == 0) {
 					t.Errorf("no %s entry was written: %v", k, keys)
 				}
 			}
@@ -124,7 +124,7 @@ func TestT40EveryKeyOfAProviderMailboxIsDeleted(t *testing.T) {
 			}
 			// Due minutes expire 72 hours after their minute.
 			w.clock.Advance(providersync.DueLife + time.Hour)
-			for _, e := range w.st.Memory.AllEntries() {
+			for _, e := range w.st.AllEntries() {
 				if strings.HasPrefix(e.Partition, providersync.PartitionDue) && e.Key == id && w.clock.Now().Before(e.ExpiresAt) {
 					t.Fatalf("a due minute does not expire: %+v", e)
 				}

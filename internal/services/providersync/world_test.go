@@ -525,7 +525,7 @@ func (w *world) messages(id string) []store.Message {
 	var out []store.Message
 	before := ""
 	for {
-		msgs, err := w.st.Memory.ListMessages(bg, id, 1000, before)
+		msgs, err := w.st.ListMessages(bg, id, 1000, before)
 		if err != nil {
 			w.t.Fatal(err)
 		}
@@ -557,18 +557,6 @@ func (w *world) claim(e *enclave, id string, o providers.Occurrence) *mailboxes.
 	return c
 }
 
-// sync reads the sync state.
-func (w *world) syncOf(e *enclave, id string) *providersync.SyncState {
-	w.t.Helper()
-	b := w.box(e, id)
-	_, s, err := e.SyncView(bg, b.Box, w.kind)
-	_ = s
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	return readSync(w, e, id)
-}
-
 // count counts the provider calls of a method the fake answered.
 func (w *world) calls(method string) int {
 	n := 0
@@ -588,14 +576,14 @@ func (w *world) stored(e *enclave, id string, o providers.Occurrence) bool {
 	if c == nil || c.State != mailboxes.ClaimStored {
 		return false
 	}
-	_, err := w.st.Memory.Item(bg, id, c.Message)
+	_, err := w.st.Item(bg, id, c.Message)
 	return err == nil
 }
 
 // body reads a copy's raw bytes.
 func (w *world) body(id, message string) []byte {
 	w.t.Helper()
-	_, raw, err := w.st.Memory.GetMessage(bg, id, message)
+	_, raw, err := w.st.GetMessage(bg, id, message)
 	if err != nil {
 		return nil
 	}
