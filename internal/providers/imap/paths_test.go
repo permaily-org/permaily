@@ -402,15 +402,24 @@ func TestAnswers(t *testing.T) {
 	t.Run("enumerate's windows", func(t *testing.T) {
 		s := mustOpen(t, host(map[string]func(string, string) string{
 			"UID SEARCH": reply("* SEARCH 2 4 7\r\n"),
-			"UID FETCH":  reply("* 1 FETCH (UID 2 " + date + " RFC822.SIZE 5)\r\n* 2 FETCH (UID 4 " + date + ")\r\n"),
+			"UID FETCH":  reply("* 1 FETCH (UID 2 " + date + " RFC822.SIZE 5)\r\n* 2 FETCH (UID 4 " + date + " RFC822.SIZE 6)\r\n"),
 		}))
 		p, err := s.Enumerate(bg, providers.EnumerateRequest{Scope: inbox, From: enum.From, Below: 10, Limit: 2})
 		if err != nil || len(p.Units) != 1 || p.Units[0].ID != "9:1:4" || p.Next.UIDNext != 5 || p.Done {
 			t.Fatalf("%+v %v", p, err)
 		}
 		c := p.Units[0].Changes
-		if len(c) != 2 || c[0].Size != 5 || c[1].Size != providers.UnknownSize || c[1].Date.IsZero() {
+		if len(c) != 2 || c[0].Size != 5 || c[1].Size != 6 || c[1].Date.IsZero() {
 			t.Fatalf("%+v", c)
+		}
+		// A UID answered without its size is metadata asked and not got:
+		// the window is not passed.
+		s = mustOpen(t, host(map[string]func(string, string) string{
+			"UID SEARCH": reply("* SEARCH 2 4 7\r\n"),
+			"UID FETCH":  reply("* 1 FETCH (UID 2 " + date + " RFC822.SIZE 5)\r\n* 2 FETCH (UID 4 " + date + ")\r\n"),
+		}))
+		if p, err := s.Enumerate(bg, providers.EnumerateRequest{Scope: inbox, From: enum.From, Below: 10, Limit: 2}); !errors.Is(err, providers.ErrUnavailable) {
+			t.Fatalf("a size not got: %+v %v", p, err)
 		}
 	})
 	t.Run("enumerate's search refused or outside its window", func(t *testing.T) {

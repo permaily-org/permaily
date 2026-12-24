@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -38,6 +39,9 @@ var (
 	errNonexistent = errors.New("imap: the folder does not exist")
 	// errNoEvidence: any other NO, or a BAD.
 	errNoEvidence = errors.New("imap: the host refused the command")
+	// errNoAnswer: a search completed with its tagged OK and no result of
+	// its own, which proves nothing.
+	errNoAnswer = errors.New("imap: the search completed without its result")
 )
 
 // session is one step's providers.Source over one connection.
@@ -248,6 +252,12 @@ func (s *session) folders(ctx context.Context) (providers.FolderList, error) {
 		return providers.FolderList{}, s.fault(ctx, err)
 	}
 	l := classify(fromList(data), s.host, special)
+	if !slices.ContainsFunc(l.Folders, func(f providers.Folder) bool { return f.ID == "INBOX" }) {
+		// Every mailbox holds INBOX (RFC 9051, section 5.1), and go-imap's
+		// client names it so in any case: a listing without it, a LIST
+		// answered by its tagged OK alone among them, is not complete.
+		l.Complete = false
+	}
 	s.list = &l
 	return l, nil
 }
@@ -389,14 +399,19 @@ func page(h providers.Position, first, last, end uint32, changes []providers.Cha
 	return p
 }
 
-// sizes is UID FETCH of set's sizes and dates, sorted by UID: an unknown
-// size UnknownSize, an unknown date zero.
+// sizes is UID FETCH of set's sizes and dates, sorted by UID: what the
+// preflight gathered of each UID answered (reading), whatever flag updates
+// came before or between its fields. A UID of the set no response named is
+// not in the folder; one named without both its date and its size is
+// metadata asked and not got, and the page stops (ErrUnavailable).
 func (s *session) sizes(ctx context.Context, folder string, validity uint32, set imap.UIDSet) ([]providers.Change, error) {
 	if err := s.charge(ctx); err != nil {
 		return nil, err
 	}
-	msgs, err := s.c.Fetch(set, &imap.FetchOptions{UID: true, InternalDate: true, RFC822Size: true}).Collect()
-	if err != nil {
+	// go-imap's client hands the command the first response of each UID
+	// of its set and drops a later one, so what it collected is not what
+	// the host said: the preflight's reading is.
+	if _, err := s.c.Fetch(set, &imap.FetchOptions{UID: true, InternalDate: true, RFC822Size: true}).Collect(); err != nil {
 		if errors.Is(s.w.failed(), providers.ErrBounds) {
 			return nil, providers.ErrPageTooLarge
 		}
@@ -406,30 +421,42 @@ func (s *session) sizes(ctx context.Context, folder string, validity uint32, set
 		}
 		return nil, s.fault(ctx, err)
 	}
-	class, err := s.classOf(ctx, folder)
-	if err != nil {
-		return nil, err
+	rd := s.w.last("UID FETCH")
+	if rd == nil {
+		return nil, providers.ErrInvalid
 	}
-	// go-imap's client hands the command only the responses for a UID of
-	// its set, once each; the preflight refused one outside it that
-	// carried what was asked (wire.fetched).
-	out := make([]providers.Change, 0, len(msgs))
-	for _, m := range msgs {
-		c := providers.Change{
-			Occurrence: providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: folder, UIDValidity: validity, UID: uint32(m.UID)},
-			Kind:       providers.ChangeAdded, Size: providers.UnknownSize, Class: class,
+	out := make([]providers.Change, 0, len(rd.uids))
+	for uid, g := range rd.uids {
+		if !set.Contains(imap.UID(uid)) {
+			return nil, providers.ErrInvalid // the preflight gathers only the set's
 		}
-		if !m.InternalDate.IsZero() {
-			c.Date = m.InternalDate.UTC()
+		if !g.hasDate || !g.hasSize {
+			return nil, providers.ErrUnavailable
 		}
-		if m.RFC822Size > 0 {
-			c.Size = m.RFC822Size
+		date, err := time.Parse(dateTimeLayout, g.date)
+		if err != nil || g.size < 0 {
+			return nil, providers.ErrInvalid
 		}
-		out = append(out, c)
+		out = append(out, providers.Change{
+			Occurrence: providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: folder, UIDValidity: validity, UID: uid},
+			Kind:       providers.ChangeAdded, Date: date.UTC(), Size: g.size,
+		})
+	}
+	if len(out) > 0 {
+		class, err := s.classOf(ctx, folder)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out {
+			out[i].Class = class
+		}
 	}
 	slices.SortFunc(out, func(a, b providers.Change) int { return cmp.Compare(a.Occurrence.UID, b.Occurrence.UID) })
 	return out, nil
 }
+
+// dateTimeLayout is IMAP's date-time, as go-imap's client reads it.
+const dateTimeLayout = "_2-Jan-2006 15:04:05 -0700"
 
 // Enumerate reads what a folder holds below r.Below (zero: every UID):
 // UID SEARCH UID over a window of at most searchWindow UIDs from
@@ -468,7 +495,7 @@ func (s *session) Enumerate(ctx context.Context, r providers.EnumerateRequest) (
 	span.AddRange(imap.UID(first), imap.UID(window))
 	found, err := s.search(ctx, span)
 	if err != nil {
-		if errors.Is(err, errNoEvidence) {
+		if errors.Is(err, errNoEvidence) || errors.Is(err, errNoAnswer) {
 			return providers.Page{}, providers.ErrUnavailable
 		}
 		return providers.Page{}, err
@@ -490,7 +517,10 @@ func (s *session) Enumerate(ctx context.Context, r providers.EnumerateRequest) (
 }
 
 // search is UID SEARCH UID <set>: the UIDs it answered, each inside set,
-// sorted. A NO or a BAD is errNoEvidence.
+// sorted. A NO or a BAD is errNoEvidence; a tagged OK without the
+// command's own result (a SEARCH, or an ESEARCH with its tag and UID, read
+// by the preflight in its window) errNoAnswer. The answer is compared with
+// set, never expanded: a host's set may span every UID.
 func (s *session) search(ctx context.Context, set imap.UIDSet) ([]imap.UID, error) {
 	if err := s.charge(ctx); err != nil {
 		return nil, err
@@ -503,23 +533,60 @@ func (s *session) search(ctx context.Context, set imap.UIDSet) ([]imap.UID, erro
 		}
 		return nil, s.fault(ctx, err)
 	}
-	// AllUIDs panics on a set holding 0, which is '*': a host's answer
-	// never makes the enclave panic.
-	all, ok := res.All.(imap.UIDSet)
-	var uids []imap.UID
-	if ok {
-		uids, ok = all.Nums()
+	if rd := s.w.last("UID SEARCH"); rd == nil || rd.results != 1 {
+		return nil, errNoAnswer
 	}
-	if !ok {
-		return nil, providers.ErrInvalid
-	}
-	for _, u := range uids {
-		if !set.Contains(u) {
+	var answer imap.UIDSet
+	switch all := res.All.(type) {
+	case nil:
+		// An ESEARCH with UID and no ALL: nothing matched (RFC 9051,
+		// section 6.4.4), unless it counts what it does not list.
+		if res.Count != 0 || res.Min != 0 || res.Max != 0 {
 			return nil, providers.ErrInvalid
 		}
+	case imap.UIDSet:
+		answer = all
+	default:
+		return nil, providers.ErrInvalid
 	}
-	slices.Sort(uids)
-	return slices.Compact(uids), nil
+	uids, ok := found(answer, set)
+	if !ok || res.Count != 0 && int(res.Count) != len(uids) {
+		return nil, providers.ErrInvalid
+	}
+	return uids, nil
+}
+
+// found is what of asked the answer holds, sorted, when every UID of the
+// answer is in asked: each of its ranges is compared with asked's, by
+// their ends alone, so an answer's size costs nothing (a range to
+// 4294967295 included, which go-imap's own expansion never ends), and
+// only asked, a few thousand UIDs at most, is walked. A '*' (0) is never
+// in it; asked is sorted, its ranges apart, as go-imap's UIDSet keeps them.
+func found(answer, asked imap.UIDSet) ([]imap.UID, bool) {
+	for _, r := range answer {
+		if r.Start == 0 || r.Stop == 0 || r.Start > r.Stop {
+			return nil, false
+		}
+		i := sort.Search(len(asked), func(i int) bool { return asked[i].Stop >= r.Start })
+		if i == len(asked) || asked[i].Start > r.Start || asked[i].Stop < r.Stop {
+			return nil, false
+		}
+	}
+	var out []imap.UID
+	for _, a := range asked {
+		if a.Start == 0 || a.Stop == 0 || a.Start > a.Stop {
+			return nil, false
+		}
+		for u := a.Start; ; u++ {
+			if answer.Contains(u) {
+				out = append(out, u)
+			}
+			if u == a.Stop {
+				break // never u++ past it: a.Stop may be 4294967295
+			}
+		}
+	}
+	return out, true
 }
 
 // ---- Evidence ----
@@ -527,9 +594,10 @@ func (s *session) search(ctx context.Context, set imap.UIDSet) ([]imap.UID, erro
 // Evidence examines the occurrences' exact folder and asks UID SEARCH UID
 // of theirs, in commands of at most searchChunk UIDs: NO [NONEXISTENT] and
 // a greater UIDVALIDITY prove every one gone; a smaller one proves nothing
-// (uidvalidity_decreased); under an equal one, a UID a search completed
-// with its tagged OK did not return is gone, one it returned present. A
-// NO or a BAD, of EXAMINE or of a search, proves nothing of what it asked.
+// (uidvalidity_decreased); under an equal one, a UID a search's own result
+// did not return is gone, one it returned present. A NO or a BAD, of
+// EXAMINE or of a search, or a search completed without its own result,
+// proves nothing of what it asked.
 func (s *session) Evidence(ctx context.Context, sc providers.Scope, occs []providers.Occurrence) ([]providers.Evidence, error) {
 	if err := checkScope(sc); err != nil {
 		return nil, err
@@ -581,7 +649,7 @@ func (s *session) Evidence(ctx context.Context, sc providers.Scope, occs []provi
 		var set imap.UIDSet
 		set.AddNum(chunk...)
 		found, err := s.search(ctx, set)
-		if errors.Is(err, errNoEvidence) {
+		if errors.Is(err, errNoEvidence) || errors.Is(err, errNoAnswer) {
 			continue
 		}
 		if err != nil {
