@@ -22,7 +22,9 @@
 package providers
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -371,9 +373,10 @@ type Unit struct {
 
 // Canonical is u as the bytes its digest is made over (ADR 0042, "Units and
 // progress": an HMAC of these under a key of the mailbox): the same unit
-// read twice with the same items and changes gives the same bytes, one that
-// lists a later change gives other bytes, and no two lists of fields give
-// the same bytes.
+// read twice with the same items and changes gives the same bytes; any
+// field of any change read otherwise (its date to the nanosecond and its
+// offset, its class included) gives other bytes; and no two lists of fields
+// give the same bytes.
 func (u Unit) Canonical() []byte {
 	b := appendField(nil, u.ID)
 	for _, c := range u.Changes {
@@ -391,10 +394,12 @@ func (u Unit) Canonical() []byte {
 		b = appendField(b, c.Parent)
 		date := ""
 		if !c.Date.IsZero() {
-			date = strconv.FormatInt(c.Date.UnixMilli(), 10)
+			// The instant to the nanosecond and its offset, as read.
+			date = c.Date.Format("2006-01-02T15:04:05.000000000Z07:00")
 		}
 		b = appendField(b, date)
 		b = appendField(b, strconv.FormatInt(c.Size, 10))
+		b = appendField(b, strconv.Itoa(int(c.Class)))
 	}
 	return b
 }
@@ -709,6 +714,38 @@ type IMAPAccount struct {
 	AppPassword Secret
 }
 
+const redactedAccount = "[imap account]"
+
+// String, GoString, Format, LogValue and MarshalJSON keep an IMAP login's
+// username and password out of every print, log line and JSON, nested
+// values included: only the code that seals it or logs in reads its
+// fields.
+func (IMAPAccount) String() string                { return redactedAccount }
+func (IMAPAccount) GoString() string              { return redactedAccount }
+func (IMAPAccount) Format(f fmt.State, verb rune) { _, _ = io.WriteString(f, redactedAccount) }
+func (IMAPAccount) LogValue() slog.Value          { return slog.StringValue(redactedAccount) }
+func (IMAPAccount) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + redactedAccount + `"`), nil
+}
+
+// UnmarshalStrict reads exactly one JSON value from data into v: no field v
+// does not know, and nothing after the value but white space, which a
+// second read must find as io.EOF (Decoder.More would let a closing
+// bracket through). Every codec of this seam reads with it.
+func UnmarshalStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errTrailing
+	}
+	return nil
+}
+
+var errTrailing = errors.New("providers: data after the JSON value")
+
 // IMAPLogin is what the IMAP connect and reconnect routes (pull request 3)
 // ask of the IMAP adapter (pull request 6): the closed list, and one login
 // tried before anything is made. Until pull request 6 merges, a fake
@@ -741,9 +778,12 @@ type Subject struct {
 	Host string
 }
 
-// String is s's canonical form, as staging's test subjects are written:
-// "gmail:<sub>", "outlook:<tid>:<oid>", "imap:<host>:<username>".
-func (s Subject) String() string {
+// Canonical is s's one serialisation, which ParseSubject reads back and
+// the sealed record, the grant and staging's test subjects are written
+// with: "gmail:<sub>", "outlook:<tid>:<oid>", "imap:<host>:<username>".
+// Nothing else shows a subject: String, every fmt verb, JSON and slog write
+// "[subject]", nested values included.
+func (s Subject) Canonical() string {
 	switch s.Kind {
 	case contracts.MailboxOutlook:
 		return "outlook:" + s.Tenant + ":" + s.Object
@@ -753,8 +793,19 @@ func (s Subject) String() string {
 	return string(s.Kind) + ":" + s.ID
 }
 
+const redactedSubject = "[subject]"
+
+// String, GoString and Format write "[subject]" whatever the verb.
+func (Subject) String() string                { return redactedSubject }
+func (Subject) GoString() string              { return redactedSubject }
+func (Subject) Format(f fmt.State, verb rune) { _, _ = io.WriteString(f, redactedSubject) }
+
 // LogValue keeps a subject out of every log line.
-func (Subject) LogValue() slog.Value { return slog.StringValue("[subject]") }
+func (Subject) LogValue() slog.Value { return slog.StringValue(redactedSubject) }
+
+// MarshalJSON writes "[subject]": a value that holds a subject can be
+// logged or answered without it. The sealed codecs write Canonical.
+func (Subject) MarshalJSON() ([]byte, error) { return []byte(`"` + redactedSubject + `"`), nil }
 
 // Check says whether s is a well-formed subject of its kind: each part
 // printable ASCII without ':' or a space, at most 255 bytes; an IMAP
@@ -776,7 +827,7 @@ func (s Subject) Check() error {
 	return nil
 }
 
-// ParseSubject reads String's form back, and checks it.
+// ParseSubject reads Canonical's form back, and checks it.
 func ParseSubject(v string) (Subject, error) {
 	kind, rest, _ := strings.Cut(v, ":")
 	var s Subject

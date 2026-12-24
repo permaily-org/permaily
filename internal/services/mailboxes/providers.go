@@ -10,11 +10,12 @@ package mailboxes
 // until pull request 1 adds its column.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -120,6 +121,17 @@ type ProviderBox struct {
 	ReadAt time.Time
 }
 
+const redactedBox = "[provider mailbox]"
+
+// String, GoString, Format, LogValue and MarshalJSON keep a box's key, its
+// identifiers and its subject out of every print, log line and JSON,
+// nested values included.
+func (ProviderBox) String() string                { return redactedBox }
+func (ProviderBox) GoString() string              { return redactedBox }
+func (ProviderBox) Format(f fmt.State, verb rune) { _, _ = io.WriteString(f, redactedBox) }
+func (ProviderBox) LogValue() slog.Value          { return slog.StringValue(redactedBox) }
+func (ProviderBox) MarshalJSON() ([]byte, error)  { return []byte(`"` + redactedBox + `"`), nil }
+
 // ClaimState orders every effect on one provider message (ADR 0042,
 // "Effect boundaries", "The claim orders one message's effects"). Forwarded
 // claims keep only ClaimImporting and ClaimStored.
@@ -141,6 +153,81 @@ const (
 	// message does not exist; nothing held. An import takes it over at once.
 	ClaimGone ClaimState = "gone"
 )
+
+// Acquisition is what Claim found and did, decided in the same write as the
+// acquisition (the PutEntry at the version read that made or took the
+// claim), so it is never inferred from a version or a state afterwards.
+// It decides how the claim may end (ProviderClaim.Allows):
+//
+//	AcquiredNew    made at version 0             import; may end stored, excluded, gone or deleting
+//	AcquiredFresh  taken over gone or excluded   a fresh Message and ReceivedAt, nothing published
+//	                                             under them: as AcquiredNew
+//	AcquiredStale  taken over an importing older than ClaimStale, keeping its
+//	               Message: the earlier writer may have staged or published
+//	               parts under it. When the evidence excludes the message or
+//	               finds it gone, the claim is written deleting and Finish
+//	               removes those parts; it is never written excluded or gone
+//	               from importing (ADR 0042, "Effect boundaries", I6)
+//	AcquiredCheck  taken over a checking older than ClaimStale (written
+//	               checking at the new version): the deletion's evidence is
+//	               read again, then stored or deleting
+//	HeldStored     found stored, or marked stored at a takeover because the
+//	               message's deletion mark was there: nothing written, nothing
+//	               to do
+//	HeldDeleting   found deleting older than ClaimStale: nothing written;
+//	               the caller calls Finish
+//
+// A claim from Read or List has none ("") and is decided by its state
+// alone: an importing one read that way is never ended excluded or gone.
+type Acquisition string
+
+const (
+	AcquiredNew   Acquisition = "new"
+	AcquiredFresh Acquisition = "fresh"
+	AcquiredStale Acquisition = "stale"
+	AcquiredCheck Acquisition = "check"
+	HeldStored    Acquisition = "held_stored"
+	HeldDeleting  Acquisition = "held_deleting"
+)
+
+// MayImport says Claim left the caller an importing claim to read the
+// provider about and then Import, exclude or delete.
+func (c *ProviderClaim) MayImport() bool {
+	return c.Acquired == AcquiredNew || c.Acquired == AcquiredFresh || c.Acquired == AcquiredStale
+}
+
+// Allows says whether Transit may write w on c (ErrTransition otherwise),
+// ADR 0042's order with what Claim acquired:
+//
+//	importing → excluded, gone   only AcquiredNew or AcquiredFresh
+//	importing → deleting         always (AcquiredStale's only end but Import)
+//	stored    → checking         a claim read by Read or List (a deletion's check)
+//	stored    → deleting         IMAP only, whose evidence cannot be reversed
+//	checking  → stored, deleting
+//
+// Every other write is refused: importing ends stored only through Import,
+// deleting ends gone only through Finish, and gone and excluded are taken
+// over only by Claim. ExcludedWhy is one of the Excluded reasons with
+// excluded, and empty otherwise.
+func (c *ProviderClaim) Allows(w ClaimWrite) error {
+	if (w.To == ClaimExcluded) != slices.Contains([]string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}, w.ExcludedWhy) {
+		return ErrTransition
+	}
+	ok := false
+	switch c.State {
+	case ClaimImporting:
+		fresh := c.Acquired == AcquiredNew || c.Acquired == AcquiredFresh
+		ok = w.To == ClaimDeleting || ((w.To == ClaimExcluded || w.To == ClaimGone) && fresh)
+	case ClaimStored:
+		ok = c.Acquired == "" && (w.To == ClaimChecking || (w.To == ClaimDeleting && c.Occurrence.Kind == contracts.MailboxIMAP))
+	case ClaimChecking:
+		ok = w.To == ClaimStored || w.To == ClaimDeleting
+	}
+	if !ok {
+		return ErrTransition
+	}
+	return nil
+}
 
 // Why a claim is ClaimExcluded.
 const (
@@ -178,6 +265,8 @@ type ProviderClaim struct {
 	ReconciledIn string
 	// Version is the entry's, at which the next transition is written.
 	Version uint64
+	// Acquired is what Claim found and did; empty from Read and List.
+	Acquired Acquisition
 }
 
 // Terminal says the claim's effect is done (ADR 0042, "Units and
@@ -223,17 +312,20 @@ type Importer interface {
 	// mailbox's key. ErrProviderPaused, ErrProviderEnded, or a temporary
 	// error.
 	OpenProvider(ctx context.Context, mailbox string) (ProviderBox, error)
-	// Claim reads the claim of o, or makes one: ClaimImporting, new (version
-	// 0), or taken over at the version read from ClaimGone or ClaimExcluded
-	// at once (a fresh Message and ReceivedAt), or from a ClaimImporting or
-	// ClaimChecking older than ClaimStale (an importing one keeps what it
-	// fixed and first reads its deletion mark: when there, it is marked
-	// ClaimStored and nothing is written). A claim found ClaimStored is
-	// answered as it is, for nothing to be done; one found importing,
-	// checking or deleting and younger than ClaimStale is inbox.ErrClaimed,
-	// which is not terminal; a ClaimDeleting older than ClaimStale is
-	// answered as it is, for the caller to Finish. Its lifetime is the
-	// copy's expiry plus a day (an excluded one: SeenFor).
+	// Claim reads the claim of o, or makes one, and says in Acquired what it
+	// did, decided with the write that acquired it (Acquisition): new
+	// (AcquiredNew, version 0); taken over at the version read from
+	// ClaimGone or ClaimExcluded at once (AcquiredFresh: a fresh Message and
+	// ReceivedAt); from a ClaimImporting older than ClaimStale
+	// (AcquiredStale: what it fixed kept, its deletion mark read first, and
+	// when the mark is there the claim marked ClaimStored and answered
+	// HeldStored); from a ClaimChecking older than ClaimStale (AcquiredCheck,
+	// written checking again). A claim found ClaimStored is answered
+	// HeldStored, one found ClaimDeleting older than ClaimStale
+	// HeldDeleting, neither written. One found importing, checking or
+	// deleting and younger than ClaimStale is inbox.ErrClaimed, which is not
+	// terminal. Its lifetime is the copy's expiry plus a day (an excluded
+	// one: SeenFor). The cleanup an acquisition owes is Allows'.
 	Claim(ctx context.Context, b ProviderBox, o providers.Occurrence) (*ProviderClaim, error)
 	// Read reads the claim of o as it is, without writing:
 	// store.ErrNotFound when there is none.
@@ -245,8 +337,8 @@ type Importer interface {
 	List(ctx context.Context, b ProviderBox, scope, after string, limit int) ([]ProviderClaim, error)
 	// Transit writes c's next state at c.Version and sets c.Version and its
 	// fields; store.ErrConflict when another wrote first, which discards
-	// the caller's observation; ErrTransition for a write the states do not
-	// allow; ErrClaimTooOld near its expiry.
+	// the caller's observation; ErrTransition for a write c.Allows refuses,
+	// before anything is written; ErrClaimTooOld near its expiry.
 	Transit(ctx context.Context, b ProviderBox, c *ProviderClaim, w ClaimWrite) error
 	// Import stores m under c, which is ClaimImporting at c.Version: ADR
 	// 0026's sequence from its parts on, with the provider ingress (no SMTP
@@ -300,6 +392,17 @@ type Grant struct {
 	// Version is the entry's.
 	Version uint64
 }
+
+const redactedGrant = "[grant]"
+
+// String, GoString, Format, LogValue and MarshalJSON keep a grant's
+// subject, token, username and password out of every print, log line and
+// JSON, nested values included; MarshalGrant is its one encoding.
+func (Grant) String() string                { return redactedGrant }
+func (Grant) GoString() string              { return redactedGrant }
+func (Grant) Format(f fmt.State, verb rune) { _, _ = io.WriteString(f, redactedGrant) }
+func (Grant) LogValue() slog.Value          { return slog.StringValue(redactedGrant) }
+func (Grant) MarshalJSON() ([]byte, error)  { return []byte(`"` + redactedGrant + `"`), nil }
 
 // GrantStore reads and writes a provider mailbox's grant; *Service
 // implements it from pull request 1, for provisioning, connecting again and
@@ -409,7 +512,7 @@ func MarshalGrant(g *Grant) ([]byte, error) {
 		return nil, err
 	}
 	d := grantDoc{
-		V: 1, Provider: g.Kind, Subject: g.Subject.String(), RefreshToken: g.RefreshToken.Reveal(), Scopes: g.Scopes,
+		V: 1, Provider: g.Kind, Subject: g.Subject.Canonical(), RefreshToken: g.RefreshToken.Reveal(), Scopes: g.Scopes,
 		GrantedAt: g.GrantedAt.UTC(), State: g.State, BrokenAt: g.BrokenAt.UTC(), BreakID: g.BreakID, BrokenWhy: g.BrokenWhy,
 		Noticed: g.Noticed, Reconnects: g.Reconnects,
 	}
@@ -435,10 +538,8 @@ func UnmarshalGrant(data []byte) (*Grant, error) {
 	if len(data) > MaxGrantBytes {
 		return nil, errGrant
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var d grantDoc
-	if err := dec.Decode(&d); err != nil || dec.More() || d.V != 1 {
+	if err := providers.UnmarshalStrict(data, &d); err != nil || d.V != 1 {
 		return nil, errGrant
 	}
 	subject, err := providers.ParseSubject(d.Subject)
