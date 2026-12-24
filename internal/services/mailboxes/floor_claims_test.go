@@ -2802,3 +2802,67 @@ func TestImportsClaimWritesWithinTheDeadline(t *testing.T) {
 		t.Fatalf("a claim written past the deadline: %v", err)
 	}
 }
+
+// TestImportsWritesRecheckTheDeadline (T196): a takeover's write, Finish's
+// gone write and Retain's write are each made within the step's deadline
+// whatever came before them; a failed write is Retain's answer.
+func TestImportsWritesRecheckTheDeadline(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	o := gmailMsg("18b1")
+	if _, err := c.e.Importer().ClaimAs(ctx, b, o, "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	c.clock.add(mailboxes.ClaimStale)
+	// The takeover: the deadline passes during its read of the deletion mark.
+	b = c.step(t)
+	var once onlyOnce
+	c.setInterrupt(func(_ context.Context, s store.Step, p, _ string) error {
+		if s == store.StepRead && p == inbox.GonePartition {
+			once.Do(func() { c.clock.add(mailboxes.IngestDeadline) })
+		}
+		return nil
+	})
+	_, err := c.e.Importer().ClaimAs(ctx, b, o, "", time.Time{})
+	c.setInterrupt(nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a takeover past its deadline: %v", err)
+	}
+	// Finish: the deadline passes during the deletion.
+	b = c.step(t)
+	stored := gmailMsg("18b2")
+	c.e.imported(t, b, stored, message("one"))
+	read := c.claimState(t, stored)
+	if err := c.e.Importer().Transit(ctx, b, read, mailboxes.ClaimWrite{To: mailboxes.ClaimChecking}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.e.Importer().Transit(ctx, b, read, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting}); err != nil {
+		t.Fatal(err)
+	}
+	var once2 onlyOnce
+	c.setInterrupt(func(_ context.Context, s store.Step, _, _ string) error {
+		if s == store.StepDeleteItem {
+			once2.Do(func() { c.clock.add(mailboxes.IngestDeadline) })
+		}
+		return nil
+	})
+	err = c.e.Importer().FinishIn(ctx, b, read, "u", "")
+	c.setInterrupt(nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a finish past its deadline: %v", err)
+	}
+	if st := c.claimState(t, stored); st.State != mailboxes.ClaimDeleting {
+		t.Fatalf("gone written past the deadline: %+v", st)
+	}
+	// Retain's write that fails.
+	b = c.step(t)
+	kept := gmailMsg("18b3")
+	c.e.imported(t, b, kept, message("two"))
+	cl := c.claimState(t, kept)
+	stop := c.failing(store.StepEntry, cl.Key, errStopped)
+	err = c.e.Importer().Retain(ctx, b, cl)
+	stop()
+	if !errors.Is(err, errStopped) {
+		t.Fatalf("a failed retain: %v", err)
+	}
+}
