@@ -79,6 +79,11 @@ type Config struct {
 	// asks the model for it (the default rule and the query's own atoms).
 	Discloser inbox.Discloser
 	Asker     inbox.Asker
+	// Sources reads what a webhook's notice is checked against besides the
+	// discloser (ADR 0042): a message's deletion mark, its provider claim,
+	// its origin. Nil checks nothing, so no notice of new mail is
+	// evaluated or sent (ErrSourceUnavailable).
+	Sources Sources
 	// Model says whether the model may be asked now for an account; while it
 	// may not, nothing leaves (the owner's decision 9).
 	Model ModelGate

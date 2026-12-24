@@ -246,6 +246,20 @@ type turn struct {
 
 func (t *turn) retry()  { t.again(t.now.Add(time.Minute)) }
 func (t *turn) dueNow() { t.again(t.now) }
+
+// held says the connection's new mail is not evaluated before HoldUntil
+// (ADR 0042, K9).
+func (t *turn) held() bool { return t.now.Before(t.st.HoldUntil) }
+
+// rewound is the wake a rewind of new mail asks for: now, or HoldUntil
+// while it holds, so no wake set before it, nor a rewind, evaluates sooner.
+func (t *turn) rewound() {
+	if t.held() {
+		t.again(t.st.HoldUntil)
+		return
+	}
+	t.dueNow()
+}
 func (t *turn) again(at time.Time) {
 	if t.soon.IsZero() || at.Before(t.soon) {
 		t.soon = at
@@ -268,7 +282,16 @@ func (t *turn) work(ctx context.Context) bool {
 		return false
 	}
 	t.mailboxes(ctx, sub)
-	if sub.NewMail {
+	switch {
+	case !sub.NewMail:
+	case t.held():
+		// A source of the match rewound before its freeze could not be
+		// checked (ADR 0042, K9): nothing is evaluated, and no source
+		// checked for it, before the minute that check set, whatever
+		// woke the connection.
+		t.again(t.st.HoldUntil)
+	default:
+		t.st.HoldUntil = time.Time{}
 		t.evaluate(ctx)
 	}
 	if sub.Schedule != nil {
@@ -464,6 +487,10 @@ func (t *turn) attempt(ctx context.Context) bool {
 		if t.gone(err) {
 			return false
 		}
+		if errors.Is(err, ErrSourceUnavailable) {
+			t.unchecked(n, err)
+			return false
+		}
 		if err != nil || !ok {
 			why := SkipChanged
 			if errors.Is(err, ErrRulesUnavailable) {
@@ -473,8 +500,12 @@ func (t *turn) attempt(ctx context.Context) bool {
 			return false
 		}
 	}
-	sub, permit, err := c.Admit(ctx, t.st.Connection)
+	sub, permit, err := c.Admit(ctx, t.st.Connection, n.Match)
 	if t.gone(err) {
+		return false
+	}
+	if errors.Is(err, ErrSourceUnavailable) {
+		t.unchecked(n, err)
 		return false
 	}
 	if err != nil {
@@ -519,6 +550,22 @@ func (t *turn) attempt(ctx context.Context) bool {
 	}
 	t.outcome(ctx, n, t.s.cfg.Sender.Send(pctx, webhook.Call{URL: sub.URL, ID: n.ID, Timestamp: ts, Signature: sig, Body: n.Body, WriteBy: permit.WriteBy()}))
 	return true
+}
+
+// unchecked is a candidate a source of whose match could not be checked
+// (ADR 0042, I5, J6 and K9): nothing is sent. A frozen notice keeps its
+// identifier and body and is due again a minute later, never past its
+// GiveUpAfter; a match not yet frozen has no identity to keep, and is
+// rewound as changed, its connection's new mail held until that minute.
+func (t *turn) unchecked(n *notice, err error) {
+	t.s.fail("source", err)
+	at := t.now.Add(SourceRetry)
+	if n == t.st.InFlight {
+		n.NextAt = sooner(at, n.CreatedAt.Add(webhook.GiveUpAfter))
+		return
+	}
+	t.st.HoldUntil = at
+	t.forget(n, SkipChanged)
 }
 
 // freeze makes the candidate the notice in flight: its identifier and its
@@ -577,7 +624,7 @@ func (t *turn) forget(n *notice, why Skip) {
 			w.Match = nil
 		}
 		t.st.Progress = earlier(t.st.Progress, from)
-		t.dueNow()
+		t.rewound()
 	}
 }
 
@@ -624,7 +671,11 @@ func (s *Service) stop(ctx context.Context, connection string) bool {
 func (t *turn) next() time.Time {
 	var at []time.Time
 	if !t.soon.IsZero() {
-		at = append(at, t.soon)
+		// Every wake a turn asks for is new mail's or a retry's: none comes
+		// before the hold a source check set (ADR 0042, K9), not even one
+		// asked earlier in the same turn (more arrivals, e.More). A notice in
+		// flight and a scheduled run keep their own times, below.
+		at = append(at, later(t.soon, t.st.HoldUntil))
 	}
 	switch st := t.st; {
 	case st.InFlight != nil:

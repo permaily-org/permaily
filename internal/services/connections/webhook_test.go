@@ -413,7 +413,7 @@ func TestK31TwoEnclaves(t *testing.T) {
 	if ok, _ := b.s.Recheck(ctx, c, *e.Match); ok {
 		t.Fatal("a rule saved through the other enclave did not reach this one in five seconds")
 	}
-	sb, pb, err := b.s.Admit(ctx, c)
+	sb, pb, err := b.s.Admit(ctx, c, nil)
 	if err != nil || pb == nil {
 		t.Fatal(err)
 	}
@@ -622,13 +622,13 @@ func TestN2AdmitAnswersTheBasisOfItsOwnRead(t *testing.T) {
 	if ok, _ := e.s.Recheck(ctx, c, *ev.Match); !ok {
 		t.Fatal("does not stand")
 	}
-	s, p, err := e.s.Admit(ctx, c)
+	s, p, err := e.s.Admit(ctx, c, nil)
 	if err != nil || p == nil || s.Basis != ev.Match.Basis {
 		t.Fatalf("unchanged, the admission's basis is not the match's: %+v %+v", s, ev.Match.Basis)
 	}
 	p.Finish()
 	w.holdAll(e, account) // saved after the recheck, before the admission
-	s, p, err = e.s.Admit(ctx, c)
+	s, p, err = e.s.Admit(ctx, c, nil)
 	if err != nil || p == nil {
 		t.Fatal(err)
 	}
@@ -656,7 +656,7 @@ func TestAnAdmissionRacingAStopRegistersNoPermit(t *testing.T) {
 		t.Fatal(by)
 	}
 	// Started twice, or after it finished: cut.
-	_, p, err := e.s.Admit(context.Background(), c)
+	_, p, err := e.s.Admit(context.Background(), c, nil)
 	if err != nil || p == nil {
 		t.Fatal(err)
 	}

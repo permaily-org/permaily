@@ -185,8 +185,18 @@ type mailboxes struct {
 	msgs      map[string][]mail // by mailbox, oldest first
 	gone      map[string]bool
 	opened    []string
-	// fail fails every OpenForConnection.
-	fail error
+	// fail fails every OpenForConnection; failOpen fails it for one
+	// mailbox, closed answers contracts.ErrSourceClosed for one.
+	fail     error
+	failOpen map[string]error
+	closed   map[string]bool
+	// modelClosed opens a mailbox with inbox.Box.ModelClosed.
+	modelClosed map[string]bool
+	// marked, mirrored and history are what Sources answers of a message;
+	// sourceFail fails one read, sourceHook runs before each.
+	marked, mirrored, history map[string]bool
+	sourceFail                map[string]error
+	sourceHook                func(ctx context.Context, what, mailbox, id string) error
 }
 
 func (m *mailboxes) Catalogue(_ context.Context, account string) ([]string, error) {
@@ -201,11 +211,79 @@ func (m *mailboxes) OpenForConnection(_ context.Context, account, mailbox string
 	if m.fail != nil {
 		return inbox.Box{}, m.fail
 	}
+	if err := m.failOpen[mailbox]; err != nil {
+		return inbox.Box{}, err
+	}
 	if !slices.Contains(m.catalogue[account], mailbox) || m.gone[mailbox] {
 		return inbox.Box{}, contracts.ErrNotFound
 	}
+	if m.closed[mailbox] {
+		return inbox.Box{}, contracts.ErrSourceClosed
+	}
 	m.opened = append(m.opened, mailbox)
-	return inbox.Box{MailboxID: mailbox, Key: []byte(account)}, nil
+	return inbox.Box{MailboxID: mailbox, Key: []byte(account), ModelClosed: m.modelClosed[mailbox]}, nil
+}
+
+// Gone, Mirrored and History implement Sources over the fake's marks
+// (a person's delete committed, its item not yet deleted), mirrored
+// deletions and history, each failing with sourceFail when set for the
+// message.
+func (m *mailboxes) Gone(ctx context.Context, b inbox.Box, id string) (bool, error) {
+	return m.source(ctx, "gone", b, id, m.marked)
+}
+
+func (m *mailboxes) Mirrored(ctx context.Context, b inbox.Box, id string) (bool, error) {
+	return m.source(ctx, "mirrored", b, id, m.mirrored)
+}
+
+func (m *mailboxes) History(ctx context.Context, b inbox.Box, id string) (bool, error) {
+	return m.source(ctx, "history", b, id, m.history)
+}
+
+func (m *mailboxes) source(ctx context.Context, what string, b inbox.Box, id string, set map[string]bool) (bool, error) {
+	m.mu.Lock()
+	hook := m.sourceHook
+	m.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, what, b.MailboxID, id); err != nil {
+			return false, err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.sourceFail[what+" "+id]; err != nil {
+		return false, err
+	}
+	return set[id], nil
+}
+
+// setSource marks a message in one of the fake's sets (marked, mirrored,
+// history), or fails its reads of what with err (nil: answers again).
+func (m *mailboxes) setSource(what, id string, on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.marked == nil {
+		m.marked, m.mirrored, m.history = map[string]bool{}, map[string]bool{}, map[string]bool{}
+	}
+	set := map[string]map[string]bool{"gone": m.marked, "mirrored": m.mirrored, "history": m.history}[what]
+	if on {
+		set[id] = true
+	} else {
+		delete(set, id)
+	}
+}
+
+func (m *mailboxes) failSource(what, id string, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sourceFail == nil {
+		m.sourceFail = map[string]error{}
+	}
+	if err == nil {
+		delete(m.sourceFail, what+" "+id)
+		return
+	}
+	m.sourceFail[what+" "+id] = err
 }
 
 func (m *mailboxes) add(ml mail) {
@@ -228,6 +306,8 @@ type discloser struct {
 	// model.
 	fail  error
 	model contracts.MatchModel
+	// failMsg fails Message for one message (a transient read).
+	failMsg map[string]error
 	// askings is the Asker each call's context carried (inbox.AskerFrom),
 	// beside seen.
 	askings []askingSeen
@@ -237,13 +317,19 @@ type discloser struct {
 type askingSeen struct {
 	inbox.Asking
 	ok bool
+	// mailbox is the box the call read.
+	mailbox string
 }
 
-func (d *discloser) record(ctx context.Context, ds inbox.Disclosure) {
+func (d *discloser) record(ctx context.Context, ds inbox.Disclosure, b ...inbox.Box) {
 	a, ok := inbox.AskerFrom(ctx)
+	mailbox := ""
+	if len(b) > 0 {
+		mailbox = b[0].MailboxID
+	}
 	d.mu.Lock()
 	d.seen = append(d.seen, ds)
-	d.askings = append(d.askings, askingSeen{Asking: a, ok: ok})
+	d.askings = append(d.askings, askingSeen{Asking: a, ok: ok, mailbox: mailbox})
 	p := d.pause
 	d.mu.Unlock()
 	if p != nil {
@@ -291,7 +377,7 @@ func (d *discloser) outcome(ml mail, ds inbox.Disclosure) (inbox.Outcome, bool) 
 }
 
 func (d *discloser) Page(ctx context.Context, b inbox.Box, ds inbox.Disclosure, before string, limit int) (*inbox.DisclosePage, error) {
-	d.record(ctx, ds)
+	d.record(ctx, ds, b)
 	d.mu.Lock()
 	fail, model := d.fail, d.model
 	d.mu.Unlock()
@@ -340,9 +426,12 @@ func (d *discloser) find(b inbox.Box, id string) (mail, bool) {
 }
 
 func (d *discloser) Message(ctx context.Context, b inbox.Box, ds inbox.Disclosure, id string) (inbox.Outcome, error) {
-	d.record(ctx, ds)
+	d.record(ctx, ds, b)
 	d.mu.Lock()
 	fail := d.fail
+	if err := d.failMsg[id]; err != nil {
+		fail = err
+	}
 	d.mu.Unlock()
 	if fail != nil {
 		return inbox.Outcome{}, fail
@@ -359,7 +448,7 @@ func (d *discloser) Message(ctx context.Context, b inbox.Box, ds inbox.Disclosur
 }
 
 func (d *discloser) Attachment(ctx context.Context, b inbox.Box, ds inbox.Disclosure, id string, index int) (inbox.Outcome, *inbox.Attachment, error) {
-	d.record(ctx, ds)
+	d.record(ctx, ds, b)
 	if !slices.Contains(ds.Parts, contracts.PartAttachments) {
 		return inbox.Outcome{}, nil, contracts.ErrPartNotApproved
 	}
@@ -556,7 +645,7 @@ func (w *world) enclave() *Service {
 func (w *world) config(r Records) Config {
 	return Config{
 		OAuth: oauthConfig, Records: r, Entries: w.mem, Keys: w.keys, Vendors: w.vendors, Accounts: w.accts, Mailboxes: w.mbx,
-		Discloser: w.disc, Model: w.gate, ModelNotice: w.notice, Source: &accountrulestest.Fake{}, Receipts: w.rcpt,
+		Discloser: w.disc, Sources: w.mbx, Model: w.gate, ModelNotice: w.notice, Source: &accountrulestest.Fake{}, Receipts: w.rcpt,
 		Now: w.clock.now,
 	}
 }

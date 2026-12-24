@@ -158,6 +158,7 @@ func composeConnections(c connectionsParts) (*composedConnections, error) {
 		Accounts:    c.accounts,
 		Mailboxes:   connectionMailboxes{c.mailboxes},
 		Discloser:   store,
+		Sources:     inbox.NewReaderAt(c.entries, now),
 		Asker:       c.model,
 		Model:       c.model,
 		ModelNotice: domain.ModelNoticeVersion,
