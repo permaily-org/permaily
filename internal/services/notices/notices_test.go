@@ -27,6 +27,41 @@ func valid() []Notice {
 		n(KindConnectionApproved, conn), n(KindConnectionApproved, replaced), n(KindDeviceAdded, added),
 		n(KindConnectionRenewed, ends), n(KindConnectionEnding, ends), n(KindDeviceEndedReuse, Facts{Vendor: "claude.ai"}),
 		n(KindReceiptsIncident, Facts{}), n(KindDevicesSignedOut, Facts{By: ByOperator}), n(KindDevicesSignedOut, Facts{By: ByAdmin}),
+		reauthNotice(contracts.MailboxGmail, ReauthBroken), reauthNotice(contracts.MailboxIMAP, ReauthIMAPDisabled),
+	}
+}
+
+// reauthNotice is a valid KindMailboxNeedsReauth of kind and reason.
+func reauthNotice(kind contracts.MailboxKind, reason string) Notice {
+	const mailbox, brk = "mbx_aaaaaaaaaaaaaaaaaaaaaaaaaa", "0123456789abcdef0123456789abcdef"
+	return Notice{Account: "acc_ana2", Kind: KindMailboxNeedsReauth, Key: ReauthKey("acc_ana2", mailbox, brk), At: at,
+		Facts: Facts{Provider: kind, Reason: reason, Mailbox: mailbox, Break: brk}}
+}
+
+// The needs-reauth kind's facts: a provider kind, a known reason (IMAP's
+// turned off only for IMAP), a mailbox, a break, and the key made from
+// them; none of them on another kind.
+func TestTheReauthNoticesFacts(t *testing.T) {
+	for i, change := range []func(*Notice){
+		func(n *Notice) { n.Facts.Provider = contracts.MailboxForwarding },
+		func(n *Notice) { n.Facts.Reason = "" },
+		func(n *Notice) { n.Facts.Reason = ReauthIMAPDisabled }, // Gmail
+		func(n *Notice) { n.Facts.Mailbox = "mbx_A" },
+		func(n *Notice) { n.Facts.Break = "x" },
+		func(n *Notice) { n.Key = Key("acc_ana2", KindMailboxNeedsReauth, "other") },
+		func(n *Notice) { n.Facts.Vendor = "claude.ai" },
+	} {
+		n := reauthNotice(contracts.MailboxGmail, ReauthBroken)
+		change(&n)
+		if err := n.Check(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("change %d: %v", i, err)
+		}
+	}
+	for _, f := range []Facts{{Provider: contracts.MailboxGmail}, {Reason: ReauthBroken}, {Mailbox: "mbx_aaaaaaaaaaaaaaaaaaaaaaaaaa"}, {Break: "0123456789abcdef0123456789abcdef"}} {
+		n := Notice{Account: "acc_ana2", Kind: KindReceiptsIncident, Key: Key("acc_ana2", KindReceiptsIncident, "x"), At: at, Facts: f}
+		if err := n.Check(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("a reauth fact on another kind: %v", err)
+		}
 	}
 }
 

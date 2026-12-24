@@ -284,6 +284,10 @@ func sampleNotice(kind notices.Kind, vendor string) notices.Notice {
 		n.Facts = notices.Facts{Vendor: vendor}
 	case notices.KindDevicesSignedOut:
 		n.Facts = notices.Facts{By: notices.ByOperator}
+	case notices.KindMailboxNeedsReauth:
+		const mailbox, breakID = "mbx_aaaaaaaaaaaaaaaaaaaaaaaaaa", "0123456789abcdef0123456789abcdef"
+		n.Key = notices.ReauthKey(sampleAccount, mailbox, breakID)
+		n.Facts = notices.Facts{Provider: contracts.MailboxGmail, Reason: notices.ReauthBroken, Mailbox: mailbox, Break: breakID}
 	}
 	return n
 }
@@ -444,7 +448,7 @@ func TestE37EveryNoticeAboutConnectionsIsASample(t *testing.T) {
 			t.Errorf("%s has no sample (%v)", kind, err)
 		}
 	}
-	if n := len(connectionSamples()); n != 26 {
-		t.Errorf("%d samples of the notices about connections, want 26", n)
+	if n := len(connectionSamples()); n != 28 {
+		t.Errorf("%d samples of the notices about connections, want 28", n)
 	}
 }
