@@ -2,25 +2,32 @@ package mailboxes
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 )
 
-// ADR 0042, pull request 0: nothing opens with AccessModel until pull
-// request 1 adds its column; the access table refuses it, for every
-// standing.
-func TestAccessModelIsRefusedUntilItsColumn(t *testing.T) {
-	for _, st := range []Standing{{TermsAgreed: true}, {Closing: true}, {}} {
-		if err := allows(st, AccessModel); !errors.Is(err, contracts.ErrNotFound) {
-			t.Errorf("%+v: %v", st, err)
+// ADR 0042, pull request 1: AccessModel has AccessSearch's row of the
+// standing (its column for provider kinds is the access table's,
+// TestT84TheAccessTablesColumn).
+func TestAccessModelHasTheSearchsRow(t *testing.T) {
+	for _, st := range []Standing{{TermsAgreed: true}, {Closing: true}, {}, {Closing: true, TermsAgreed: true}} {
+		if got, want := allows(st, AccessModel), allows(st, AccessSearch); !errors.Is(got, want) {
+			t.Errorf("%+v: %v, not %v", st, got, want)
 		}
 	}
-	if AccessModel == AccessConnection || KeyProviderSeen != "seen#p" {
+	if AccessModel == AccessConnection || KeyProviderSeen != inbox.KeySeenProvider || inbox.KeySeenProvider != "seen#p" {
 		t.Error("the seam's names")
+	}
+	for _, s := range []ClaimState{ClaimImporting, ClaimStored, ClaimExcluded, ClaimChecking, ClaimDeleting, ClaimGone} {
+		if !slices.Contains([]string{inbox.SeenImporting, inbox.SeenStored, inbox.SeenExcluded, inbox.SeenChecking, inbox.SeenDeleting, inbox.SeenGone}, string(s)) {
+			t.Errorf("%s is not one of inbox's", s)
+		}
 	}
 }
 

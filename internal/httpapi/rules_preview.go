@@ -88,7 +88,8 @@ func (a *rulesAPI) preview(w http.ResponseWriter, r *http.Request, p accountrule
 		return
 	}
 	c := mailboxes.Caller{Account: p.Account, ConfirmedUntil: p.ConfirmedUntil}
-	b, err := m.cfg.Service.Open(r.Context(), c, in.Mailbox, mailboxes.AccessSearch)
+	// The criteria's preview may ask the model: AccessModel (ADR 0042, T84).
+	b, err := m.cfg.Service.Open(r.Context(), c, in.Mailbox, mailboxes.AccessModel)
 	if err != nil {
 		a.fail(w, r, err)
 		return
@@ -280,8 +281,8 @@ const previewRuleID = "rul_preview"
 
 // removal answers one message as the checked draft's removal would leave it
 // (inbox.PreviewRemoval, on the message's one view, as a connection's read
-// removes it): opened as the person's read of one message is
-// (mailboxes.AccessReadMessage), its text read under the mailboxes routes'
+// removes it): opened as a request that may ask the model
+// (mailboxes.AccessModel, which has the person's read's row), its text read under the mailboxes routes'
 // read budget; with ask_model the rules' notice in force agreed and the
 // sentences asked through the mailboxes routes' Asker in the account's
 // share, without it a removal by meaning removes the whole subject and text
@@ -294,7 +295,8 @@ func (a *rulesAPI) removal(w http.ResponseWriter, r *http.Request, p accountrule
 		return
 	}
 	c := mailboxes.Caller{Account: p.Account, ConfirmedUntil: p.ConfirmedUntil}
-	b, err := m.cfg.Service.Open(r.Context(), c, in.Mailbox, mailboxes.AccessReadMessage)
+	// The removal's preview may ask the model: AccessModel (ADR 0042, T84).
+	b, err := m.cfg.Service.Open(r.Context(), c, in.Mailbox, mailboxes.AccessModel)
 	if err != nil {
 		a.fail(w, r, err)
 		return

@@ -20,6 +20,14 @@ import (
 type Box struct {
 	MailboxID string
 	Key       []byte
+	// ModelClosed says the image closes the model's use of this mailbox's
+	// mail (ADR 0042, "The two bits are independent", G7): set by
+	// mailboxes.Service.Open and OpenForConnection from the record's signed
+	// kind and the compiled providers.uses[kind].model, true only for a
+	// provider mailbox whose model use is closed. The discloser asks the
+	// model for a message of a box only while it is false, and behaves for a
+	// closed box as it does without an Asker in its context.
+	ModelClosed bool
 }
 
 // Reader is what the inbox's routes do with an opened mailbox; pull request 2
@@ -66,6 +74,31 @@ type Reader interface {
 	// were there: for each the raw object, the message item, its txt# and
 	// its confirm# entry. One that is not there counts as nothing.
 	Delete(ctx context.Context, b Box, ids []string) (int, error)
+	// Gone reports whether the deletion mark of the message (ADR 0028's, in
+	// GonePartition, which Delete writes before it deletes anything) is
+	// there: a person's delete is committed from its mark, before the item
+	// goes (ADR 0042, J1). A failed read of the mark is an error, never an
+	// answer; an identifier that is not one is contracts.ErrNotFound.
+	Gone(ctx context.Context, b Box, id string) (bool, error)
+	// Mirrored reports whether a mirrored deletion of the message is
+	// committed (ADR 0042, K3): it reads the message's item, then the
+	// provider claim its StoredMeta.Claim names (a key under KeySeenProvider)
+	// and answers true when that claim is deleting, gone or excluded, names
+	// another message (a later copy took a gone claim over), or is not
+	// there. A forwarded message (no claim, or a claim that is not a
+	// provider's) reads no claim and answers false. contracts.ErrNotFound
+	// when the item is not there or does not open under the box's key; a
+	// failed read of the claim, or a claim that does not open, is an error,
+	// never an answer.
+	Mirrored(ctx context.Context, b Box, id string) (bool, error)
+	// History reports whether the message is a provider's past (ADR 0042,
+	// "Storing", choice 7): its item's StoredMeta.Origin is "history", which
+	// webhooks never notify. Forwarded mail, and a provider message from the
+	// live stream, answer false; a meta written before Origin existed
+	// answers false (forwarded mail is the only mail stored before it).
+	// contracts.ErrNotFound when the item is not there or does not open
+	// under the box's key; a failed read is an error, never an answer.
+	History(ctx context.Context, b Box, id string) (bool, error)
 }
 
 // What reading is bounded by (ADR 0026, "The inbox").
@@ -152,6 +185,19 @@ type StoredMeta struct {
 	// the raw message sealed with it. The size stored beside the item is
 	// whoever writes the table's to set, and is never read for a condition.
 	Size int64 `json:"size,omitempty"`
+
+	// What the ingress records of where the message came from (ADR 0042,
+	// "Storing"), from pull request 1 on. Source is the provider kind of a
+	// message read from a provider ("gmail", "outlook", "imap"), empty for
+	// forwarded mail; Origin is "live" or "history" for a provider message
+	// (webhooks select only live ones, choice 7), empty for forwarded mail;
+	// Claim is the key of the seen# entry that fixed the message, for every
+	// ingress, which a person's delete reads (G1) and the webhook check of
+	// a mirrored deletion reads for a provider message (K3). A meta written
+	// before has none of them.
+	Source string `json:"source,omitempty"`
+	Origin string `json:"origin,omitempty"`
+	Claim  string `json:"claim,omitempty"`
 }
 
 // MetaFormat is the format of StoredMeta that delivery writes: 2 since ADR
@@ -217,7 +263,51 @@ type SeenEntry struct {
 	ClaimedAt time.Time `json:"claimed_at"`
 	// StoredAt is when it was marked stored; zero while it is a claim.
 	StoredAt time.Time `json:"stored_at,omitzero"`
+
+	// A provider message's claim (ADR 0042, "Records and layout"; its key
+	// starts with KeySeenProvider) carries the rest; a forwarded claim has
+	// none of it. State orders every effect on the message (one of the
+	// Seen states: importing, stored, excluded, checking, deleting, gone),
+	// and Stored is true exactly while it is stored; Provider names the
+	// occurrence; ExcludedWhy says why a claim is excluded; CheckedAt is
+	// the time of the last evidence a write of it followed; CheckedIn and
+	// ReconciledIn are the proof slots (J3). Every transition is a write at
+	// the version read; mailboxes.Service makes them.
+	State        string        `json:"state,omitempty"`
+	Provider     *SeenProvider `json:"provider,omitempty"`
+	ExcludedWhy  string        `json:"excluded_why,omitempty"`
+	CheckedAt    time.Time     `json:"checked_at,omitzero"`
+	CheckedIn    string        `json:"checked_in,omitempty"`
+	ReconciledIn string        `json:"reconciled_in,omitempty"`
 }
+
+// SeenProvider is the occurrence a provider claim names, so a claim names
+// its own scope (ADR 0042, G4, G5): the provider kind, Gmail's message id or
+// Graph's immutable id, or IMAP's folder, UIDVALIDITY and UID.
+type SeenProvider struct {
+	Kind        string `json:"kind"`
+	ID          string `json:"id,omitempty"`
+	Folder      string `json:"folder,omitempty"`
+	UIDValidity uint32 `json:"uidvalidity,omitempty"`
+	UID         uint32 `json:"uid,omitempty"`
+}
+
+// The states of a provider claim (SeenEntry.State), mailboxes.ClaimState's
+// values. Forwarded claims have no state, only Stored.
+const (
+	SeenImporting = "importing"
+	SeenStored    = "stored"
+	SeenExcluded  = "excluded"
+	SeenChecking  = "checking"
+	SeenDeleting  = "deleting"
+	SeenGone      = "gone"
+)
+
+// KeySeenProvider starts the key of every provider message's claim (ADR
+// 0042, "Records and layout"): seen#p, the hex HMAC of the scope, a dot, the
+// hex HMAC of the identifier (ProviderSeenKey). A forwarded claim's key is
+// KeySeen and a hex digest, so it never starts with it.
+const KeySeenProvider = KeySeen + "p"
 
 // What a message may hold before parsing stops reading it (ADR 0026, "What a
 // message may hold"). Past one, the message is still stored whole, with
