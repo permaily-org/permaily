@@ -80,15 +80,21 @@ func (s *Service) checkSources(ctx context.Context, d *connDoc, msgs []webhooks.
 	if s.cfg.Sources == nil {
 		return unavailable(errNoSources)
 	}
+	// Every mailbox is tried once, whether its opening succeeds or not: a
+	// mailbox that fails for now is not asked again for each of its
+	// contributors (each try holding the check), and the others are still
+	// opened, so a confirmed change in one of them is found.
 	boxes := map[string]inbox.Box{}
+	tried := map[string]bool{}
 	var failed error
 	for _, c := range msgs {
 		if !slices.Contains(d.Mailboxes, c.Mailbox) {
 			return errSourceChanged
 		}
-		if _, ok := boxes[c.Mailbox]; ok {
+		if tried[c.Mailbox] {
 			continue
 		}
+		tried[c.Mailbox] = true
 		box, err := s.cfg.Mailboxes.OpenForConnection(ctx, d.Account, c.Mailbox)
 		switch {
 		case errors.Is(err, contracts.ErrNotFound), errors.Is(err, contracts.ErrSourceClosed):

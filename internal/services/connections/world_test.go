@@ -196,7 +196,9 @@ type mailboxes struct {
 	// sourceFail fails one read, sourceHook runs before each.
 	marked, mirrored, history map[string]bool
 	sourceFail                map[string]error
-	sourceHook                func(ctx context.Context, what, mailbox, id string) error
+	// tries counts every opening asked for, by mailbox, failed ones too.
+	tries      map[string]int
+	sourceHook func(ctx context.Context, what, mailbox, id string) error
 }
 
 func (m *mailboxes) Catalogue(_ context.Context, account string) ([]string, error) {
@@ -208,6 +210,10 @@ func (m *mailboxes) Catalogue(_ context.Context, account string) ([]string, erro
 func (m *mailboxes) OpenForConnection(_ context.Context, account, mailbox string) (inbox.Box, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.tries == nil {
+		m.tries = map[string]int{}
+	}
+	m.tries[mailbox]++
 	if m.fail != nil {
 		return inbox.Box{}, m.fail
 	}

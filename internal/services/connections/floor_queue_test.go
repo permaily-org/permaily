@@ -883,6 +883,65 @@ func TestAdmitReadsAgainWhenItsCachedReadLeavesTooLittle(t *testing.T) {
 	}
 }
 
+// ADR 0042 (J6, K9): a check opens each mailbox of a match once, whether
+// the opening succeeds or not. Four contributors share a mailbox whose
+// opening fails for now: Recheck and Admit each try it once (not once per
+// contributor, each try holding the check), still open the other mailbox,
+// and answer ErrSourceUnavailable; with the other mailbox's message
+// deleted, each finds that confirmed change.
+func TestACheckOpensEachMailboxOnceEvenWhenItFails(t *testing.T) {
+	ctx := context.Background()
+	w := newQueueWorld(t)
+	c := w.newMail()
+	var msgs []webhooks.Cursor
+	for i := range 4 {
+		msgs = append(msgs, w.deliver(c, 0, 61+i))
+	}
+	other := w.deliver(c, 1, 65)
+	msgs = append(msgs, other)
+	sub, err := w.e.s.Subscription(ctx, c.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := webhooks.Match{Basis: sub.Basis, From: webhooks.Progress{Cursor: webhooks.Cursor{Received: w.at(60)}}, Messages: msgs}
+	w.mbx.mu.Lock()
+	w.mbx.failOpen = map[string]error{c.mbx[0]: errTransient}
+	w.mbx.mu.Unlock()
+	tries := func(t *testing.T, check func()) {
+		t.Helper()
+		w.mbx.mu.Lock()
+		w.mbx.tries = nil
+		w.mbx.mu.Unlock()
+		check()
+		w.mbx.mu.Lock()
+		defer w.mbx.mu.Unlock()
+		if w.mbx.tries[c.mbx[0]] != 1 || w.mbx.tries[c.mbx[1]] != 1 {
+			t.Fatalf("openings by mailbox: %v", w.mbx.tries)
+		}
+	}
+	tries(t, func() {
+		if ok, err := w.e.s.Recheck(ctx, c.id, m); ok || !errors.Is(err, webhooks.ErrSourceUnavailable) {
+			t.Fatalf("Recheck: %v %v", ok, err)
+		}
+	})
+	tries(t, func() {
+		if _, p, err := w.e.s.Admit(ctx, c.id, &m); p != nil || !errors.Is(err, webhooks.ErrSourceUnavailable) {
+			t.Fatalf("Admit: %v %v", p, err)
+		}
+	})
+	w.remove(other)
+	tries(t, func() {
+		if ok, err := w.e.s.Recheck(ctx, c.id, m); ok || err != nil {
+			t.Fatalf("Recheck with a confirmed change: %v %v", ok, err)
+		}
+	})
+	tries(t, func() {
+		if s, p, err := w.e.s.Admit(ctx, c.id, &m); p != nil || err != nil || s.Calls || s.Why != webhooks.SkipChanged {
+			t.Fatalf("Admit with a confirmed change: %+v %v %v", s, p, err)
+		}
+	})
+}
+
 // dueAt says whether some connection is due in t's minute (the due
 // index).
 func (w *queueWorld) dueAt(_ *hookEnclave, t time.Time) bool {
