@@ -40,6 +40,7 @@ func TestPreflightMIME(t *testing.T) {
 		"folded":          strings.Replace(multipart("b1", 3, 0), `; boundary="b1"`, ";\r\n boundary=\"b1\"", 1),
 		"closing padding": strings.Replace(multipart("b1", 3, 0), "--b1--", "--b1--  ", 1),
 		"no multipart":    "From: a@example.org\r\n\r\n--b1\r\nnot a part\r\n",
+		"no value":        strings.Replace(multipart("b1", 3, 0), `; boundary="b1"`, `; boundary="b1"; note="boundary words"; xboundary=""`, 1),
 		"another field":   "From: a@example.org\r\nX-Note: boundary=b1\r\n\r\n" + strings.Repeat("--b1\r\nline\r\n", inbox.MaxMIMEParts),
 	}
 	for name, raw := range ok {

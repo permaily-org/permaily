@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -289,4 +290,220 @@ func TestADeleteWritesOnlyItsOwnImportingClaim(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ADR 0042, G1, the writer's half: a takeover reads the message's deletion
+// mark first and, when it is there, marks the claim stored and writes
+// nothing; Store reads the mark again after its item and, when it is there,
+// deletes what it wrote through its Deleter (the Reader, which writes the
+// claim stored first) and answers ErrDeleted; a failed read of the mark, or
+// a failed delete, is an error, never success.
+func TestTheWritersReadsOfTheMark(t *testing.T) {
+	ctx := context.Background()
+	at := now
+	clock := func() time.Time { return at }
+	raw := []byte(plainMail)
+	p := inbox.Parse(ctx, raw)
+	setup := func(t *testing.T) (*world, inbox.Writer, string) {
+		w := newWorld(t)
+		wr := inbox.Writer{Entries: w.st, Parts: w.mem, Now: clock, SeenFor: 7 * 24 * time.Hour, ClaimStale: 2 * time.Minute, Deleter: inbox.NewReaderAt(w.mem, clock)}
+		seen, err := inbox.SeenKey(w.b.Key, "ann@example.org", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w, wr, seen
+	}
+	mark := func(t *testing.T, w *world, mid string) {
+		t.Helper()
+		if err := w.st.PutEntry(ctx, &store.Entry{Partition: inbox.GonePartition, Key: inbox.GoneKey(w.b.MailboxID, mid), Value: []byte("gone"), UpdatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("store finds the mark", func(t *testing.T) {
+		w, wr, seen := setup(t)
+		c, err := wr.Claim(ctx, w.b, seen, 30)
+		if err != nil || c.Key() != inbox.KeySeen+seen || c.Version() != 1 || (&inbox.Claim{}).Version() != 0 {
+			t.Fatalf("the claim: %v", err)
+		}
+		mark(t, w, c.Seen.Message)
+		if err := wr.Store(ctx, w.b, c, &p, raw, nil); !errors.Is(err, inbox.ErrDeleted) {
+			t.Fatalf("store: %v", err)
+		}
+		if _, err := w.mem.Item(ctx, w.b.MailboxID, c.Seen.Message); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("the item stays: %v", err)
+		}
+		e, _ := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), c.Key())
+		if s, err := inbox.OpenSeen(w.b, e); err != nil || !s.Stored {
+			t.Fatalf("the claim: %+v %v", s, err)
+		}
+	})
+	t.Run("failures", func(t *testing.T) {
+		for name, cut := range map[string]func(step store.Step, partition, key string) bool{
+			"the mark's read": func(s store.Step, p, _ string) bool { return s == store.StepRead && p == inbox.GonePartition },
+			"the delete":      func(s store.Step, _, _ string) bool { return s == store.StepDeleteRaw },
+		} {
+			w, wr, seen := setup(t)
+			c, err := wr.Claim(ctx, w.b, seen, 30)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mark(t, w, c.Seen.Message)
+			w.mem.Interrupt = func(_ context.Context, s store.Step, p, k string) error {
+				if cut(s, p, k) {
+					return errors.New("the table did not answer")
+				}
+				return nil
+			}
+			err = wr.Store(ctx, w.b, c, &p, raw, nil)
+			w.mem.Interrupt = nil
+			if err == nil || errors.Is(err, inbox.ErrDeleted) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	})
+	t.Run("a takeover finds the mark", func(t *testing.T) {
+		w, wr, seen := setup(t)
+		c, err := wr.Claim(ctx, w.b, seen, 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mark(t, w, c.Seen.Message)
+		at = now.Add(3 * time.Minute)
+		defer func() { at = now }()
+		w.mem.Interrupt = func(_ context.Context, s store.Step, p, _ string) error {
+			if s == store.StepRead && p == inbox.GonePartition {
+				return errors.New("the table did not answer")
+			}
+			return nil
+		}
+		if _, err := wr.Claim(ctx, w.b, seen, 30); err == nil {
+			t.Error("a failed read of the mark answered")
+		}
+		w.mem.Interrupt = func(_ context.Context, s store.Step, p, _ string) error {
+			if s == store.StepEntry && p == inbox.Partition(w.b.MailboxID) {
+				return errors.New("the table did not answer")
+			}
+			return nil
+		}
+		if _, err := wr.Claim(ctx, w.b, seen, 30); err == nil {
+			t.Error("a failed write answered")
+		}
+		w.mem.Interrupt = nil
+		again, err := wr.Claim(ctx, w.b, seen, 30)
+		if err != nil || !again.Stored() || again.Seen.Message != c.Seen.Message {
+			t.Fatalf("the takeover: %+v %v", again, err)
+		}
+		if _, err := w.mem.ReadRaw(ctx, w.b.MailboxID, c.Seen.Message, 1<<20); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("written: %v", err)
+		}
+	})
+}
+
+// ADR 0042, G1, the delete's half: a person's delete writes the message's
+// importing claim stored (a provider's state with it) at the version read,
+// tries again when another write moved it, fails when it keeps moving or
+// cannot be read, and deletes nothing until then.
+func TestADeleteWritesTheClaimStoredFirst(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*world, string, string) {
+		w := newWorld(t)
+		k, _ := inbox.ProviderSeenKey(w.b.Key, "gmail", "18c1")
+		k = inbox.KeySeen + k
+		mid := w.seedClaimed(now.Add(-time.Hour), k, "gmail")
+		w.putClaim(k, inbox.SeenEntry{Message: mid, State: inbox.SeenImporting, CheckedIn: "x", Provider: &inbox.SeenProvider{Kind: "gmail", ID: "18c1"}})
+		return w, k, mid
+	}
+	claim := func(t *testing.T, w *world, k string) *inbox.SeenEntry {
+		t.Helper()
+		e, err := w.st.GetEntry(ctx, inbox.Partition(w.b.MailboxID), k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := inbox.OpenSeen(w.b, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	t.Run("written stored", func(t *testing.T) {
+		w, k, mid := setup(t)
+		// Another write moves the claim once while the delete writes it.
+		var once sync.Once
+		w.mem.Interrupt = func(_ context.Context, s store.Step, _, key string) error {
+			if s == store.StepEntry && key == k {
+				once.Do(func() {
+					e, _ := w.mem.GetEntry(ctx, inbox.Partition(w.b.MailboxID), k)
+					e.Version++
+					w.mem.SetEntry(*e)
+				})
+			}
+			return nil
+		}
+		n, err := w.r.Delete(ctx, w.b, []string{mid})
+		w.mem.Interrupt = nil
+		if err != nil || n != 1 {
+			t.Fatalf("delete: %d %v", n, err)
+		}
+		if s := claim(t, w, k); !s.Stored || s.State != inbox.SeenStored || s.CheckedIn != "" {
+			t.Fatalf("the claim: %+v", s)
+		}
+	})
+	t.Run("kept moving", func(t *testing.T) {
+		w, k, mid := setup(t)
+		w.mem.Interrupt = func(_ context.Context, s store.Step, _, key string) error {
+			if s == store.StepEntry && key == k {
+				e, _ := w.mem.GetEntry(ctx, inbox.Partition(w.b.MailboxID), k)
+				e.Version++
+				w.mem.SetEntry(*e)
+			}
+			return nil
+		}
+		_, err := w.r.Delete(ctx, w.b, []string{mid})
+		w.mem.Interrupt = nil
+		if !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("delete: %v", err)
+		}
+		if _, err := w.mem.Item(ctx, w.b.MailboxID, mid); err != nil {
+			t.Fatalf("deleted: %v", err)
+		}
+	})
+	t.Run("no claim", func(t *testing.T) {
+		w, k, mid := setup(t)
+		if err := w.st.DeleteEntry(ctx, inbox.Partition(w.b.MailboxID), k); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := w.r.Delete(ctx, w.b, []string{mid}); err != nil || n != 1 {
+			t.Fatalf("a delete whose claim expired: %d %v", n, err)
+		}
+	})
+	t.Run("mirrored not read", func(t *testing.T) {
+		w, k, mid := setup(t)
+		w.mem.Interrupt = func(_ context.Context, s store.Step, _, key string) error {
+			if s == store.StepRead && key == k {
+				return errors.New("the table did not answer")
+			}
+			return nil
+		}
+		defer func() { w.mem.Interrupt = nil }()
+		if _, err := w.r.Mirrored(ctx, w.b, mid); err == nil || errors.Is(err, contracts.ErrNotFound) {
+			t.Fatalf("a claim not read answered: %v", err)
+		}
+	})
+	t.Run("not read", func(t *testing.T) {
+		w, k, mid := setup(t)
+		w.mem.Interrupt = func(_ context.Context, s store.Step, _, key string) error {
+			if s == store.StepRead && key == k {
+				return errors.New("the table did not answer")
+			}
+			return nil
+		}
+		_, err := w.r.Delete(ctx, w.b, []string{mid})
+		w.mem.Interrupt = nil
+		if err == nil {
+			t.Fatal("a delete whose claim was not read")
+		}
+		if _, err := w.mem.Item(ctx, w.b.MailboxID, mid); err != nil {
+			t.Fatalf("deleted: %v", err)
+		}
+	})
 }

@@ -104,6 +104,19 @@ func SetImportWait(d time.Duration) time.Duration {
 	return old
 }
 
+// FillImportSlots takes every import slot of s, for a test, and gives back
+// the function that releases them.
+func FillImportSlots(s *Service) func() {
+	for range ImportsAtOnce {
+		s.imports <- struct{}{}
+	}
+	return func() {
+		for range ImportsAtOnce {
+			<-s.imports
+		}
+	}
+}
+
 // RecordJSON is a mailbox's record as signed, and its sealed part opened.
 func RecordJSON(ctx context.Context, s *Service, id string) (record, sealed []byte, err error) {
 	l, err := s.load(ctx, id)

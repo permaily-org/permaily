@@ -48,4 +48,10 @@ func TestKeptWhole(t *testing.T) {
 	if strings.Count(string(out), `"state"`) != 1 || !strings.Contains(string(out), `"state":"disconnecting"`) {
 		t.Fatalf("a known member: %s", out)
 	}
+	// What is not an object of its fields is an error, never a record.
+	for _, v := range []any{&mailboxDoc{}, &privateDoc{}, &listDoc{}, &listEntry{}} {
+		if err := json.Unmarshal([]byte(`"a string"`), v); err == nil {
+			t.Errorf("%T read a string", v)
+		}
+	}
 }
