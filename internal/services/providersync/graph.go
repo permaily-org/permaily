@@ -64,7 +64,10 @@ func (st *step) runGraph() (bool, error) {
 	}
 	if st.ps.list == nil {
 		// The first step of a poll discovers before it reads.
-		if err := st.listFolders(); err != nil {
+		if err := st.listFolders(); errors.Is(err, errDiscovering) {
+			// The walk goes on in the next step (F11).
+			return true, nil
+		} else if err != nil {
 			return false, err
 		}
 		st.ps.list = st.list
@@ -763,6 +766,17 @@ func (s *turnSource) Evidence(ctx context.Context, sc providers.Scope, o []provi
 	s.t.take(s.side)
 	defer s.t.give(s.side)
 	return s.Source.Evidence(ctx, sc, o)
+}
+
+// Parent reads a folder's parent in this side's turn (placeOf).
+func (s *turnSource) Parent(ctx context.Context, id string) (string, error) {
+	fw, ok := s.Source.(providers.FolderWalker)
+	if !ok {
+		return "", providers.ErrInvalid
+	}
+	s.t.take(s.side)
+	defer s.t.give(s.side)
+	return fw.Parent(ctx, id)
 }
 
 func (s *turnSource) Raw(ctx context.Context, o providers.Occurrence, buf []byte) (providers.Fetched, error) {

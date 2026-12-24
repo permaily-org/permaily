@@ -45,6 +45,11 @@ type step struct {
 	handoffs []*store.Entry
 	// list is this step's folder discovery (Graph, IMAP).
 	list *providers.FolderList
+	// places are the Graph parents this step placed by reading their
+	// ancestry again (placeOf), when its listing came from a walk that
+	// spans steps; walked says this step gave the walk its share (F11).
+	places map[string]providers.Class
+	walked bool
 	// effects counts the effects this step started.
 	effects int
 	// reincluded are folders included again; orphans fold# entries whose

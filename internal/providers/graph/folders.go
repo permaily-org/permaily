@@ -46,9 +46,174 @@ func (s *source) Folders(ctx context.Context) (providers.FolderList, error) {
 		return providers.FolderList{}, err
 	}
 	defer done()
-	found, complete, err := s.discover(ctx)
+	w := &providers.FolderWalk{}
+	if err := s.walk(ctx, w, -1); err != nil {
+		return providers.FolderList{}, err
+	}
+	l, err := s.listing(ctx, w)
+	return l, s.settle(err)
+}
+
+// walkState is a walk's own state: the folders found, the next listing to
+// read (-1 the root's), and the request of the listing in progress.
+type walkState struct {
+	found    []*listed
+	byID     map[string]*listed
+	next     int
+	req      request
+	reading  bool
+	parent   string
+	depth    int
+	complete bool
+}
+
+// Walk implements providers.FolderWalker.
+func (s *source) Walk(ctx context.Context, w *providers.FolderWalk, max int) error {
+	done, err := s.enter()
+	if err != nil {
+		return err
+	}
+	defer done()
+	return s.settle(s.walk(ctx, w, max))
+}
+
+// Listing implements providers.FolderWalker.
+func (s *source) Listing(ctx context.Context, w *providers.FolderWalk) (providers.FolderList, error) {
+	done, err := s.enter()
 	if err != nil {
 		return providers.FolderList{}, err
+	}
+	defer done()
+	l, err := s.listing(ctx, w)
+	return l, s.settle(err)
+}
+
+// Parent implements providers.FolderWalker: GET /me/mailFolders/{id}, as a
+// well-known lookup is, by the folder's id.
+func (s *source) Parent(ctx context.Context, id string) (string, error) {
+	if !segment(id, providers.MaxFolderBytes) {
+		return "", providers.ErrInvalid
+	}
+	done, err := s.enter()
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	_, parent, ok, err := s.lookup(ctx, id)
+	switch {
+	case err != nil:
+		return "", s.settle(err)
+	case !ok:
+		return "", s.settle(providers.ErrNotFound)
+	}
+	return parent, s.settle(nil)
+}
+
+// walk runs w's listings, breadth first, at most max requests (max < 0:
+// to its end): the root's, then each found folder's childFolders, page by
+// page through bound continuations, at most MaxFolders to MaxFolderDepth.
+// A listing that fails, a continuation refused or a bound passed leaves the
+// walk incomplete; a refused grant, throttling or the context's end fail
+// it, the walk resuming at that request.
+func (s *source) walk(ctx context.Context, w *providers.FolderWalk, max int) error {
+	st, _ := w.State.(*walkState)
+	if st == nil {
+		st = &walkState{byID: map[string]*listed{}, next: -1, complete: true}
+		w.State = st
+	}
+	for sent := 0; !w.Done && (max < 0 || sent < max); {
+		if !st.reading && !st.start() {
+			w.Done, w.Complete = true, st.complete
+			break
+		}
+		page, err := s.folderPage(ctx, st.req)
+		sent++
+		w.Requests++
+		if err != nil {
+			if stopsDiscovery(err) {
+				return err
+			}
+			st.complete = false
+			st.end()
+			continue
+		}
+		if !st.take(page) || !page.whole {
+			st.complete = false
+			st.end()
+			continue
+		}
+		if !page.gotNext {
+			st.end()
+			continue
+		}
+		r, err := bindFolders(page.next, st.parent)
+		if err != nil {
+			st.complete = false
+			st.end()
+			continue
+		}
+		st.req = r
+	}
+	return nil
+}
+
+// start begins the next listing: false when none is left.
+func (st *walkState) start() bool {
+	if st.next < 0 {
+		st.req, st.parent, st.depth, st.reading = folderList(""), "", 1, true
+		return true
+	}
+	for ; st.next < len(st.found); st.next++ {
+		f := st.found[st.next]
+		if f.children == 0 || f.search || f.conflict {
+			continue
+		}
+		if f.depth >= providers.MaxFolderDepth {
+			st.complete = false
+			continue
+		}
+		st.req, st.parent, st.depth, st.reading = folderList(f.id), f.id, f.depth+1, true
+		return true
+	}
+	return false
+}
+
+// end ends the listing in progress.
+func (st *walkState) end() {
+	st.reading = false
+	st.next++
+}
+
+// take adds a page's folders: false when MaxFolders stopped it.
+func (st *walkState) take(page folderAnswer) bool {
+	for _, v := range page.folders {
+		f := &listed{id: v.id, parent: v.parent, depth: st.depth, search: v.typ == searchFolderType, top: st.parent == "", children: v.children}
+		if st.parent != "" && v.parent != st.parent {
+			// Listed under parent but naming another: it moved while the
+			// listings were read.
+			f.conflict = true
+		}
+		if prev, ok := st.byID[f.id]; ok {
+			if prev.parent != f.parent || prev.top != f.top {
+				prev.conflict = true
+			}
+			continue
+		}
+		if len(st.found) == providers.MaxFolders {
+			return false
+		}
+		st.byID[f.id] = f
+		st.found = append(st.found, f)
+	}
+	return true
+}
+
+// listing is the FolderList of a done walk with this call's well-known
+// lookups.
+func (s *source) listing(ctx context.Context, w *providers.FolderWalk) (providers.FolderList, error) {
+	st, _ := w.State.(*walkState)
+	if st == nil || !w.Done {
+		return providers.FolderList{}, providers.ErrInvalid
 	}
 	wellKnown := map[string]string{}
 	parents := map[string]string{}
@@ -65,85 +230,7 @@ func (s *source) Folders(ctx context.Context) (providers.FolderList, error) {
 			}
 		}
 	}
-	return assemble(found, wellKnown, parents, order, complete), s.settle(nil)
-}
-
-// discover runs the listings: what they found, and whether every one ran to
-// its end within the bounds.
-func (s *source) discover(ctx context.Context) ([]*listed, bool, error) {
-	var found []*listed
-	byID := map[string]*listed{}
-	complete := true
-	add := func(f *listed) bool {
-		if prev, ok := byID[f.id]; ok {
-			if prev.parent != f.parent || prev.top != f.top {
-				prev.conflict = true
-			}
-			return true
-		}
-		if len(found) == providers.MaxFolders {
-			return false
-		}
-		byID[f.id] = f
-		found = append(found, f)
-		return true
-	}
-	ok, err := s.listing(ctx, "", 1, add)
-	if err != nil {
-		return nil, false, err
-	}
-	complete = complete && ok
-	for i := 0; i < len(found); i++ {
-		f := found[i]
-		if f.children == 0 || f.search || f.conflict {
-			continue
-		}
-		if f.depth >= providers.MaxFolderDepth {
-			complete = false
-			continue
-		}
-		ok, err := s.listing(ctx, f.id, f.depth+1, add)
-		if err != nil {
-			return nil, false, err
-		}
-		complete = complete && ok
-	}
-	return found, complete, nil
-}
-
-// listing reads one listing to its end: the root's (parent "") or parent's
-// childFolders. It answers false when the listing stopped short.
-func (s *source) listing(ctx context.Context, parent string, depth int, add func(*listed) bool) (bool, error) {
-	r := folderList(parent)
-	for {
-		page, err := s.folderPage(ctx, r)
-		if err != nil {
-			if stopsDiscovery(err) {
-				return false, err
-			}
-			return false, nil
-		}
-		for _, v := range page.folders {
-			f := &listed{id: v.id, parent: v.parent, depth: depth, search: v.typ == searchFolderType, top: parent == "", children: v.children}
-			if parent != "" && v.parent != parent {
-				// Listed under parent but naming another: it moved while
-				// the listings were read.
-				f.conflict = true
-			}
-			if !add(f) {
-				return false, nil
-			}
-		}
-		if !page.whole {
-			return false, nil
-		}
-		if !page.gotNext {
-			return true, nil
-		}
-		if r, err = bindFolders(page.next, parent); err != nil {
-			return false, nil
-		}
-	}
+	return assemble(st.found, wellKnown, parents, order, w.Complete), nil
 }
 
 // errFolderPage is a listing's page that cannot be read as one: the
@@ -238,7 +325,7 @@ func assemble(found []*listed, wellKnown, parents map[string]string, order []str
 	}
 	l := providers.FolderList{Complete: complete}
 	for _, f := range found {
-		l.Folders = append(l.Folders, providers.Folder{ID: f.id, Parent: f.parent, WellKnown: wellKnown[f.id], Class: classify(f, byID, wellKnown)})
+		l.Folders = append(l.Folders, providers.Folder{ID: f.id, Parent: f.parent, WellKnown: wellKnown[f.id], Class: classify(f, byID, wellKnown), Top: f.top})
 	}
 	var extra []providers.Folder
 	for _, id := range order {

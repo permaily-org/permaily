@@ -429,7 +429,9 @@ func (w *world) enclaveWith(change func(*providersync.Config)) *enclave {
 		Log:       slog.New(slog.NewJSONHandler(w.logs, nil)),
 	}
 	if w.real != nil {
-		cfg.Adapters[w.kind] = hookedAdapter{Adapter: w.real.adapter, h: &w.hooks}
+		// The real adapter as pull request 9 composes it: unwrapped, so
+		// its optional interfaces (providers.FolderWalker) reach the engine.
+		cfg.Adapters[w.kind] = w.real.adapter
 		cfg.IMAPHosts = append(cfg.IMAPHosts, providers.IMAPHost{ID: imaptest.HostID, Brand: "Played", Host: imaptest.HostName, FailureDomain: "played"})
 	}
 	if change != nil {

@@ -107,7 +107,9 @@ type Engine struct {
 	// personDone are the claims the person deleted whose copy this
 	// enclave found gone (or deleted): looked at once.
 	personDone map[string]bool
-	work       sync.WaitGroup
+	// walks are the Graph mailboxes' walks of their folders (F11).
+	walks map[string]*graphWalks
+	work  sync.WaitGroup
 }
 
 // heldToken is an access token held in memory, never written anywhere.
@@ -139,7 +141,7 @@ func New(cfg Config) (*Engine, error) {
 	return &Engine{
 		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
 		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
-		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, personDone: map[string]bool{},
+		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{},
 	}, nil
 }
 

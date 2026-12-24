@@ -350,7 +350,8 @@ func (st *step) graphParent(w *work) (providers.Evidence, providers.Class, error
 	if ev.Fact != providers.FactPresent {
 		return ev, providers.ClassUnknown, nil
 	}
-	return ev, st.classOf(ev.Parent), nil
+	c, err := st.placeOf(w, ev.Parent)
+	return ev, c, err
 }
 
 // classOf places a Graph folder with this step's listing.

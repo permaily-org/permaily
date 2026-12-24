@@ -415,3 +415,11 @@ func TestParseArguments(t *testing.T) {
 		}
 	}
 }
+
+// Root is the parent of a listing's top folders (F11 of the review of #310).
+func TestTheListingsRoot(t *testing.T) {
+	l := FolderList{Folders: []Folder{{ID: "a", Parent: "a-parent"}, {ID: "top", Parent: "root", Top: true}}}
+	if l.Root() != "root" || (FolderList{Folders: []Folder{{ID: "a"}}}).Root() != "" {
+		t.Fatalf("root %q", l.Root())
+	}
+}

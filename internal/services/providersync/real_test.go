@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -568,6 +569,56 @@ func TestALifeAgainstThePlayedServers(t *testing.T) {
 			if box.Requests() != sent {
 				t.Fatalf("%d requests after disconnecting", box.Requests()-sent)
 			}
+		})
+	}
+}
+
+// F11 of the review of #310: Graph's discovery reads every folder's
+// children, a request each; a mailbox of the widest and deepest shapes the
+// record supports still copies its mail, within a bounded number of polls.
+func TestF11WideAndDeepGraphMailboxesCopy(t *testing.T) {
+	for name, shape := range map[string]func(s *graphtest.Server) string{
+		// Sixty folders with a child each.
+		"sixty with a child": func(s *graphtest.Server) string {
+			last := ""
+			for i := range 60 {
+				p := s.CreateFolder("msgfolderroot", "P"+strconv.Itoa(i))
+				last = s.CreateFolder(p, "C")
+			}
+			return last
+		},
+		// Two hundred folders less the well-known ones, eight deep.
+		"two hundred, eight deep": func(s *graphtest.Server) string {
+			last := ""
+			for i := 0; i < 23; i++ {
+				p := "msgfolderroot"
+				for range 8 {
+					p = s.CreateFolder(p, "D"+strconv.Itoa(i))
+				}
+				last = p
+			}
+			return last
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := realWorld(t, contracts.MailboxOutlook)
+			w.history = 0
+			deep := shape(w.real.gr)
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			in := w.real.gr.Deliver("inbox", w.clock.Now(), providerstest.Message(1))
+			there := w.real.gr.Deliver(deep, w.clock.Now(), providerstest.Message(2))
+			polls := 0
+			for ; polls < 48 && len(w.holds(id)) < 2; polls++ {
+				w.poll(a, id)
+				w.clock.Advance(providersync.PollEvery)
+			}
+			if got := w.holds(id); len(got) != 2 {
+				t.Fatalf("after %d polls the person holds %v (%s, %s)", polls, got, in, there)
+			}
+			t.Logf("copied in %d polls, %d requests", polls, w.real.gr.Requests())
 		})
 	}
 }
