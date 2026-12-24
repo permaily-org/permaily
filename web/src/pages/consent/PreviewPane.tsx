@@ -165,7 +165,7 @@ export function PreviewPane({
       <Widening request={request} count={count} />
 
       {count.failure === 'model_notice_needed' && noticeShown ? (
-        <div role="alert" className="mt-4 max-w-[560px] text-small">
+        <div role="alert" className="mt-4 max-w-alert text-small">
           <p className="text-ink-2">
             Asking the model needs your agreement to what it is sent, above. Agreeing doesn't allow
             this request.

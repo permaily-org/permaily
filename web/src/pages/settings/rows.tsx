@@ -15,8 +15,8 @@ export function SettingRow({
 }) {
   const Label = labelFor ? 'label' : 'div'
   return (
-    <div className="flex min-h-[39px] flex-col items-start gap-0.5 border-b border-rule py-2 sm:flex-row sm:items-center sm:gap-4">
-      <Label htmlFor={labelFor} className="shrink-0 text-small text-ink-2 sm:w-[116px]">
+    <div className="flex min-h-9.75 flex-col items-start gap-0.5 border-b border-rule py-2 sm:flex-row sm:items-center sm:gap-4">
+      <Label htmlFor={labelFor} className="shrink-0 text-small text-ink-2 sm:w-29">
         {label}
       </Label>
       <div className="flex w-full min-w-0 flex-1 items-center justify-between gap-3">

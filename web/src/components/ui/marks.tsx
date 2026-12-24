@@ -8,7 +8,7 @@ export function Tag({ children, className }: { children: ReactNode; className?: 
   return (
     <span
       className={cx(
-        'inline-flex items-center rounded-sm border border-rule px-[7px] py-[3px] font-mono text-mono text-ink',
+        'inline-flex items-center rounded-sm border border-rule px-1.75 py-0.75 font-mono text-mono text-ink',
         className,
       )}
     >
@@ -61,24 +61,26 @@ export function PartsChip({ children, tone = 'shared' }: { children: ReactNode; 
   )
 }
 
-/** A redaction bar. Only for withheld content. */
+/**
+ * A redaction bar. Only for withheld content. Its width and height are in pixels, and `className` may cap the width,
+ * as `max-w-full` does. An SVG takes its size from its attributes, so the bar needs no inline style.
+ */
 export function Bar({
   width,
   height = 12,
   label,
+  className,
 }: {
-  width: number | string
+  width: number
   height?: number
   label?: string
+  className?: string
 }) {
-  return (
-    <span
-      className="block shrink-0 bg-bar"
-      style={{ width, height }}
-      role={label ? 'img' : undefined}
-      aria-label={label}
-      aria-hidden={label ? undefined : true}
-    />
+  const bar = cx('block shrink-0 bg-bar', className)
+  return label ? (
+    <svg role="img" aria-label={label} width={width} height={height} className={bar} />
+  ) : (
+    <svg aria-hidden width={width} height={height} className={bar} />
   )
 }
 
@@ -108,7 +110,7 @@ export function Count({
   return (
     <span
       className={cx(
-        'inline-flex px-[0.14em]',
+        'inline-flex px-count',
         tone === 'bar' && 'bg-bar text-on-bar',
         tone === 'soft' && 'bg-highlight-soft text-on-highlight-soft',
         tone === 'shared' && 'bg-highlight text-on-highlight',
@@ -123,10 +125,7 @@ export function Count({
 export function EffectMark({ effect }: { effect: 'hold' | 'remove' }) {
   if (effect === 'hold') return <Bar width={14} height={14} />
   return (
-    <span
-      aria-hidden
-      className="inline-flex h-3.5 w-3.5 shrink-0 flex-col justify-center gap-[2px]"
-    >
+    <span aria-hidden className="inline-flex h-3.5 w-3.5 shrink-0 flex-col justify-center gap-0.5">
       <span className="h-px w-full bg-ink-2" />
       <span className="h-1.5 w-2.5 bg-bar" />
       <span className="h-px w-full bg-ink-2" />

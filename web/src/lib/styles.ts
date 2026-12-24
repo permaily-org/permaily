@@ -16,8 +16,8 @@ export type ButtonVariant = 'primary' | 'secondary' | 'danger'
 export type ButtonSize = 'md' | 'sm'
 
 const sizes: Record<ButtonSize, string> = {
-  md: 'px-[18px] py-[9px] text-body leading-[1.2]',
-  sm: 'px-3 py-[5px] text-small leading-[1.2]',
+  md: 'px-4.5 py-2.25 text-body leading-button',
+  sm: 'px-3 py-1.25 text-small leading-button',
 }
 
 /** The colours of each kind of button, for a button that has a shape of its own (components/brands). */
