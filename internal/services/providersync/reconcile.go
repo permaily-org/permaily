@@ -250,13 +250,32 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 	}
 	cur, last := gw.cur, gw.last
 	st.e.mu.Unlock()
-	if !st.walked {
+	if !st.walked && last == nil {
+		// No walk done yet: this one has the step (G3); a refresh walk, once
+		// one is done, has only what the step's work leaves (refreshWalk).
 		st.walked = true
 		if cur == nil {
+			// The walk is the enclave's from before its first request, so
+			// a deadline, a throttle or an error keeps what it read (G3).
 			cur = &providers.FolderWalk{}
+			st.e.mu.Lock()
+			gw.cur = cur
+			st.e.mu.Unlock()
 		}
-		for sent := 0; !cur.Done && st.mayStart() && (last == nil || sent < WalkShare); sent += WalkChunk {
-			if err := fw.Walk(st.ctx, cur, min(WalkChunk, max(1, WalkShare-sent))); err != nil {
+		for sent := 0; !cur.Done && st.mayStart() && (last == nil || sent < WalkShare); {
+			// Chunks the step's time can finish at the pace its calls have
+			// taken: one while that pace is not known yet.
+			n := 1
+			if per := st.budget.perCall(); per > 0 {
+				n = max(1, min(WalkChunk, int((st.ctx.left()-StepCutoff)/per)))
+			}
+			if last != nil {
+				n = min(n, WalkShare-sent)
+			}
+			before := cur.Requests
+			err := fw.Walk(st.ctx, cur, n)
+			sent += max(1, cur.Requests-before)
+			if err != nil {
 				return err
 			}
 		}
@@ -292,6 +311,51 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 	st.list = &l
 	st.places = map[string]providers.Class{}
 	st.mu.Unlock()
+	return nil
+}
+
+// refreshWalk gives the walk that refreshes a mailbox's folders what this
+// step's work left: at most WalkShare requests, as many as its time can
+// finish, at the end of the step, so a slow Graph's work comes first (G3).
+func (st *step) refreshWalk() error {
+	fw, ok := st.src.(providers.FolderWalker)
+	if !ok || st.walked {
+		return nil
+	}
+	st.walked = true
+	st.e.mu.Lock()
+	gw := st.e.walks[st.id()]
+	if gw == nil || gw.last == nil {
+		st.e.mu.Unlock()
+		return nil
+	}
+	if gw.cur == nil {
+		gw.cur = &providers.FolderWalk{}
+	}
+	cur := gw.cur
+	st.e.mu.Unlock()
+	for sent := 0; !cur.Done && st.mayStart() && sent < WalkShare; {
+		n := 1
+		if per := st.budget.perCall(); per > 0 {
+			n = int((st.ctx.left() - StepCutoff) / per)
+		}
+		n = min(n, WalkShare-sent, WalkChunk)
+		if n < 1 {
+			break
+		}
+		before := cur.Requests
+		err := fw.Walk(st.ctx, cur, n)
+		sent += max(1, cur.Requests-before)
+		if err != nil {
+			return err
+		}
+	}
+	if cur.Done {
+		st.e.mu.Lock()
+		gw.last, gw.cur = cur, nil
+		st.e.mu.Unlock()
+		st.e.count("folders_walked")
+	}
 	return nil
 }
 

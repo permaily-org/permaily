@@ -480,9 +480,10 @@ func (e *Engine) dropToken(mailbox string) {
 // from.
 func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, sched *Schedule, err error) {
 	ps := st.ps
-	if errors.Is(err, context.DeadlineExceeded) && st.ctx != nil && st.ctx.Err() != nil {
-		// The step's own deadline cut a call: the step ran out of time, the
-		// provider did not fail; its work goes on in the next step or poll
+	if st.ctx != nil && st.ctx.Err() != nil && !errors.Is(err, errPanicked) {
+		// The step's own deadline passed while a call was under way (an
+		// adapter may answer it as its own cancellation): the step ran out
+		// of time, the provider did not fail; its work goes on in the next step or poll
 		// (claims it left are taken over once stale), with no backoff.
 		e.count("step_out_of_time")
 		ps.again = true

@@ -116,6 +116,9 @@ func (st *step) runGraph() (bool, error) {
 			}
 		}
 	}
+	if err := st.refreshWalk(); err != nil {
+		return false, err
+	}
 	done, err := st.graphRoundsDone()
 	if err != nil {
 		return false, err

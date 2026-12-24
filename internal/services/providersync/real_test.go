@@ -622,3 +622,30 @@ func TestF11WideAndDeepGraphMailboxesCopy(t *testing.T) {
 		})
 	}
 }
+
+// G3: a Graph answering each request in 14 seconds: a step sends four,
+// so the first walk of the folders (its listings and its nine lookups)
+// spans steps, each cut by its deadline; what each read is kept, the walk
+// completes, and the steps after it classify and claim the inbox's mail.
+// (Copying it takes a fifth request in one step at that pace: the page,
+// the body, the parent and its place; see the record.)
+func TestG3ASlowWalkKeepsItsProgress(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	w.real.gr.OnRequest(func(graphtest.Request) { w.clock.Advance(14 * time.Second) })
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	o := w.real.gr.Deliver("inbox", w.clock.Now(), providerstest.Message(1))
+	polls := 0
+	for ; polls < 10 && w.claim(a, id, providers.Occurrence{Kind: contracts.MailboxOutlook, ID: o}) == nil; polls++ {
+		w.poll(a, id)
+		if sc, err := a.ScheduleOf(bg, id); err == nil && sc.NextDue.After(w.clock.Now()) {
+			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+		}
+	}
+	if a.Counts()["folders_walked"] == 0 || w.claim(a, id, providers.Occurrence{Kind: contracts.MailboxOutlook, ID: o}) == nil {
+		t.Fatalf("after %d polls at 14 seconds a request: counts %v", polls, a.Counts())
+	}
+	t.Logf("walked and claimed in %d polls", polls)
+}

@@ -65,6 +65,14 @@ type walkState struct {
 	parent   string
 	depth    int
 	complete bool
+	// looked is how many of GraphExcludedWellKnown were looked up once
+	// every listing ran, and what they found: the walk's last requests, a
+	// request each, so a walk of very slow answers resumes them too (the
+	// second review of #310, G3; the folders' ids never change, I2).
+	looked    int
+	wellKnown map[string]string
+	parents   map[string]string
+	order     []string
 }
 
 // Walk implements providers.FolderWalker.
@@ -118,11 +126,26 @@ func (s *source) Parent(ctx context.Context, id string) (string, error) {
 func (s *source) walk(ctx context.Context, w *providers.FolderWalk, max int) error {
 	st, _ := w.State.(*walkState)
 	if st == nil {
-		st = &walkState{byID: map[string]*listed{}, next: -1, complete: true}
+		st = &walkState{byID: map[string]*listed{}, next: -1, complete: true, wellKnown: map[string]string{}, parents: map[string]string{}}
 		w.State = st
 	}
 	for sent := 0; !w.Done && (max < 0 || sent < max); {
 		if !st.reading && !st.start() {
+			if st.looked < len(providers.GraphExcludedWellKnown) {
+				name := providers.GraphExcludedWellKnown[st.looked]
+				id, parent, ok, err := s.lookup(ctx, name)
+				sent++
+				w.Requests++
+				if err != nil {
+					return err
+				}
+				if _, dup := st.wellKnown[id]; ok && !dup {
+					st.wellKnown[id], st.parents[id] = name, parent
+					st.order = append(st.order, id)
+				}
+				st.looked++
+				continue
+			}
 			w.Done, w.Complete = true, st.complete
 			break
 		}
@@ -215,22 +238,7 @@ func (s *source) listing(ctx context.Context, w *providers.FolderWalk) (provider
 	if st == nil || !w.Done {
 		return providers.FolderList{}, providers.ErrInvalid
 	}
-	wellKnown := map[string]string{}
-	parents := map[string]string{}
-	var order []string
-	for _, name := range providers.GraphExcludedWellKnown {
-		id, parent, ok, err := s.lookup(ctx, name)
-		if err != nil {
-			return providers.FolderList{}, err
-		}
-		if ok {
-			if _, dup := wellKnown[id]; !dup {
-				wellKnown[id], parents[id] = name, parent
-				order = append(order, id)
-			}
-		}
-	}
-	return assemble(st.found, wellKnown, parents, order, w.Complete), nil
+	return assemble(st.found, st.wellKnown, st.parents, st.order, w.Complete), nil
 }
 
 // errFolderPage is a listing's page that cannot be read as one: the

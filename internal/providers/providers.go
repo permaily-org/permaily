@@ -266,7 +266,8 @@ type FolderWalker interface {
 	// request that failed.
 	Walk(ctx context.Context, w *FolderWalk, max int) error
 	// Listing is the FolderList of a done walk, every folder classified
-	// with this call's well-known lookups (GraphExcludedWellKnown).
+	// with the walk's well-known lookups (GraphExcludedWellKnown), its last
+	// requests: it sends none.
 	Listing(ctx context.Context, w *FolderWalk) (FolderList, error)
 	// Parent reads one folder's parent now: ErrNotFound when it is gone.
 	Parent(ctx context.Context, id string) (string, error)
