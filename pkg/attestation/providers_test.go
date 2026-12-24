@@ -32,7 +32,7 @@ func TestProvidersStatusShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"open":false,"outlook_open":false,"determination":[],"uses":{"gmail":{"model":false,"vendors":false,"dkim":false},"imap":{"model":false,"vendors":false,"dkim":false},"outlook":{"model":false,"vendors":false,"dkim":false}},` +
+	want := `{"open":false,"outlook_open":false,"staging_mode":false,"determination":[],"uses":{"gmail":{"model":false,"vendors":false,"dkim":false},"imap":{"model":false,"vendors":false,"dkim":false},"outlook":{"model":false,"vendors":false,"dkim":false}},` +
 		`"ready":false,"kinds":{"gmail":{"secret_set":false},"imap":{},"outlook":{"secret_set":false}},` +
 		`"scopes":{"gmail":{"requested":["openid","email","https://www.googleapis.com/auth/gmail.readonly"],"must":["https://www.googleapis.com/auth/gmail.readonly"],"may":["openid","email"]}},` +
 		`"read_only":true,"push":false,"revokes":false,"poll_seconds":300,"history_days":[0,30,90],"client_ids":{"google":"","microsoft":""},` +

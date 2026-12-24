@@ -21,6 +21,7 @@ import (
 type providersJSON struct {
 	Open        *bool                      `json:"open"`
 	OutlookOpen *bool                      `json:"outlook_open"`
+	StagingMode *bool                      `json:"staging_mode"`
 	Uses        map[string]map[string]bool `json:"uses"`
 	Google      *struct {
 		ClientID string `json:"client_id"`
@@ -78,7 +79,7 @@ func readProviders(t *testing.T, staging bool) providersJSON {
 	if err := json.Unmarshal(whole, &p); err != nil {
 		t.Fatal(err)
 	}
-	if p.Open == nil || p.OutlookOpen == nil || p.Uses == nil || p.Google == nil || p.Microsoft == nil || p.Determination == nil {
+	if p.Open == nil || p.OutlookOpen == nil || p.StagingMode == nil || p.Uses == nil || p.Google == nil || p.Microsoft == nil || p.Determination == nil {
 		t.Fatalf("a providers key is missing: %s", whole)
 	}
 	return p
@@ -97,6 +98,7 @@ func providersArgs(t *testing.T, p providersJSON) []string {
 	}
 	args := []string{
 		"-providers-open=" + boolString(*p.Open), "-providers-outlook-open=" + boolString(*p.OutlookOpen), "-providers-uses", string(uses),
+		"-providers-staging-mode=" + boolString(*p.StagingMode),
 	}
 	if p.Google.ClientID != "" {
 		args = append(args, "-providers-google-client-id", p.Google.ClientID)
@@ -155,7 +157,7 @@ func TestT169TheImageReadsItsProvidersDormant(t *testing.T) {
 			t.Fatalf("staging %t: %v", staging, err)
 		}
 		got := cfg.providers
-		if got.Open || got.OutlookOpen || !got.Dormant() || got.GoogleClientID != p.Google.ClientID || got.MicrosoftClientID != "" ||
+		if got.Open || got.OutlookOpen || got.StagingMode || !got.Dormant() || got.GoogleClientID != p.Google.ClientID || got.MicrosoftClientID != "" ||
 			len(got.Determination) != 0 || len(got.TestSubjects) != len(p.TestSubjects) {
 			t.Fatalf("staging %t: %+v", staging, got)
 		}
@@ -167,13 +169,13 @@ func TestT169TheImageReadsItsProvidersDormant(t *testing.T) {
 				t.Fatalf("staging %t: %s's uses %+v", staging, k, u)
 			}
 		}
-		if err := providersStartable(got); err != nil {
+		if err := providersStartable(got, providers.Production); err != nil {
 			t.Fatalf("staging %t: the start check: %v", staging, err)
 		}
 	}
 	// Without the arguments (dev mode, a test's configuration): closed.
 	cfg, err := parseImage(nil)
-	if err != nil || !cfg.providers.Dormant() || providersStartable(cfg.providers) != nil || providersStartable(config{}.providers) != nil {
+	if err != nil || !cfg.providers.Dormant() || providersStartable(cfg.providers, providers.Production) != nil || providersStartable(config{}.providers, providers.Production) != nil {
 		t.Fatalf("no arguments: %+v %v", cfg, err)
 	}
 }
@@ -208,7 +210,7 @@ func TestT169MalformedProvidersFailTheBuildsTest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if err := providersStartable(cfg.providers); err == nil {
+		if err := providersStartable(cfg.providers, providers.Production); err == nil {
 			t.Errorf("%s: passed the start check", name)
 		}
 		var logs bytes.Buffer
@@ -216,7 +218,7 @@ func TestT169MalformedProvidersFailTheBuildsTest(t *testing.T) {
 			t.Errorf("%s: started: %v %s", name, err, logs.String())
 		}
 	}
-	if cfg, _ := parseImage([]string{"-providers-open=true", "-providers-uses", closed, "-providers-google-client-id", "g", "-providers-determination", `[{"date":"2027-01-15","sha256":"` + strings.Repeat("0", 64) + `"}]`}); !errors.Is(providersStartable(cfg.providers), errNoProviderSync) {
+	if cfg, _ := parseImage([]string{"-providers-open=true", "-providers-uses", closed, "-providers-google-client-id", "g", "-providers-determination", `[{"date":"2027-01-15","sha256":"` + strings.Repeat("0", 64) + `"}]`}); !errors.Is(providersStartable(cfg.providers, providers.Production), errNoProviderSync) {
 		t.Error("an open image allowed by ADR 0042 is refused as not dormant")
 	}
 }

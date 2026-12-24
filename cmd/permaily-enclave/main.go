@@ -183,6 +183,7 @@ func providersFlags(fs *flag.FlagSet, p *providers.Config) {
 		p.Determination = d
 		return err
 	})
+	fs.BoolVar(&p.StagingMode, "providers-staging-mode", false, "providers.staging_mode: the explicit staging mode, open with no determination, only in a staging image (ADR 0042)")
 	fs.Func("providers-test-subjects", "providers.test_subjects as JSON, staging only: the provider accounts a connection may be made with", func(v string) error {
 		s, err := providers.ParseTestSubjects(v)
 		p.TestSubjects = s
@@ -243,7 +244,7 @@ func uint32Flag(dst *uint32) func(string) error {
 }
 
 func run(cfg config, log *slog.Logger) error {
-	if err := providersStartable(cfg.providers); err != nil {
+	if err := providersStartable(cfg.providers, imageOf(cfg)); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -323,7 +323,7 @@ func TestFailures(t *testing.T) {
 // The configuration a dormant image compiles passes; every rule of ADR 0042
 // about what an image may compile refuses what breaks it.
 func TestConfigCheck(t *testing.T) {
-	if err := Closed().Check(); err != nil || !Closed().Dormant() {
+	if err := Closed().Check(Production); err != nil || !Closed().Dormant() {
 		t.Fatalf("closed: %v", err)
 	}
 	open := func() Config {
@@ -334,7 +334,7 @@ func TestConfigCheck(t *testing.T) {
 		c.Uses[imap] = Uses{Vendors: true}
 		return c
 	}
-	if err := open().Check(); err != nil || open().Dormant() {
+	if err := open().Check(Production); err != nil || open().Dormant() {
 		t.Fatalf("open: %v", err)
 	}
 	outlookOn := func() Config {
@@ -344,12 +344,12 @@ func TestConfigCheck(t *testing.T) {
 		c.TestSubjects = []Subject{{Kind: outlook, Tenant: "t", Object: "o"}}
 		return c
 	}
-	if err := outlookOn().Check(); err != nil {
+	if err := outlookOn().Check(Production); err != nil {
 		t.Fatalf("outlook on: %v", err)
 	}
 	staging := Closed()
 	staging.TestSubjects = []Subject{{Kind: gmail, ID: "1"}, {Kind: imap, Host: "yahoo", ID: "a@yahoo.com"}}
-	if err := staging.Check(); err != nil {
+	if err := staging.Check(Production); err != nil {
 		t.Fatalf("staging: %v", err)
 	}
 	bad := map[string]func(c *Config){
@@ -374,7 +374,56 @@ func TestConfigCheck(t *testing.T) {
 	for name, change := range bad {
 		c := open()
 		change(&c)
-		if err := c.Check(); !errors.Is(err, ErrConfig) {
+		if err := c.Check(Production); !errors.Is(err, ErrConfig) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// The staging mode (ADR 0042, "Changed while building pull request 9,
+// first half", item 13): a staging image may be open with no determination
+// only with the mode compiled in, staging's provenance and storage, test
+// subjects and every use closed; every other combination is refused, a
+// production image's with the mode set, or open with no determination,
+// whatever else it has.
+func TestStagingModeCheck(t *testing.T) {
+	staging := Image{StagingProvenance: true, StagingStorage: true}
+	mode := func() Config {
+		c := Closed()
+		c.Open, c.StagingMode, c.GoogleClientID = true, true, "1234-abc.apps.googleusercontent.com"
+		c.TestSubjects = []Subject{{Kind: gmail, ID: "1"}, {Kind: imap, Host: "yahoo", ID: "a@yahoo.com"}}
+		return c
+	}
+	if err := mode().Check(staging); err != nil {
+		t.Fatalf("a staging image in staging mode: %v", err)
+	}
+	// A dormant staging image without the mode, as staging images compile
+	// by default, passes too, and so does an open one with a determination.
+	if err := Closed().Check(staging); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		img    Image
+		change func(c *Config)
+	}{
+		"the mode in a production image":        {Production, func(*Config) {}},
+		"the mode with production's provenance": {Image{StagingStorage: true}, func(*Config) {}},
+		"the mode with production's storage":    {Image{StagingProvenance: true}, func(*Config) {}},
+		"the mode without test subjects":        {staging, func(c *Config) { c.TestSubjects = nil }},
+		"the mode with the model open":          {staging, func(c *Config) { c.Uses[gmail] = Uses{Model: true} }},
+		"the mode with vendors open":            {staging, func(c *Config) { c.Uses[imap] = Uses{Vendors: true} }},
+		"the mode with DKIM approved":           {staging, func(c *Config) { c.Uses[gmail] = Uses{DKIM: true} }},
+		"the mode with a determination": {staging, func(c *Config) {
+			c.Determination = []Determination{{Date: "2027-01-15", SHA256: strings.Repeat("ab", 32)}}
+		}},
+		"the mode in a dormant image":           {staging, func(c *Config) { c.Open = false }},
+		"open with no determination, no mode":   {staging, func(c *Config) { c.StagingMode = false }},
+		"production open with no determination": {Production, func(c *Config) { c.StagingMode = false }},
+		"the mode without Google's client":      {staging, func(c *Config) { c.GoogleClientID = "" }},
+	} {
+		c := mode()
+		tc.change(&c)
+		if err := c.Check(tc.img); !errors.Is(err, ErrConfig) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
