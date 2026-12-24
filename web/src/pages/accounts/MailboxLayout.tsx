@@ -38,7 +38,7 @@ export function FlowFrame({ children }: { children: ReactNode }) {
   const inShell = useContext(InLimitedShell)
   if (inShell) return <>{children}</>
   return (
-    <div className="mx-auto w-full max-w-[1296px] px-4 pt-6 pb-10 sm:px-8 sm:pt-8 sm:pb-16 lg:px-12">
+    <div className="mx-auto w-full max-w-mailbox px-4 pt-6 pb-10 sm:px-8 sm:pt-8 sm:pb-16 lg:px-12">
       <header className="flex items-center justify-between gap-6">
         <Logo />
         <NavLink

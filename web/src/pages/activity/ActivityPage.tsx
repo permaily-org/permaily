@@ -247,7 +247,7 @@ export function ActivityPage() {
       {wide && !empty && head && (
         <aside
           aria-label="Receipt"
-          className="sticky top-0 h-svh w-[440px] shrink-0 overflow-y-auto border-l border-rule bg-raised px-9 pt-8 pb-10"
+          className="sticky top-0 h-svh w-receipt shrink-0 overflow-y-auto border-l border-rule bg-raised px-9 pt-8 pb-10"
         >
           {selected ? (
             <ReceiptPanel row={selected} title={panelTitle(selected)} known={known} />
@@ -574,7 +574,7 @@ function RowItem({
         aria-controls={inline && selected ? panelId : undefined}
         onClick={onSelect}
         className={cx(
-          '-mx-2.5 grid w-[calc(100%+20px)] scroll-mt-16 grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-0.5 border-l-2 py-2 pr-2.5 pl-2 text-left md:scroll-mt-4',
+          '-mx-2.5 grid w-bleed scroll-mt-16 grid-cols-activity-row items-center gap-x-3 gap-y-0.5 border-l-2 py-2 pr-2.5 pl-2 text-left md:scroll-mt-4',
           selected ? 'border-ink bg-sunken' : 'border-transparent hover:bg-sunken',
           focusRing,
         )}
@@ -595,14 +595,13 @@ function RowItem({
       </button>
       {/* Below xl the receipt opens here, under its row, carrying on the row's rule at the left. */}
       {inline && selected && (
-        <div
+        <section
           id={panelId}
-          role="region"
           aria-label="Receipt"
           className="-mx-2.5 border-l-2 border-ink bg-raised px-4 pt-5 pb-6 sm:px-6"
         >
           <ReceiptPanel row={row} title={panelTitle(row)} known={known} />
-        </div>
+        </section>
       )}
     </li>
   )

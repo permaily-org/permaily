@@ -6,9 +6,9 @@
 //   - raw color values (hex, rgb, hsl, oklch) outside packages/ui/colors.css and the providers' marks
 //     (the files directly in web/src/components/brands/: their colours are the providers', docs/design.md)
 //   - em dashes used as punctuation in copy ("word — word")
-// Warnings are reported but do not fail yet (TODO in docs/design.md):
-//   - arbitrary Tailwind values such as p-[13px]
+//   - arbitrary Tailwind values such as p-[13px] in the web app: use a theme token (web/src/styles/index.css)
 //   - inline style={{...}} in the web app
+// A rule may be a warning, reported without failing, while the code is brought in line with it.
 //
 // A line containing "design-check-ignore" is skipped.
 
@@ -63,13 +63,13 @@ const rules: {
     test: (line) => /\S\s?—\s?\S/.test(line),
   },
   {
-    name: 'arbitrary Tailwind value (prefer a theme token)',
-    level: 'warn',
+    name: 'arbitrary Tailwind value (use a theme token)',
+    level: 'error',
     test: (line, file) => file.startsWith('web/') && /\b[a-z-]+-\[[^\]\s]+\]/.test(line),
   },
   {
-    name: 'inline style (prefer a utility or a token)',
-    level: 'warn',
+    name: 'inline style (use a utility or a token)',
+    level: 'error',
     test: (line, file) => file.startsWith('web/') && /style=\{\{/.test(line),
   },
 ]

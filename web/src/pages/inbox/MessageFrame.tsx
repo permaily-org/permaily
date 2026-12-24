@@ -16,7 +16,7 @@ export const frameLabel =
  */
 export function MessageFrame({ mailboxId, message }: { mailboxId: string; message: api.Message }) {
   return (
-    <div className="flex min-h-96 w-full max-w-[760px] flex-1 flex-col">
+    <div className="flex min-h-96 w-full max-w-message flex-1 flex-col">
       <p className="rounded-t-sm border border-b-0 border-rule bg-sunken px-3 py-1.5 text-small text-ink-2">
         {frameLabel}
       </p>

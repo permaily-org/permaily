@@ -195,7 +195,7 @@ export function AppliedList({ applied, links = false }: { applied: Applied[]; li
   return (
     <ul className="flex flex-col">
       {applied.map((a) => (
-        <li key={a.id} className="flex flex-col gap-0.5 border-b border-rule py-[11px]">
+        <li key={a.id} className="flex flex-col gap-0.5 border-b border-rule py-2.75">
           {a.rule && (
             <span className="font-medium">
               {links ? (
