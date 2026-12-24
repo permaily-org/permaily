@@ -600,6 +600,37 @@ describe('the token and secrets go only to the attested key', () => {
     expect(stdout + stderr).not.toContain(secret)
   })
 
+  test('a mail application is set, listed and removed at its own path', async () => {
+    answers = {
+      'PUT /v1/admin/providers/google-mail': {
+        status: 200,
+        body: { provider: 'google-mail', client_id: 'mail-1', set_at: '2026-12-24T10:00:00Z' },
+      },
+      'GET /v1/admin/providers': { status: 200, body: { providers: [] } },
+      'GET /v1/admin/providers/google-mail': {
+        status: 200,
+        body: { provider: 'google-mail', client_id: 'mail-1', set_at: '2026-12-24T10:00:00Z' },
+      },
+      'DELETE /v1/admin/providers/microsoft-mail': { status: 204, body: null },
+    }
+    seen = []
+    const set = await run('provider.sh', 'set', 'google-mail', 'mail-1', secretFile())
+    expect(set.exit).toBe(0)
+    expect(set.stderr).toContain('google-mail is on')
+    expect(seen[0].request).toContain('PUT /v1/admin/providers/google-mail')
+    expect(seen[0].request).toContain(secret)
+    expect(set.stdout + set.stderr).not.toContain(secret)
+    const list = await run('provider.sh')
+    expect(list.exit).toBe(0)
+    expect(list.stdout).toMatch(/google-mail\s+on\s+mail-1/)
+    // Not set: 404 at its path.
+    expect(list.stdout).toMatch(/microsoft-mail\s+off/)
+    const removed = await run('provider.sh', 'remove', 'microsoft-mail')
+    expect(removed.exit).toBe(0)
+    const other = await run('provider.sh', 'set', 'outlook-mail', 'x', secretFile())
+    expect(other.exit).toBe(2)
+  })
+
   test('a server with another valid certificate for the name gets neither the secret nor the token', async () => {
     answers = provider
     const impostorAPI = { PERMAILY_API: `https://127.0.0.1:${impostor.port}` }

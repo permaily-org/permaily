@@ -529,6 +529,23 @@ At each provider's console the application is a web application whose only redir
 - **A provider's sign-in fails for everyone.** The enclave's log says `provider` and a fixed reason: the secret or the redirect address is wrong at the provider (`invalid_provider_app`), or the provider cannot be reached (an old `permaily-host` without its hosts in the allowlist). Rotating a secret at the provider means setting it again here.
 - **Meta and Microsoft work accounts** always ask the person to confirm an address by mail the first time: neither vouches for the address (ADR 0017).
 
+## The mail applications (Gmail and Outlook, ADR 0042)
+
+Reading mail from Gmail needs a Google Cloud project of its own (`permaily-mail`), separate from signing in's, and Outlook a Microsoft application of its own, registered only before Outlook's release. Their client identifiers are in the image (`deploy/enclave.json`, `providers.google.client_id` and `providers.microsoft.client_id`, PCR0); their secrets come from the operator, over the attested connection, under the names `google-mail` and `microsoft-mail`:
+
+```sh
+export PERMAILY_PCRS=<dir>/pcrs.json                       # the running release: verified before the secret is sent
+pass show permaily/google-mail | scripts/provider.sh set google-mail <the image's client id>
+scripts/provider.sh                                        # the mail applications are listed after signing in's
+scripts/provider.sh remove google-mail                     # no mailbox of any kind connected from then; Gmail's are provider_off
+```
+
+- The enclave refuses a mail secret whose client id is not the image's (`invalid_provider_app`), and Microsoft's while the image has no Microsoft client id (every release before Outlook's). The redirect address of both applications is `https://app.permaily.com/api/v1/mailboxes/connect/callback`, and nothing else.
+- Secrets may be set while providers are dormant, so the opening release has them at once; nothing reads a mailbox before that release (ADR 0042, "Launch: one barrier").
+- Joint readiness (choice 35): while Google's mail secret is missing, or set for another client id than the image's, no provider mailbox of any kind is connected or offered; Microsoft's matters only once Outlook is switched on, and its removal turns Outlook alone off. Removing a secret sends no notice.
+- They are kept in the providers' applications' record, sealed under the root secret: after starting over they have to be set again; the admin panel neither lists nor sets them.
+- Google's testing mode (decision 6) holds at most 100 test users, added by hand in the project's console, and ends their refresh tokens after seven days; staging images compile `staging.providers.test_subjects` (`gmail:<sub>`, `imap:<host>:<username>`, and `outlook:<tid>:<oid>` once Outlook is switched on), and refuse every other identity after the exchange (choice 33).
+
 ## The model (OpenAI)
 
 From the release that composes it (ADR 0028), the enclave asks OpenAI's Decisions API (`gpt-6-luna` at `https://api.openai.com/v1/decisions`, prompt cache off on every request) what exact conditions cannot settle, for the owner's previews of a formula (`ask_model`), and only for an account that agreed to the model's notice. It needs a key, which only the operator gives; without one the model is off and what needs it stays in `needs_model`.
