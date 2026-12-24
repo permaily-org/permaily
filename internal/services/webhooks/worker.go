@@ -244,7 +244,10 @@ type turn struct {
 	soon    time.Time
 }
 
-func (t *turn) retry()  { t.again(t.now.Add(time.Minute)) }
+// retry is due a minute after the failure it follows, on the clock read
+// when it is handled: a turn that ran long before failing (a slow
+// evaluation) never asks for a minute already past.
+func (t *turn) retry()  { t.again(t.s.now().Add(time.Minute)) }
 func (t *turn) dueNow() { t.again(t.now) }
 
 // held says the connection's new mail is not evaluated before HoldUntil
@@ -559,7 +562,9 @@ func (t *turn) attempt(ctx context.Context) bool {
 // rewound as changed, its connection's new mail held until that minute.
 func (t *turn) unchecked(n *notice, err error) {
 	t.s.fail("source", err)
-	at := t.now.Add(SourceRetry)
+	// The minute counts from the check that failed, not from the turn's
+	// start (choice 52, K9).
+	at := t.s.now().Add(SourceRetry)
 	if n == t.st.InFlight {
 		n.NextAt = sooner(at, n.CreatedAt.Add(webhook.GiveUpAfter))
 		return
@@ -652,7 +657,7 @@ func (t *turn) outcome(ctx context.Context, n *notice, o webhook.Outcome) {
 		if f := o.Failure(); f != "" {
 			t.st.Failure = f
 		}
-		n.NextAt = sooner(t.now.Add(webhook.Wait(n.Calls)), n.CreatedAt.Add(webhook.GiveUpAfter))
+		n.NextAt = sooner(s.now().Add(webhook.Wait(n.Calls)), n.CreatedAt.Add(webhook.GiveUpAfter))
 	}
 }
 
