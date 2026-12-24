@@ -361,8 +361,13 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		if err != nil {
 			return false, false, err
 		}
+		if !res.done && res.waiting {
+			// Another worker's younger claim: this folder waits for a
+			// later poll.
+			return true, false, nil
+		}
 		if !res.done {
-			return false, res.effects, nil
+			return false, true, nil
 		}
 		effected = effected || res.effects
 	}
@@ -466,7 +471,9 @@ func (st *step) graphTurns(live []*work) (bool, error) {
 		if !st.mayStart() {
 			break
 		}
-		if err := st.open(w); err != nil && !errors.Is(err, errWait) {
+		if err := st.open(w); errors.Is(err, errWait) {
+			w.waited = true
+		} else if err != nil {
 			return false, err
 		}
 		if w.opened && !w.terminal {
@@ -500,6 +507,7 @@ func (st *step) graphTurns(live []*work) (bool, error) {
 			w.src = &turnSource{Source: st.src, t: t, side: n}
 			err := st.finish(w)
 			if errors.Is(err, errWait) {
+				w.waited = true
 				continue
 			}
 			if err != nil {

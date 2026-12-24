@@ -202,8 +202,11 @@ func (st *step) imapLive(fe *foldEntry) (done, effected bool, err error) {
 			if err != nil {
 				return false, false, err
 			}
+			if !res.done && res.waiting {
+				return true, false, nil
+			}
 			if !res.done {
-				return false, res.effects, nil
+				return false, true, nil
 			}
 			fe.c.UIDNext, fe.c.Unit = max(fe.c.UIDNext, page.Next.UIDNext), nil
 			fe.dirty = true
@@ -260,8 +263,11 @@ func (st *step) imapBackfill(fe *foldEntry) (done, effected bool, err error) {
 		if err != nil {
 			return false, false, err
 		}
+		if !res.done && res.waiting {
+			return true, false, nil
+		}
 		if !res.done {
-			return false, res.effects, nil
+			return false, true, nil
 		}
 		fe.c.Backlog, fe.c.Unit = min(max(fe.c.Backlog, page.Next.UIDNext), fe.c.BaselineUIDNext), nil
 		fe.dirty = true

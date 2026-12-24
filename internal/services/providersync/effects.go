@@ -81,6 +81,8 @@ type work struct {
 	// src, when set, is the Source this work's reads go through (a side of
 	// a Graph step's turns).
 	src providers.Source
+	// waited: its claim or its reads met errWait.
+	waited bool
 }
 
 // source is the Source w's reads go through.

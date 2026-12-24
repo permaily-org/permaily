@@ -263,6 +263,9 @@ type unitRun struct {
 type unitResult struct {
 	done    bool // every effect terminal: the cursor may pass it
 	effects bool // the unit had effects (its start was written)
+	// waiting: an effect waits on another worker's younger claim (or a
+	// parent not placed): this poll goes no further with the unit.
+	waiting bool
 	nonce   string
 }
 
@@ -330,6 +333,9 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 			if !w.terminal {
 				res.done = false
 			}
+			if w.waited {
+				res.waiting = true
+			}
 		}
 		return res, nil
 	}
@@ -340,7 +346,7 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 		}
 		err := st.one(w)
 		if errors.Is(err, errWait) {
-			res.done = false
+			res.done, res.waiting = false, true
 			continue
 		}
 		if err != nil {

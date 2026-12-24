@@ -19,9 +19,9 @@ type gmailPage struct{ limit int }
 // enumeration or the backfill, then a reconciliation, one unit with effects
 // at most; it says whether there is more to do.
 func (st *step) runGmail() (bool, error) {
-	more, effected, err := st.gmailLive()
-	if err != nil || effected {
-		return more || effected, err
+	more, stop, err := st.gmailLive()
+	if err != nil || stop {
+		return more, err
 	}
 	st.mu.Lock()
 	resync, backfill := st.sync.Resync, st.sync.Backfill
@@ -68,8 +68,9 @@ func (e *Engine) setLimit(mailbox string, n int) {
 // live"): records in order, the cursor moved to each record's id once every
 // effect of it is terminal, written at the end of the step and at least
 // every CursorEveryRecords records, and to the response's historyId after
-// the last page. It answers whether a unit with effects ended this step.
-func (st *step) gmailLive() (more, effected bool, err error) {
+// the last page. It answers whether the step ends here (stop), and
+// whether the poll goes on after it (more).
+func (st *step) gmailLive() (more, stop bool, err error) {
 	scope := providers.Scope{Kind: contracts.MailboxGmail}
 	st.mu.Lock()
 	cursor := st.sync.GmailHistory
@@ -115,9 +116,11 @@ func (st *step) gmailLive() (more, effected bool, err error) {
 				return false, false, err
 			}
 			if !res.done {
-				// The cursor stays before the unit; its start is written.
+				// The cursor stays before the unit; a unit that waits on
+				// another worker's younger claim ends this poll, one cut by
+				// the step's time goes on in the next step.
 				st.setCursor(cursor)
-				return false, res.effects, nil
+				return !res.waiting, true, nil
 			}
 			cursor = rec
 			st.setCursor(cursor)
@@ -275,7 +278,7 @@ func (st *step) gmailList(resync bool) (bool, error) {
 			return false, err
 		}
 		if !res.done {
-			return false, nil
+			return !res.waiting, nil
 		}
 		effected = effected || res.effects
 	}
