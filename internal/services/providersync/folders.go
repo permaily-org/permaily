@@ -35,6 +35,10 @@ func (st *step) discover(everyStep bool) error {
 			return err
 		}
 		st.ps.foldKeys = hs
+		// The folders' counts summed again, once a poll (G6).
+		if err := st.sumFolds(); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -3,7 +3,6 @@ package providersync
 import (
 	"encoding/hex"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -77,8 +76,10 @@ type work struct {
 	nonce string
 	size  int64
 	// idx is the work's change's place in its unit (F6); counted only
-	// for a unit's work, which has its nonce.
-	idx int
+	// for a unit's work, which has its nonce. fold is the fold# its unit
+	// lives in (Graph, IMAP), where its counts go (G6).
+	idx  int
+	fold *foldEntry
 	// c is the claim once opened; awayEnt and away the entry an away check
 	// read after its checking write.
 	c       *mailboxes.ProviderClaim
@@ -584,6 +585,7 @@ func (st *step) admitted(date time.Time) bool {
 // choice 10 reached; reaching one now is recorded. A reset's enumeration
 // does not ask (admitInfo.reset).
 func (st *step) historyOpen() bool {
+	t := st.totals()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	s := st.sync
@@ -596,9 +598,9 @@ func (st *step) historyOpen() bool {
 	importing := s.Phase == PhaseImporting || s.PhaseBefore == PhaseImporting
 	why := ""
 	switch {
-	case s.Import.Stored >= HistoryMessagesMax:
+	case t.Stored >= HistoryMessagesMax:
 		why = StoppedMessages
-	case s.Import.Bytes >= HistoryBytesMax:
+	case t.Bytes >= HistoryBytesMax:
 		why = StoppedBytes
 	case importing && !s.Import.StartedAt.IsZero() && st.e.now().Sub(s.Import.StartedAt) >= HistoryTimeMax:
 		why = StoppedTime
@@ -611,70 +613,74 @@ func (st *step) historyOpen() bool {
 	return true
 }
 
-// count notes a count of w's effect and, for a unit's work, records in the
-// same state that its change is counted (F6).
+// count notes a count of w's effect where its unit lives (G6): a Graph or
+// IMAP unit's in its fold#, Gmail's and every other in sync; and, for a
+// unit's work, sets its change's bit in that same entry's unit start, so a
+// count and the fact that it was counted are one write (F6, G7).
 func (st *step) count(w *work, f func(*SyncState)) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if w != nil && w.fold != nil && w.fold.c != nil {
+		var d SyncState
+		f(&d)
+		fe := w.fold
+		c := FoldCounts{}
+		if fe.c.Counts != nil {
+			c = *fe.c.Counts
+		}
+		c = c.add(countsOf(&d))
+		fe.c.Counts = &c
+		if w.pass == passUnit && w.nonce != "" && fe.c.Unit != nil && fe.c.Unit.Nonce == w.nonce {
+			fe.c.Unit.Bits = setBit(fe.c.Unit.Bits, w.idx)
+		}
+		fe.dirty = true
+		return
+	}
 	if st.sync == nil {
 		return
 	}
 	f(st.sync)
 	st.dirty = true
-	if w != nil && w.pass == passUnit && w.nonce != "" {
-		markCounted(st.sync, w.nonce, w.idx)
+	if w != nil && w.pass == passUnit && w.nonce != "" && st.sync.Unit != nil && st.sync.Unit.Nonce == w.nonce {
+		st.sync.Unit.Bits = setBit(st.sync.Unit.Bits, w.idx)
 	}
 }
 
-// markCounted sets the bit of the change at idx of the unit with nonce,
-// keeping the last CountedUnits units.
-func markCounted(s *SyncState, nonce string, idx int) {
+// setBit is bits with the bit at idx set; past CountedChanges, unchanged.
+func setBit(bits string, idx int) string {
 	if idx < 0 || idx >= CountedChanges {
-		return
+		return bits
 	}
-	i := slices.IndexFunc(s.Counted, func(u UnitCount) bool { return u.Nonce == nonce })
-	if i < 0 {
-		s.Counted = append(s.Counted, UnitCount{Nonce: nonce})
-		if len(s.Counted) > CountedUnits {
-			s.Counted = slices.Delete(s.Counted, 0, len(s.Counted)-CountedUnits)
-		}
-		i = len(s.Counted) - 1
-	}
-	b, _ := hex.DecodeString(s.Counted[i].Bits)
+	b, _ := hex.DecodeString(bits)
 	for len(b) <= idx/8 {
 		b = append(b, 0)
 	}
 	b[idx/8] |= 1 << (idx % 8)
-	s.Counted[i].Bits = hex.EncodeToString(b)
+	return hex.EncodeToString(b)
 }
 
-// counted says whether the state holds the count of the change at idx of
-// the unit with nonce; a unit it no longer remembers is taken as counted
-// once CountedUnits newer ones are (a change is never counted twice; one
-// lost with an evicted unit stays lost).
-func counted(s *SyncState, nonce string, idx int) bool {
+// hasBit says whether the bit at idx is set; past CountedChanges, it is
+// taken as set (a change there is counted by its own step only).
+func hasBit(bits string, idx int) bool {
 	if idx < 0 || idx >= CountedChanges {
 		return true
 	}
-	i := slices.IndexFunc(s.Counted, func(u UnitCount) bool { return u.Nonce == nonce })
-	if i < 0 {
-		return len(s.Counted) >= CountedUnits
-	}
-	b, _ := hex.DecodeString(s.Counted[i].Bits)
+	b, _ := hex.DecodeString(bits)
 	return idx/8 < len(b) && b[idx/8]&(1<<(idx%8)) != 0
 }
 
 // recount counts again, from its claim, a change of a replayed unit made
-// terminal by an earlier step whose state write was lost (F6): too large,
-// too complex, or history stored (its size the copy's).
-func (st *step) recount(nonce string, idx int, c *mailboxes.ProviderClaim) {
+// terminal by an earlier step whose write of the unit's entry was lost
+// (F6): too large, too complex, or history stored (its size the copy's).
+// start is the unit's start as stored, whose bits say what is counted.
+func (st *step) recount(start *UnitStart, idx int, c *mailboxes.ProviderClaim, fold *foldEntry) {
 	st.mu.Lock()
-	done := st.sync == nil || counted(st.sync, nonce, idx)
+	done := start == nil || hasBit(start.Bits, idx)
 	st.mu.Unlock()
 	if done {
 		return
 	}
-	w := &work{pass: passUnit, nonce: nonce, idx: idx}
+	w := &work{pass: passUnit, nonce: start.Nonce, idx: idx, fold: fold}
 	none := func(*SyncState) {}
 	switch {
 	case c.State == mailboxes.ClaimExcluded && c.ExcludedWhy == mailboxes.ExcludedTooLarge:

@@ -202,22 +202,43 @@ type UnitStart struct {
 	Digest    string    `json:"digest"`
 	Nonce     string    `json:"nonce"`
 	StartedAt time.Time `json:"started_at"`
+	// Bits are the unit's changes whose counts the entry holding the unit
+	// holds (a bit per change by its place in the unit, hex), written with
+	// those counts: a replay after a lost write counts again, from the
+	// claim, only what that write held (F6, G7).
+	Bits string `json:"bits,omitempty"`
 }
 
-// UnitCount is one unit's counted changes: its nonce, and a bit per change
-// (by its place in the unit) whose count the state holds.
-type UnitCount struct {
-	Nonce string `json:"nonce"`
-	Bits  string `json:"bits"`
+// CountedChanges bounds a unit's counted bits (UnitStart.Bits): a change
+// past it is counted by its own step only.
+const CountedChanges = 1024
+
+// FoldCounts are a folder's counts (Graph's and IMAP's units count where
+// they live, in their fold#, with their unit's bits: the review of #310,
+// G6 and G7): what the history import examined, stored and skipped and the
+// bytes stored, and the messages too large or too complex.
+type FoldCounts struct {
+	Examined   int   `json:"examined,omitempty"`
+	Stored     int   `json:"stored,omitempty"`
+	Skipped    int   `json:"skipped,omitempty"`
+	Bytes      int64 `json:"bytes,omitempty"`
+	TooLarge   int   `json:"too_large,omitempty"`
+	TooComplex int   `json:"too_complex,omitempty"`
 }
 
-// CountedUnits and CountedChanges bound Counted: a change past the first
-// CountedChanges of its unit, or of a unit older than the last
-// CountedUnits, is counted by its own step only.
-const (
-	CountedUnits   = 8
-	CountedChanges = 1024
-)
+func (c FoldCounts) ok() bool {
+	return c.Examined >= 0 && c.Stored >= 0 && c.Skipped >= 0 && c.Bytes >= 0 && c.TooLarge >= 0 && c.TooComplex >= 0
+}
+
+// add is c with d's counts added.
+func (c FoldCounts) add(d FoldCounts) FoldCounts {
+	return FoldCounts{c.Examined + d.Examined, c.Stored + d.Stored, c.Skipped + d.Skipped, c.Bytes + d.Bytes, c.TooLarge + d.TooLarge, c.TooComplex + d.TooComplex}
+}
+
+// countsOf are the counts of a sync state (a scratch one a count wrote).
+func countsOf(s *SyncState) FoldCounts {
+	return FoldCounts{s.Import.Examined, s.Import.Stored, s.Import.Skipped, s.Import.Bytes, s.TooLarge, s.TooComplex}
+}
 
 // Resync is a reset's own enumeration (ADR 0042, "Resets"): its baseline,
 // the page it resumes from, and when it began.
@@ -361,11 +382,11 @@ type SyncState struct {
 	TooComplex     int  `json:"too_complex,omitempty"`
 	PartialFolders bool `json:"partial_folders,omitempty"`
 	CaughtUp       bool `json:"caught_up,omitempty"`
-	// Counted are, for the last CountedUnits units with effects, which of
-	// their changes' counts this state holds (a bit per change, hex): a
-	// replay of a unit whose earlier step's write was lost counts again,
-	// from its claim, what that write held, once (the review of #310, F6).
-	Counted []UnitCount `json:"counted,omitempty"`
+	// FoldTotals are the sum of every fold#'s counts as this state last
+	// added them: summed again from the fold# entries at each poll's first
+	// step, and moved by each step's own fold# writes (G6); a hint the
+	// person's view and the history bounds read with this state's own.
+	FoldTotals *FoldCounts `json:"fold_totals,omitempty"`
 	// Rebuild says the state was made again after it was lost (G4) and
 	// its reset is still owed: written in the same write as the state made
 	// again (Gmail's new baseline in it), cleared only by the write that
@@ -424,6 +445,8 @@ type FolderCursor struct {
 	// reconciliation is not the one running (a cut between the mark and
 	// the write that starts it) starts it again (F3).
 	GoneIn string `json:"gone_in,omitempty"`
+	// Counts are this folder's units' counts (G6).
+	Counts *FoldCounts `json:"counts,omitempty"`
 	// ResetIn is, on a Graph folder whose position a reset blanked, the
 	// nonce of the reconciliation that reset owes, written with the blank
 	// and cleared once that reconciliation has completed (G4).
@@ -477,7 +500,14 @@ func hexOf(v string, n int) bool {
 }
 
 func (u *UnitStart) check() bool {
-	return u == nil || (hexOf(u.ID, 32) && hexOf(u.Digest, 32) && hexOf(u.Nonce, 16) && !u.StartedAt.IsZero())
+	return u == nil || (hexOf(u.ID, 32) && hexOf(u.Digest, 32) && hexOf(u.Nonce, 16) && !u.StartedAt.IsZero() && bitsShape(u.Bits))
+}
+
+// bitsShape is a unit's counted bits: lowercase hex of at most
+// CountedChanges bits.
+func bitsShape(v string) bool {
+	b, err := hex.DecodeString(v)
+	return err == nil && len(b) <= CountedChanges/8 && hex.EncodeToString(b) == v
 }
 
 // keyShape is a key sync resumes after: empty, or printable ASCII without a
@@ -527,11 +557,7 @@ func (s *SyncState) Check() error {
 	if s.Resync != nil {
 		ok = ok && !s.Resync.StartedAt.IsZero()
 	}
-	ok = ok && len(s.Counted) <= CountedUnits
-	for _, u := range s.Counted {
-		b, err := hex.DecodeString(u.Bits)
-		ok = ok && hexOf(u.Nonce, 16) && err == nil && len(b) <= CountedChanges/8 && hex.EncodeToString(b) == u.Bits
-	}
+	ok = ok && (s.FoldTotals == nil || s.FoldTotals.ok())
 	seen := map[string]bool{}
 	for _, f := range s.Folders {
 		ok = ok && hexOf(f.Folder, FolderHMACBytes) && !seen[f.Folder] && (!f.Live || f.Cursor)
@@ -549,7 +575,7 @@ func (c *FolderCursor) Check() error {
 	graph := c.FolderID != "" || c.Role != "" || c.Delta != "" || c.Backfill != ""
 	imap := c.Name != "" || c.UIDValidity != 0 || c.BaselineUIDNext != 0 || c.UIDNext != 0 || c.HighestModSeq != 0 ||
 		!c.MissingSince.IsZero() || !c.PresenceCheckedAt.IsZero() || c.Backlog != 0
-	ok := c.V == 1 && graph != imap && c.Unit.check()
+	ok := c.V == 1 && graph != imap && c.Unit.check() && (c.Counts == nil || c.Counts.ok())
 	if graph {
 		ok = ok && (providers.Position{Link: c.Delta}).Check(contracts.MailboxOutlook) == nil &&
 			(providers.Position{Link: c.Backfill}).Check(contracts.MailboxOutlook) == nil &&

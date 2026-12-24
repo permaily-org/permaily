@@ -266,6 +266,9 @@ type unitRun struct {
 	// batch, when set, opens up to that many items' claims before their
 	// reads (Graph: the listing is read after the claim writes).
 	batch func(ws []*work) error
+	// fold is the fold# the unit lives in (Graph, IMAP): its counts go
+	// there (G6).
+	fold *foldEntry
 }
 
 // unitResult is how a unit ended in a step.
@@ -313,14 +316,14 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 		if resumed && c != nil && c.Terminal() && c.CheckedIn == nonce {
 			// Made terminal by an earlier step of this unit: counted
 			// again if that step's state write was lost (F6).
-			st.recount(nonce, i, c)
+			st.recount(r.start, i, c, r.fold)
 			continue
 		}
 		w := r.items(ch, c, resumed)
 		if w == nil {
 			continue
 		}
-		w.idx = i
+		w.idx, w.fold = i, r.fold
 		todo = append(todo, w)
 	}
 	if len(todo) == 0 {

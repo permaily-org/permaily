@@ -1242,8 +1242,8 @@ func TestT43IMAPKnownSize(t *testing.T) {
 	if raws != 1 || w.claim(a, id, o) != nil || !w.stored(a, id, next) {
 		t.Fatalf("%d bodies read; claim %+v", raws, w.claim(a, id, o))
 	}
-	if s := readSync(w, a, id); s.TooLarge != 1 {
-		t.Fatalf("too_large %d", s.TooLarge)
+	if c := mailboxCounts(w, a, id); c.TooLarge != 1 {
+		t.Fatalf("too_large %d", c.TooLarge)
 	}
 }
 

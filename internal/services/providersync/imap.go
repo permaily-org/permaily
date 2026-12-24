@@ -301,7 +301,7 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 		name = "imap-list"
 	}
 	return st.runUnit(unitRun{
-		scope: name + "\x00" + fe.c.Name, u: u, start: fe.c.Unit,
+		scope: name + "\x00" + fe.c.Name, u: u, start: fe.c.Unit, fold: fe,
 		write: func(s *UnitStart) error {
 			fe.c.Unit = s
 			return st.writeFold(fe)
@@ -312,12 +312,12 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 			}
 			if ch.Size > providers.MaxMessageBytes {
 				if !resumed {
-					st.note(func(s *SyncState) { s.TooLarge++ })
+					st.count(&work{fold: fe}, func(s *SyncState) { s.TooLarge++ })
 				}
 				return nil
 			}
 			adm := admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext, date: ch.Date, reset: fe.c.Reset}
-			if adm.listed && !adm.live && !st.preAdmit(ch.Date, resumed, adm.reset) {
+			if adm.listed && !adm.live && !st.preAdmit(fe, ch.Date, resumed, adm.reset) {
 				return nil
 			}
 			return &work{o: ch.Occurrence, op: opImport, adm: adm, size: ch.Size}
@@ -328,16 +328,18 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 // preAdmit applies the admission rule to a listing's date before any claim
 // or fetch: a message not admitted, or history once a bound stopped it
 // (never a reset's enumeration), is skipped and counted once.
-func (st *step) preAdmit(date time.Time, resumed, reset bool) bool {
+func (st *step) preAdmit(fe *foldEntry, date time.Time, resumed, reset bool) bool {
+	// Counted in the folder's fold#, where its unit lives (G6).
+	w := &work{fold: fe}
 	if !resumed {
-		st.note(func(s *SyncState) { s.Import.Examined++ })
+		st.count(w, func(s *SyncState) { s.Import.Examined++ })
 	}
 	ok := st.admitted(date)
 	if ok && date.Before(st.box.ConnectedAt.Add(-ConnectMargin)) && !reset && !st.historyOpen() {
 		ok = false
 	}
 	if !ok && !resumed {
-		st.note(func(s *SyncState) { s.Import.Skipped++ })
+		st.count(w, func(s *SyncState) { s.Import.Skipped++ })
 	}
 	return ok
 }

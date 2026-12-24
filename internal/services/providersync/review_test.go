@@ -888,3 +888,53 @@ func TestG4AGraphResetOwesItsReconciliation(t *testing.T) {
 		t.Fatalf("a message deleted while X's position was lost kept its copy: %+v", readSync(w, a, id).Reconcile)
 	}
 }
+
+// G6: Graph and IMAP count where their unit lives. An IMAP backfill stores
+// history; the step's fold# write moves the folder's cursor past the unit,
+// and the sync write after it fails: the count is not lost, nor taken
+// twice.
+func TestG6AFolderUnitsCountSurvivesALostSyncWrite(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxIMAP, contracts.MailboxOutlook} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().Add(-48*time.Hour))
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			stored := func() bool { return w.stored(a, id, o) }
+			cutAt(t, w, a, id, mailboxes.KeySync, stored)
+			w.settle(a, id, 6)
+			if !w.stored(a, id, o) {
+				t.Fatal("not stored")
+			}
+			_, view, err := a.SyncView(bg, w.box(a, id).Box, kind)
+			must(t, err)
+			if view.Imported.Stored != 1 {
+				t.Fatalf("history counted %d times", view.Imported.Stored)
+			}
+		})
+	}
+}
+
+// G7: a unit's counted bits live with its unit, so no number of other
+// units counted meanwhile makes a lost count pass for an evicted one: ten
+// IMAP folders import their history, the tenth's fold# write is lost after
+// its claim's mark, and every message is counted once.
+func TestG7ACountIsNeverTakenForAnEvictedOne(t *testing.T) {
+	w := newWorld(t, contracts.MailboxIMAP)
+	var last providers.Occurrence
+	for i := range 10 {
+		name := fmt.Sprintf("F%d", i)
+		w.fake.AddFolder(name, "")
+		last = w.fake.AddTo(name, providerstest.Message(i+1), w.clock.Now().Add(-48*time.Hour))
+	}
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	stored := func() bool { return w.stored(a, id, last) }
+	cutAt(t, w, a, id, mailboxes.KeyFold, stored)
+	w.settle(a, id, 8)
+	if c := mailboxCounts(w, a, id); c.Stored != 10 || len(w.messages(id)) != 10 {
+		t.Fatalf("%d copies, counted %+v", len(w.messages(id)), c)
+	}
+}

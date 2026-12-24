@@ -127,3 +127,22 @@ func stopImport(w *world, e *enclave, id, why string) {
 	s.Import.StoppedWhy = why
 	writeSync(w, e, id, s)
 }
+
+// mailboxCounts are a mailbox's counts as they are kept: sync's own and
+// every fold#'s (G6).
+func mailboxCounts(w *world, e *enclave, id string) providersync.FoldCounts {
+	w.t.Helper()
+	s := readSync(w, e, id)
+	t := providersync.FoldCounts{Examined: s.Import.Examined, Stored: s.Import.Stored, Skipped: s.Import.Skipped, Bytes: s.Import.Bytes, TooLarge: s.TooLarge, TooComplex: s.TooComplex}
+	for _, c := range readFolds(w, e, id) {
+		if c.Counts != nil {
+			t.Examined += c.Counts.Examined
+			t.Stored += c.Counts.Stored
+			t.Skipped += c.Counts.Skipped
+			t.Bytes += c.Counts.Bytes
+			t.TooLarge += c.Counts.TooLarge
+			t.TooComplex += c.Counts.TooComplex
+		}
+	}
+	return t
+}

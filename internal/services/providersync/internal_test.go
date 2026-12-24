@@ -740,32 +740,19 @@ func TestF16TheMemoriesAreBounded(t *testing.T) {
 	}
 }
 
-// F6: the counted bits of the last CountedUnits units; a change past
-// CountedChanges, or of a unit evicted, is taken as counted.
-func TestF6CountedBits(t *testing.T) {
-	s := &SyncState{}
-	n := func(i int) string { return fmt.Sprintf("%032x", i) }
-	markCounted(s, n(0), 9)
-	if !counted(s, n(0), 9) || counted(s, n(0), 8) || counted(s, n(0), 100) || counted(s, n(1), 0) {
-		t.Fatalf("bits %+v", s.Counted)
+// F6, G7: a unit's counted bits, one per change, kept in its own start;
+// a change past CountedChanges is taken as counted.
+func TestUnitBits(t *testing.T) {
+	b := setBit("", 9)
+	if !hasBit(b, 9) || hasBit(b, 8) || hasBit(b, 100) || !hasBit(b, CountedChanges) || !hasBit(b, -1) {
+		t.Fatalf("bits %q", b)
 	}
-	if !counted(s, n(0), CountedChanges) || !counted(s, n(0), -1) {
-		t.Fatal("past the bound")
-	}
-	markCounted(s, n(0), CountedChanges)
-	for i := 1; i <= CountedUnits; i++ {
-		markCounted(s, n(i), 0)
-	}
-	if len(s.Counted) != CountedUnits || !counted(s, n(0), 3) {
-		t.Fatalf("eviction: %d units", len(s.Counted))
-	}
-	s.V, s.Kind, s.Phase = 1, contracts.MailboxGmail, PhaseSyncing
-	if err := s.Check(); err != nil {
-		t.Fatal(err)
-	}
-	s.Counted[0].Bits = "zz"
-	if s.Check() == nil {
+	if setBit(b, CountedChanges) != b || !bitsShape(b) || bitsShape("zz") || bitsShape(strings.Repeat("ff", CountedChanges/8+1)) {
 		t.Fatal("bits outside their shape")
+	}
+	u := &UnitStart{ID: strings.Repeat("a", 64), Digest: strings.Repeat("b", 64), Nonce: strings.Repeat("c", 32), StartedAt: time.Unix(1, 0), Bits: "zz"}
+	if u.check() {
+		t.Fatal("a unit whose bits are outside their shape")
 	}
 }
 
@@ -937,37 +924,56 @@ func (r *reader) Get(context.Context, inbox.Box, string) (*contracts.Message, er
 	return &contracts.Message{Size: r.size}, nil
 }
 
-// F6's recount: what a replayed change's claim says, counted once.
+// F6's recount: what a replayed change's claim says, counted once, where
+// its unit lives: sync for Gmail's, the fold# for a folder's (G6).
 func TestRecount(t *testing.T) {
-	nonce := "00112233445566778899aabbccddeeff"
 	sentinel := errors.New("the store failed")
-	for _, c := range []struct {
-		name    string
-		claim   mailboxes.ProviderClaim
-		r       *reader
-		want    SyncState
-		counted bool
-	}{
-		{"too large", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}, &reader{}, SyncState{TooLarge: 1}, true},
-		{"too complex", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooComplex}, &reader{}, SyncState{TooComplex: 1}, true},
-		{"history", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{history: true, size: 7}, SyncState{Import: ImportCounts{Stored: 1, Bytes: 7}}, true},
-		{"live", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{}, SyncState{}, true},
-		{"its origin unread", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{herr: sentinel}, SyncState{}, false},
-		{"its size unread", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{history: true, gerr: sentinel}, SyncState{}, false},
-		{"gone", mailboxes.ProviderClaim{State: mailboxes.ClaimGone}, &reader{}, SyncState{}, true},
-	} {
-		st := stepOf(t, &stubImporter{})
-		st.e.cfg.Reader = c.r
-		st.sync = &SyncState{}
-		st.recount(nonce, 3, &c.claim)
-		if st.sync.TooLarge != c.want.TooLarge || st.sync.TooComplex != c.want.TooComplex || st.sync.Import != c.want.Import || counted(st.sync, nonce, 3) != c.counted {
-			t.Errorf("%s: %+v", c.name, st.sync)
-		}
-		// Once only.
-		before := *st.sync
-		st.recount(nonce, 3, &c.claim)
-		if c.counted && (st.sync.TooLarge != before.TooLarge || st.sync.Import != before.Import) {
-			t.Errorf("%s: counted twice", c.name)
+	for _, inFold := range []bool{false, true} {
+		for _, c := range []struct {
+			name    string
+			claim   mailboxes.ProviderClaim
+			r       *reader
+			want    FoldCounts
+			counted bool
+		}{
+			{"too large", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}, &reader{}, FoldCounts{TooLarge: 1}, true},
+			{"too complex", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooComplex}, &reader{}, FoldCounts{TooComplex: 1}, true},
+			{"history", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{history: true, size: 7}, FoldCounts{Stored: 1, Bytes: 7}, true},
+			{"live", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{}, FoldCounts{}, true},
+			{"its origin unread", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{herr: sentinel}, FoldCounts{}, false},
+			{"its size unread", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{history: true, gerr: sentinel}, FoldCounts{}, false},
+			{"gone", mailboxes.ProviderClaim{State: mailboxes.ClaimGone}, &reader{}, FoldCounts{}, true},
+		} {
+			st := stepOf(t, &stubImporter{})
+			st.e.cfg.Reader = c.r
+			start := &UnitStart{Nonce: "00112233445566778899aabbccddeeff"}
+			st.sync = &SyncState{}
+			var fe *foldEntry
+			if inFold {
+				fe = &foldEntry{c: &FolderCursor{Unit: start}}
+			} else {
+				st.sync.Unit = start
+			}
+			got := func() FoldCounts {
+				if fe != nil {
+					if fe.c.Counts == nil {
+						return FoldCounts{}
+					}
+					return *fe.c.Counts
+				}
+				return countsOf(st.sync)
+			}
+			st.recount(start, 3, &c.claim, fe)
+			if got() != c.want || hasBit(start.Bits, 3) != c.counted {
+				t.Errorf("%s (fold %v): %+v, bits %q", c.name, inFold, got(), start.Bits)
+			}
+			before := got()
+			st.recount(start, 3, &c.claim, fe)
+			if c.counted && got() != before {
+				t.Errorf("%s (fold %v): counted twice", c.name, inFold)
+			}
 		}
 	}
+	// No start, nothing to count.
+	stepOf(t, &stubImporter{}).recount(nil, 0, &mailboxes.ProviderClaim{}, nil)
 }

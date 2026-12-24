@@ -74,6 +74,9 @@ type foldEntry struct {
 	version uint64
 	dirty   bool
 	gone    bool
+	// base is the counts the entry held as last read or written, so a
+	// write moves sync's fold totals by what changed (G6).
+	base FoldCounts
 }
 
 // errSyncLost is a sync write that met another version: the step writes
@@ -213,6 +216,9 @@ func (st *step) readFold(h string) (*foldEntry, error) {
 		if plain, err := envelope.OpenText(st.box.Box.Key, ent.Value, st.aad(PurposeFold, key)); err == nil {
 			if c, err := UnmarshalFold(plain); err == nil {
 				f.c = c
+				if c.Counts != nil {
+					f.base = *c.Counts
+				}
 			}
 		}
 		if f.c == nil {
@@ -267,7 +273,78 @@ func (st *step) writeFold(f *foldEntry) error {
 		return err
 	}
 	f.version, f.dirty = ent.Version, false
+	st.foldCounted(f)
 	return nil
+}
+
+// foldCounted moves sync's fold totals by what a written fold#'s counts
+// changed (G6): the fold# holds them for good; the totals are a hint the
+// next poll's first step sums again (sumFolds).
+func (st *step) foldCounted(f *foldEntry) {
+	now := FoldCounts{}
+	if f.c != nil && f.c.Counts != nil {
+		now = *f.c.Counts
+	}
+	if now == f.base {
+		return
+	}
+	d := FoldCounts{now.Examined - f.base.Examined, now.Stored - f.base.Stored, now.Skipped - f.base.Skipped, now.Bytes - f.base.Bytes, now.TooLarge - f.base.TooLarge, now.TooComplex - f.base.TooComplex}
+	f.base = now
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.sync == nil {
+		return
+	}
+	t := FoldCounts{}
+	if st.sync.FoldTotals != nil {
+		t = *st.sync.FoldTotals
+	}
+	t = t.add(d)
+	st.sync.FoldTotals = &t
+	st.dirty = true
+}
+
+// sumFolds sums every fold#'s counts into sync's fold totals: once at the
+// first step of each Graph or IMAP poll (G6).
+func (st *step) sumFolds() error {
+	sum := FoldCounts{}
+	for h := range st.ps.foldKeys {
+		fe, err := st.readFold(h)
+		if err != nil {
+			return err
+		}
+		if fe.c != nil && fe.c.Counts != nil {
+			sum = sum.add(*fe.c.Counts)
+		}
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.sync.FoldTotals == nil && sum == (FoldCounts{}) || st.sync.FoldTotals != nil && *st.sync.FoldTotals == sum {
+		return nil
+	}
+	st.sync.FoldTotals = &sum
+	st.dirty = true
+	return nil
+}
+
+// totals are the mailbox's counts: sync's own, its fold totals, and what
+// this step's fold# entries counted and have not written yet.
+func (st *step) totals() FoldCounts {
+	st.mu.Lock()
+	t := countsOf(st.sync)
+	if st.sync.FoldTotals != nil {
+		t = t.add(*st.sync.FoldTotals)
+	}
+	st.mu.Unlock()
+	st.foldMu.Lock()
+	defer st.foldMu.Unlock()
+	for _, f := range st.folds {
+		if f.c != nil && f.c.Counts != nil {
+			c := *f.c.Counts
+			t = t.add(FoldCounts{c.Examined - f.base.Examined, c.Stored - f.base.Stored, c.Skipped - f.base.Skipped, c.Bytes - f.base.Bytes, c.TooLarge - f.base.TooLarge, c.TooComplex - f.base.TooComplex})
+		}
+	}
+	return t
 }
 
 // deleteFold deletes a folder's cursor as read.
@@ -290,6 +367,27 @@ func (st *step) deleteFold(f *foldEntry) error {
 		return err
 	}
 	f.gone = true
+	// A folder gone keeps its counts: they move to sync's own, written
+	// by the step's end (a cut there loses them once for that folder).
+	if f.c != nil && f.c.Counts != nil {
+		c := *f.c.Counts
+		st.mu.Lock()
+		s := st.sync
+		s.Import.Examined += c.Examined
+		s.Import.Stored += c.Stored
+		s.Import.Skipped += c.Skipped
+		s.Import.Bytes += c.Bytes
+		s.TooLarge += c.TooLarge
+		s.TooComplex += c.TooComplex
+		if s.FoldTotals != nil {
+			t := *s.FoldTotals
+			t.Examined, t.Stored, t.Skipped = max(0, t.Examined-c.Examined), max(0, t.Stored-c.Stored), max(0, t.Skipped-c.Skipped)
+			t.Bytes, t.TooLarge, t.TooComplex = max(0, t.Bytes-c.Bytes), max(0, t.TooLarge-c.TooLarge), max(0, t.TooComplex-c.TooComplex)
+			s.FoldTotals = &t
+		}
+		st.dirty = true
+		st.mu.Unlock()
+	}
 	return nil
 }
 
