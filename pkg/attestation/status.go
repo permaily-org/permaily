@@ -61,6 +61,10 @@ type Status struct {
 	// Webhooks describes how a connection's webhook is called (ADR 0039);
 	// nil in images older than this field or without webhooks.
 	Webhooks *WebhooksStatus `json:"webhooks,omitempty"`
+	// Providers describes reading mail from providers (ADR 0042); nil in
+	// images older than this field, and until ADR 0042's pull request 9
+	// composes it.
+	Providers *ProvidersStatus `json:"providers,omitempty"`
 }
 
 // WebhooksStatus is what the enclave reports of connections' webhooks (ADR

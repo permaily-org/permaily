@@ -31,6 +31,7 @@ import (
 
 	"github.com/permaily-org/permaily/internal/buildinfo"
 	"github.com/permaily-org/permaily/internal/httpapi"
+	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/router"
 	"github.com/permaily-org/permaily/internal/services/accounts"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
@@ -81,6 +82,11 @@ type config struct {
 	// deploy/enclave.json "model"); it is composed wherever the mailboxes
 	// of accounts are.
 	model modelConfig
+	// providers is deploy/enclave.json's "providers" (ADR 0042, pull
+	// request 0): read into the configuration and used for nothing but the
+	// dormant start check (dormantProviders), until pull request 9 composes
+	// reading mail from providers.
+	providers providers.Config
 	// modelTicks is never a flag: the image's model runs on tickers, and
 	// only a test gives ticks of its own.
 	modelTicks modelTicks
@@ -150,8 +156,59 @@ func newConfig(fs *flag.FlagSet) *config {
 	fs.StringVar(&cfg.superAdmin, "super-admin", defaultSuperAdmin, "contact address of the super admin's account; empty leaves the admin panel to nobody")
 	fs.StringVar(&cfg.dohEndpoint, "doh-endpoint", "https://cloudflare-dns.com/dns-query", "DNS-over-HTTPS endpoint for DKIM lookups")
 	modelFlags(fs, &cfg.model)
+	providersFlags(fs, &cfg.providers)
 	devFlags(fs, &cfg.dev)
 	return cfg
+}
+
+// providersFlags registers deploy/enclave.json's "providers" as nix/eif.nix
+// writes it (ADR 0042, G20): the two switches as one argument each, the
+// uses, the determination and staging's test subjects as JSON, and each
+// client identifier, an empty value left out with its flag. Without them
+// the configuration is providers.Closed(): every kind dormant, every use
+// closed.
+func providersFlags(fs *flag.FlagSet, p *providers.Config) {
+	*p = providers.Closed()
+	fs.BoolVar(&p.Open, "providers-open", false, "providers.open: whether this image lets provider mailboxes be connected (ADR 0042, the barrier)")
+	fs.BoolVar(&p.OutlookOpen, "providers-outlook-open", false, "providers.outlook_open: whether this image lets Outlook mailboxes be connected")
+	fs.Func("providers-uses", "providers.uses as JSON: per kind, whether the model, vendors and DKIM's lookups may use its mail (default every use closed)", func(v string) error {
+		uses, err := providers.ParseUses(v)
+		p.Uses = uses
+		return err
+	})
+	fs.StringVar(&p.GoogleClientID, "providers-google-client-id", "", "providers.google.client_id: the Google mail application's client identifier")
+	fs.StringVar(&p.MicrosoftClientID, "providers-microsoft-client-id", "", "providers.microsoft.client_id: the Microsoft mail application's client identifier")
+	fs.Func("providers-determination", "providers.determination as JSON: the owner's dated legal determination, by date and SHA-256", func(v string) error {
+		d, err := providers.ParseDetermination(v)
+		p.Determination = d
+		return err
+	})
+	fs.Func("providers-test-subjects", "providers.test_subjects as JSON, staging only: the provider accounts a connection may be made with", func(v string) error {
+		s, err := providers.ParseTestSubjects(v)
+		p.TestSubjects = s
+		return err
+	})
+}
+
+// errProvidersOpen refuses to start an image whose providers are not
+// dormant: this release carries nothing that reads a provider mailbox.
+var errProvidersOpen = errors.New("providers: this release reads no provider mailbox; its image must compile providers.open and providers.outlook_open false")
+
+// dormantProviders is the dormant start check (ADR 0042, H15): the image's
+// providers configuration is one ADR 0042 allows, and dormant. A
+// configuration made without the flags, as a test makes one, is
+// providers.Closed()'s.
+func dormantProviders(p providers.Config) error {
+	if p.Uses == nil {
+		p.Uses = providers.Closed().Uses
+	}
+	if err := p.Check(); err != nil {
+		return err
+	}
+	if !p.Dormant() {
+		return errProvidersOpen
+	}
+	return nil
 }
 
 // providerCallback is where a provider sends the browser back, on the app's
@@ -207,6 +264,9 @@ func uint32Flag(dst *uint32) func(string) error {
 }
 
 func run(cfg config, log *slog.Logger) error {
+	if err := dormantProviders(cfg.providers); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

@@ -24,6 +24,18 @@
     "day_alarm_usd": 10,
     "account_day_usd": 0.5
   },
+  "providers": {
+    "open": false,
+    "outlook_open": false,
+    "uses": {
+      "gmail": { "model": false, "vendors": false, "dkim": false },
+      "outlook": { "model": false, "vendors": false, "dkim": false },
+      "imap": { "model": false, "vendors": false, "dkim": false }
+    },
+    "google": { "client_id": "" },
+    "microsoft": { "client_id": "" },
+    "determination": []
+  },
   "staging": {
     "dynamodb_table": "permaily-mail-staging",
     "s3_bucket": "permaily-mail-staging-209207235911",
@@ -36,6 +48,9 @@
       "project": "proj_4wrV7cJtQ9zVeaYmfppglzEE",
       "month_limit_usd": 1,
       "day_alarm_usd": 0.2
+    },
+    "providers": {
+      "test_subjects": []
     }
   }
 }

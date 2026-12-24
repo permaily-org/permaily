@@ -75,9 +75,293 @@ const (
 	MailboxUnreadable MailboxState = "unreadable"
 )
 
+// The states only a mailbox read from a provider is in (ADR 0042,
+// "States"), each read from its record, its grant, its sync state and its
+// schedule. MailboxPaused and MailboxUnreadable are a provider mailbox's
+// too; MailboxWaiting and MailboxReceiving never are. Precedence, the first
+// that holds: unreadable, paused, provider_off, needs_reauth, backoff, then
+// the sync state's phase (importing, syncing, resyncing).
+const (
+	// MailboxImporting: the live stream is followed and the history window
+	// is being read too (the sync state's phase "importing").
+	MailboxImporting MailboxState = "importing"
+	// MailboxSyncing: polled every five minutes.
+	MailboxSyncing MailboxState = "syncing"
+	// MailboxBackoff: the provider answered 429 or 5xx, or did not answer;
+	// MailboxSync.BackoffUntil says until when.
+	MailboxBackoff MailboxState = "backoff"
+	// MailboxResyncing: the provider lost Permaily's place, or a local
+	// checkpoint was lost ("Catching up").
+	MailboxResyncing MailboxState = "resyncing"
+	// MailboxNeedsReauth: no grant, or a grant that stopped working
+	// (MailboxSync.ReauthWhy says why); not polled; keeps what it holds.
+	MailboxNeedsReauth MailboxState = "needs_reauth"
+	// MailboxProviderOff: the operator removed the provider's secret, the
+	// provider left the closed list, or the image has the kind switched off
+	// (Outlook while it is off); not polled, no notice.
+	MailboxProviderOff MailboxState = "provider_off"
+)
+
+// MailboxKind is where a mailbox's mail comes from (ADR 0042, "Decision in
+// short"): fixed when the mailbox is made and signed in its record. A
+// record written before the kind existed is MailboxForwarding.
+type MailboxKind string
+
+const (
+	// MailboxForwarding receives what the person forwards to its address at
+	// inbox.permaily.com (ADR 0026): every mailbox before ADR 0042.
+	MailboxForwarding MailboxKind = "forwarding"
+	// MailboxGmail reads a Gmail account through Gmail's API.
+	MailboxGmail MailboxKind = "gmail"
+	// MailboxOutlook reads an Outlook or Microsoft 365 account through
+	// Microsoft Graph. Off until the image compiles providers.outlook_open
+	// (ADR 0042, decision 18).
+	MailboxOutlook MailboxKind = "outlook"
+	// MailboxIMAP reads an account of a host on the image's closed list over
+	// IMAP with an app password.
+	MailboxIMAP MailboxKind = "imap"
+)
+
+// MailboxProviderKinds are the kinds read from a provider, in the order
+// the app offers them.
+var MailboxProviderKinds = []MailboxKind{MailboxGmail, MailboxOutlook, MailboxIMAP}
+
+// FromProvider says whether k is a kind read from a provider.
+func (k MailboxKind) FromProvider() bool {
+	return k == MailboxGmail || k == MailboxOutlook || k == MailboxIMAP
+}
+
+// ProviderHistoryDays are how far back a provider mailbox copies mail on
+// connecting (ADR 0042, decision 4); ProviderHistoryDefault is the one
+// chosen unless the person picks another. A choice longer than the
+// mailbox's retention is not offered (choice 5).
+var ProviderHistoryDays = []int{0, 30, 90}
+
+// ProviderHistoryDefault is the history a connection asks for by default.
+const ProviderHistoryDefault = 30
+
+// The failures of connecting a mailbox to a provider (ADR 0042, "The trip",
+// step 7). The callback ends at /mailboxes#connect_error=<code> with one of
+// ConnectReasons, never a word of the provider's; the IMAP routes answer
+// these errors as JSON. Use errors.Is.
+var (
+	// ErrConnectCancelled: the person said no at the provider's screen.
+	ErrConnectCancelled = &Error{"cancelled", "connecting was cancelled at the provider"}
+	// ErrAdminApprovalNeeded: Microsoft said a work or school
+	// organisation's administrator must approve Permaily first. Best
+	// effort (ADR 0042, "admin_approval_needed is best effort"): when
+	// unsure, the reason is ErrConnectFailed.
+	ErrAdminApprovalNeeded = &Error{"admin_approval_needed", "your organisation's administrator needs to approve Permaily first"}
+	// ErrScopeNotGranted: the provider granted less than Permaily asked
+	// (reading mail), or more than it may hold; nothing was stored.
+	ErrScopeNotGranted = &Error{"scope_not_granted", "Permaily needs permission to read your mail; connect again and allow it"}
+	// ErrProviderAccountInUse: that provider account is connected to
+	// another mailbox of this Permaily account already (best effort).
+	ErrProviderAccountInUse = &Error{"provider_account_in_use", "that account is connected to another of your mailboxes already"}
+	// ErrProviderAccountMismatch: connecting again signed in to another
+	// provider account than the mailbox's.
+	ErrProviderAccountMismatch = &Error{"provider_account_mismatch", "that is another account than the one this mailbox reads; connect again with the same account"}
+	// ErrTooManyReconnects: a mailbox connected again more than
+	// MaxReconnects times in thirty days.
+	ErrTooManyReconnects = &Error{"too_many_reconnects", "this mailbox was connected again too many times lately; try again later"}
+	// ErrSignedOut: the session that started connecting was signed out, or
+	// the account stopped being able to connect, before the mailbox was
+	// made.
+	ErrSignedOut = &Error{"signed_out", "you were signed out while connecting; sign in and connect again"}
+	// ErrProvidersClosed: this release does not connect that kind of
+	// mailbox (providers dormant, not ready, or the kind switched off).
+	ErrProvidersClosed = &Error{"providers_closed", "connecting that kind of mailbox is not available"}
+	// ErrConnectFailed is every other failure of connecting: a trip that
+	// ended, was started in another browser or was refused, an answer that
+	// does not check, a provider that could not be reached. It has the code
+	// of ErrProviderFailed, with words for a mailbox; for Outlook the app
+	// adds that an organisation's administrator may need to approve
+	// Permaily.
+	ErrConnectFailed = &Error{"provider_failed", "connecting that mailbox did not work; try again"}
+	// ErrInvalidHistory refuses a history that is not one of
+	// ProviderHistoryDays, or is longer than the retention.
+	ErrInvalidHistory = &Error{"invalid_history", "copy mail from 0, 30 or 90 days back, at most as long as mail is kept"}
+	// ErrIMAPHostUnknown refuses an IMAP host that is not on the image's
+	// closed list (ADR 0042, decision 7).
+	ErrIMAPHostUnknown = &Error{"imap_host_unknown", "that provider is not one Permaily connects to"}
+	// ErrIMAPLoginFailed: the IMAP host refused the username and app
+	// password (AUTHENTICATIONFAILED); nothing was made.
+	ErrIMAPLoginFailed = &Error{"imap_login_failed", "the provider refused that username and app password"}
+	// ErrIMAPDisabled: the IMAP host says IMAP is off for the account
+	// (LOGINDISABLED); turn it on at the provider.
+	ErrIMAPDisabled = &Error{"imap_disabled", "IMAP access is off for that account; turn it on at your provider"}
+	// ErrSourceClosed refuses opening a provider mailbox for a use the
+	// image closes for its kind (ADR 0042, "The owner's legal gate"):
+	// asking the model, or a connection's read. The person's own list,
+	// read, download, plain search and delete are never refused for it.
+	ErrSourceClosed = &Error{"source_closed", "this mailbox's mail can't be used for that"}
+)
+
+// ConnectReasons are the fixed reasons a connect callback ends with
+// (/mailboxes#connect_error=<reason>, ADR 0042, "The trip", step 7). The
+// app shows each in its own words, and any other value as
+// "provider_failed".
+var ConnectReasons = []string{
+	ErrConnectCancelled.Code, ErrAdminApprovalNeeded.Code, ErrScopeNotGranted.Code, ErrProviderAccountInUse.Code,
+	ErrProviderAccountMismatch.Code, ErrTooManyMailboxes.Code, ErrTooManyReconnects.Code, ErrSignedOut.Code,
+	ErrProvidersClosed.Code, ErrConnectFailed.Code,
+}
+
+// The bounds of what a connection request carries.
+const (
+	// MaxReconnects is how many times one mailbox may be connected again in
+	// any MaxReconnectsPeriod, counted in its grant (ADR 0042, "Kinds and
+	// the five"): Google's testing mode needs about four.
+	MaxReconnects       = 10
+	MaxReconnectsPeriod = 30 * 24 * time.Hour
+	// MaxIMAPUsername bounds an IMAP username, and MaxIMAPAppPassword an
+	// app password, each printable ASCII without spaces at the ends.
+	MaxIMAPUsername    = 254
+	MaxIMAPAppPassword = 128
+)
+
+// ConnectStart starts connecting a Gmail or Outlook mailbox
+// (POST /api/v1/mailboxes/connect/start, ADR 0042, "The trip", step 1): a
+// new mailbox with HistoryDays and Label, or, with Mailbox, the mailbox
+// connected again (HistoryDays and Label are then ignored, and no free slot
+// is needed).
+type ConnectStart struct {
+	Provider    MailboxKind `json:"provider"`
+	HistoryDays int         `json:"history_days"`
+	Label       string      `json:"label"`
+	Mailbox     string      `json:"mailbox,omitempty"`
+}
+
+// ConnectStarted answers ConnectStart: the provider's address, where the
+// browser goes, and for how many seconds the trip is kept (ten minutes).
+type ConnectStarted struct {
+	URL       string `json:"url"`
+	ExpiresIn int    `json:"expires_in"`
+}
+
+// ConnectIMAP connects a mailbox of a host on the closed list
+// (POST /api/v1/mailboxes/connect/imap, ADR 0042, "The connection"). Host
+// is the list's identifier (MailboxProviders.IMAP), not a host name. The
+// app password is tried once before anything is made and never answered
+// back, logged or kept outside the sealed grant. Answered with the
+// Mailbox made.
+type ConnectIMAP struct {
+	Host        string `json:"host"`
+	Username    string `json:"username"`
+	AppPassword string `json:"app_password"`
+	HistoryDays int    `json:"history_days"`
+	Label       string `json:"label"`
+}
+
+// ReconnectIMAP replaces an IMAP mailbox's app password
+// (POST /api/v1/mailboxes/{id}/reconnect/imap): the same host and username,
+// the cursors kept. Answered with the Mailbox.
+type ReconnectIMAP struct {
+	AppPassword string `json:"app_password"`
+}
+
+// MailboxProviders is what the app offers when a person adds a mailbox
+// (GET /api/v1/mailboxes/providers, ADR 0042, "Screens"): the provider
+// kinds that can be connected now, and nothing while providers are dormant
+// or not ready. Outlook is in Kinds only in an image that switched it on,
+// while its secret is set.
+type MailboxProviders struct {
+	// Kinds are the provider kinds offered, in MailboxProviderKinds' order;
+	// empty while none is. Forwarding is always offered and not listed.
+	Kinds []MailboxKind `json:"kinds"`
+	// IMAP is the closed list's hosts, when MailboxIMAP is offered; empty
+	// otherwise.
+	IMAP []IMAPProvider `json:"imap"`
+	// HistoryDays are the history choices (ProviderHistoryDays) and
+	// HistoryDefault the one chosen first.
+	HistoryDays    []int `json:"history_days"`
+	HistoryDefault int   `json:"history_default"`
+	// GmailWeekly says Google's testing mode holds: a Gmail mailbox must be
+	// connected again every seven days.
+	GmailWeekly bool `json:"gmail_weekly"`
+}
+
+// IMAPProvider is one host of the closed list, as the app offers it.
+type IMAPProvider struct {
+	// ID is what ConnectIMAP names it by: "yahoo", "icloud", "zoho-eu".
+	ID string `json:"id"`
+	// Brand is the provider's name, Host the server Permaily reads.
+	Brand string `json:"brand"`
+	Host  string `json:"host"`
+	// AppPasswords is the provider's own page about app passwords, shown as
+	// text to copy, never as a link.
+	AppPasswords string `json:"app_passwords"`
+}
+
+// The reasons a provider mailbox's grant stopped working
+// (MailboxSync.ReauthWhy, ADR 0042, "States"). The app has words for each;
+// another value is shown as ReauthBroken.
+const (
+	// ReauthMissing: the mailbox has no grant (its connection did not
+	// finish).
+	ReauthMissing = "missing"
+	// ReauthBroken: the provider stopped accepting Permaily's access
+	// (invalid_grant, a 401 after a refresh, a grant outside the allowed
+	// scopes, an identity that does not check, repeated 403s).
+	ReauthBroken = "broken"
+	// ReauthLoginFailed: an IMAP host refused the app password in two
+	// polls in a row.
+	ReauthLoginFailed = "login_failed"
+	// ReauthIMAPDisabled: an IMAP host said IMAP is off (LOGINDISABLED).
+	ReauthIMAPDisabled = "imap_disabled"
+)
+
+// MailboxSync is what a person sees of a provider mailbox's reading (ADR
+// 0042, "Screens"): never a folder name, a provider error's text or a
+// count of anything but what was copied.
+type MailboxSync struct {
+	// Display is the provider account's address as the provider gave it:
+	// untrusted, shown to the person only, never matched; empty when it
+	// gave none ("Gmail account").
+	Display string `json:"display,omitempty"`
+	// ConnectedAt is when the mailbox was connected: new mail from then on.
+	ConnectedAt time.Time `json:"connected_at"`
+	// HistoryDays is how far back from ConnectedAt mail was copied.
+	HistoryDays int `json:"history_days"`
+	// IMAPHost is an IMAP mailbox's IMAPProvider.ID; empty for other kinds.
+	IMAPHost string `json:"imap_host,omitempty"`
+	// CheckedAt is the last poll that read the provider without a failure;
+	// absent before the first.
+	CheckedAt time.Time `json:"checked_at,omitzero"`
+	// BackoffUntil is when the next poll may run, while in backoff.
+	BackoffUntil time.Time `json:"backoff_until,omitzero"`
+	// ReauthWhy is one of the Reauth reasons while needs_reauth.
+	ReauthWhy string `json:"reauth_why,omitempty"`
+	// Imported counts the history copied, and says when a bound stopped it.
+	Imported MailboxImported `json:"imported"`
+	// TooLarge and TooComplex count messages that were not copied: over 25
+	// MiB, or past the bounds of headers or structure.
+	TooLarge   int `json:"too_large"`
+	TooComplex int `json:"too_complex"`
+	// PartialFolders says folder discovery did not list everything: folders
+	// not listed are not copied, and nothing is deleted for them.
+	PartialFolders bool `json:"partial_folders"`
+	// CaughtUp says a reset ran (the provider lost Permaily's place): mail
+	// added meanwhile and dated before the history window may not have been
+	// copied (ADR 0042, choice 36).
+	CaughtUp bool `json:"caught_up"`
+}
+
+// MailboxImported is the history import's progress: messages copied, and
+// whether a bound (20,000 messages, 10 GiB, 24 hours) ended it before the
+// window did; never which messages were left.
+type MailboxImported struct {
+	Stored  int  `json:"stored"`
+	Bounded bool `json:"bounded"`
+}
+
 // Mailbox is what a person sees of one of their mailboxes.
 type Mailbox struct {
 	ID string `json:"id"`
+	// Kind is where its mail comes from; absent for a forwarding mailbox,
+	// as every mailbox was before ADR 0042. A provider mailbox has no
+	// Address, Source or Confirmations, and has Sync.
+	Kind MailboxKind `json:"kind,omitempty"`
 	// Address is where the person forwards their mail: random, at
 	// inbox.permaily.com. Empty for a mailbox that is MailboxUnreadable, as
 	// are the label, the retention's choices and every date but CreatedAt
@@ -105,6 +389,9 @@ type Mailbox struct {
 	// Confirmations are the forwarding confirmations received, the newest
 	// first, ten at most, for thirty days each. Always a list.
 	Confirmations []ForwardingConfirmation `json:"confirmations"`
+	// Sync is a provider mailbox's reading; absent for forwarding and for
+	// one that is MailboxUnreadable.
+	Sync *MailboxSync `json:"sync,omitempty"`
 }
 
 // MailboxSource is what a provider confirmed in a message it signed: that
