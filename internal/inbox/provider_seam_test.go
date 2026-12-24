@@ -588,7 +588,7 @@ func TestADeleteWritesTheClaimStoredFirst(t *testing.T) {
 func TestAClaimIsKeptWhole(t *testing.T) {
 	w := newWorld(t)
 	key := inbox.KeySeen + strings.Repeat("ab", 32)
-	plain := `{"stored":false,"message":"m1","STATE":"importing","x_later":{"a":1}}`
+	plain := `{"stored":false,"message":"m1","STATE":"importing","x_later":{"a":1},"provider":{"kind":"gmail","id":"18c1","x_nested":2}}`
 	sealed, err := envelope.SealText(w.b.Key, []byte(plain), envelope.AAD(inbox.PurposeSeen, w.b.MailboxID, key))
 	if err != nil {
 		t.Fatal(err)
@@ -597,7 +597,7 @@ func TestAClaimIsKeptWhole(t *testing.T) {
 	if err != nil || s.State != "importing" || s.Message != "m1" {
 		t.Fatalf("read: %+v %v", s, err)
 	}
-	rebuilt := s.Kept(inbox.SeenEntry{Message: "m1", Stored: true, State: inbox.SeenStored})
+	rebuilt := s.Kept(inbox.SeenEntry{Message: "m1", Stored: true, State: inbox.SeenStored, Provider: &inbox.SeenProvider{Kind: "gmail", ID: "18c1"}})
 	for _, v := range []inbox.SeenEntry{*s, rebuilt} {
 		again, err := inbox.SealSeen(w.b, key, &v)
 		if err != nil {
@@ -607,7 +607,7 @@ func TestAClaimIsKeptWhole(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(out), `"x_later":{"a":1}`) || strings.Contains(string(out), `"STATE"`) {
+		if !strings.Contains(string(out), `"x_later":{"a":1}`) || !strings.Contains(string(out), `"x_nested":2`) || strings.Contains(string(out), `"STATE"`) {
 			t.Fatalf("written: %s", out)
 		}
 	}

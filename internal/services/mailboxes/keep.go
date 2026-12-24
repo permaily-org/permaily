@@ -91,8 +91,9 @@ func withUnknown(data []byte, u unknown) ([]byte, error) {
 	return json.Marshal(all)
 }
 
-// The four types kept whole, each through a plain copy of itself, which has
-// their fields and none of these methods.
+// The types kept whole (the record, its sealed part and that part's
+// source, the list and its entries), each through a plain copy of itself,
+// which has their fields and none of these methods.
 
 func (d *mailboxDoc) UnmarshalJSON(data []byte) error {
 	type plain mailboxDoc
@@ -152,6 +153,26 @@ func (l listDoc) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	return withUnknown(b, l.extra)
+}
+
+func (s *sourceDoc) UnmarshalJSON(data []byte) error {
+	type plain sourceDoc
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*s = sourceDoc(v)
+	s.extra = unknownOf(data, v)
+	return nil
+}
+
+func (s sourceDoc) MarshalJSON() ([]byte, error) {
+	type plain sourceDoc
+	b, err := json.Marshal(plain(s))
+	if err != nil {
+		return nil, err
+	}
+	return withUnknown(b, s.extra)
 }
 
 func (e *listEntry) UnmarshalJSON(data []byte) error {
