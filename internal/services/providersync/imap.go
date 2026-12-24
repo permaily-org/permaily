@@ -471,7 +471,15 @@ func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int
 			case fate == fateWait:
 				continue
 			case fate == fateKeep:
-				if err := st.e.cfg.Importer.Retain(st.ctx, st.box, &c); err != nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, mailboxes.ErrTransition) {
+				err := st.e.cfg.Importer.Retain(st.ctx, st.box, &c)
+				if errors.Is(err, store.ErrConflict) || errors.Is(err, mailboxes.ErrTransition) {
+					// Changed meanwhile: a person's delete is finished (H9).
+					if err := st.rereadPersons(c.Occurrence); err != nil {
+						return n, err
+					}
+					continue
+				}
+				if err != nil {
 					return n, err
 				}
 				st.e.count("old_epoch_kept")
@@ -480,8 +488,12 @@ func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int
 		}
 		err := st.e.cfg.Importer.Transit(st.ctx, st.box, &c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting, CheckedAt: st.e.now()})
 		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) || errors.Is(err, mailboxes.ErrClaimTooOld) || errors.Is(err, mailboxes.ErrTransition) {
-			// Another write came first, or the person deleted the copy:
-			// read afresh by the next pass.
+			// Another write came first, or the person deleted the copy: the
+			// claim is read again, and a person's delete met so is finished
+			// here, the pass held while it fails (the third review, H9).
+			if err := st.rereadPersons(c.Occurrence); err != nil {
+				return n, err
+			}
 			continue
 		}
 		if err != nil {
@@ -494,6 +506,19 @@ func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int
 		n++
 	}
 	return n, nil
+}
+
+// rereadPersons reads a claim whose write met another again, and finishes
+// a person's delete found so (H9); an error holds the pass.
+func (st *step) rereadPersons(o providers.Occurrence) error {
+	again, err := st.e.cfg.Importer.Read(st.ctx, st.box, o)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return st.finishPersons(again)
 }
 
 // imapMissing is a folder missing from this step's LIST (G5): a complete

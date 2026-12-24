@@ -1004,3 +1004,59 @@ func TestG6ARetiredFolderKeepsItsCounts(t *testing.T) {
 		t.Fatalf("the view says %d copied", view.Imported.Stored)
 	}
 }
+
+func TestReviewH1AResetDuringPresenceKeepsTheOnlyCopy(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	reset := false
+	w.hooks.set(func(h *hooks) {
+		h.evidence = func(src providers.Source, ctx context.Context, sc providers.Scope, os []providers.Occurrence) ([]providers.Evidence, error) {
+			if !reset {
+				reset = true
+				w.fake.Revalidate("INBOX")
+			}
+			return src.Evidence(ctx, sc, os)
+		}
+		h.enumerate = func(src providers.Source, ctx context.Context, r providers.EnumerateRequest) (providers.Page, error) {
+			if reset {
+				return providers.Page{}, providers.ErrUnavailable
+			}
+			return src.Enumerate(ctx, r)
+		}
+	})
+	w.presence(a, id)
+	if !reset {
+		t.Fatal("presence did not run")
+	}
+	if !w.stored(a, id, o) || len(w.messages(id)) != 1 {
+		t.Fatal("only copy removed before new enumeration")
+	}
+}
+
+func TestReviewH9PresenceFinishesARacedPersonsDelete(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	box, err := a.mb.Open(bg, caller(), id, mailboxes.AccessDeleteMessages)
+	must(t, err)
+	r := inbox.NewReaderAt(w.st, w.clock.Now)
+	msg := w.claim(a, id, o).Message
+	w.fake.Delete(t, o)
+	deleted := false
+	w.fake.Before = func(c providerstest.Call) error {
+		if c.Method == "evidence" && !deleted {
+			deleted = true
+			cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider})
+			go func() { cut.Wait(t); cut.Ambiguous(providersynctest.ErrCut) }()
+			if _, err := r.Delete(bg, box, []string{msg}); err == nil {
+				t.Error("delete should return lost answer")
+			}
+		}
+		return nil
+	}
+	w.presence(a, id)
+	if n := len(w.messages(id)); !deleted || n != 0 {
+		t.Fatalf("presence advanced past person's delete, leaving %d readable copies", n)
+	}
+}

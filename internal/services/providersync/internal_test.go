@@ -1065,3 +1065,38 @@ func TestOldEpoch(t *testing.T) {
 		t.Errorf("enumeration done: %d", fate)
 	}
 }
+
+func TestReviewH1OldEpochNeedsItsNewEnumeration(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprint(missing), func(t *testing.T) {
+			st, _ := boxStep(t, contracts.MailboxIMAP)
+			now := st.e.now()
+			st.box.ConnectedAt, st.box.RetentionDays = now.Add(-time.Hour), 90
+			c := &mailboxes.ProviderClaim{Occurrence: providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: "INBOX", UIDValidity: 3, UID: 1}, Date: now}
+			if !missing {
+				h := st.folderHMAC("INBOX")
+				must(t, st.writeFold(&foldEntry{key: foldKey(h), c: &FolderCursor{V: 1, Name: "INBOX", UIDValidity: 3, BaselineUIDNext: 2, UIDNext: 2, BackfillDone: true}}))
+			}
+			fate, err := st.oldEpoch(c)
+			must(t, err)
+			if fate != fateWait {
+				t.Fatalf("no completed new epoch exists, got fate %d (delete=%d)", fate, fateDelete)
+			}
+		})
+	}
+}
+
+func TestReviewH3ResetCannotAdoptAnOlderPass(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxOutlook)
+	h := st.folderHMAC("F")
+	old, newer := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	st.sync.Reconcile = &Reconcile{Nonce: old, StartedAt: st.e.now().Add(-time.Hour), After: "seen#pzz"}
+	st.sync.Folders = []FolderState{{Folder: h, Cursor: true, Included: true}}
+	fe := &foldEntry{key: foldKey(h), c: &FolderCursor{V: 1, FolderID: "F", ResetIn: newer}}
+	must(t, st.writeFold(fe))
+	must(t, st.owedResets())
+	cached, _ := st.readFold(h)
+	if cached.c.ResetIn == old && st.sync.Reconcile.After != "" {
+		t.Fatal("new reset adopted an older reconciliation past its claims")
+	}
+}

@@ -44,8 +44,12 @@ type pollState struct {
 	// last); foldKeys the mailbox's fold# keys, read once a poll.
 	list     *providers.FolderList
 	foldKeys map[string]bool
-	// settled are the folders this poll left nothing to do (F10).
-	settled map[string]bool
+	// settled are the folders this poll left nothing to do (F10);
+	// walkShared says the poll gave the refresh walk its share (H2).
+	settled    map[string]bool
+	walkShared bool
+	// keptFirst says the poll took a kept page's folder first (H7).
+	keptFirst bool
 }
 
 // poll is one poll of a mailbox under its lease (ADR 0042, "The lease",
@@ -344,6 +348,7 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 		return ps.takeAgain()
 	}
 	defer func() { _ = src.Close() }()
+	defer st.budget.keepPace()
 	st.src = src
 	more, err = st.run()
 	if err != nil {

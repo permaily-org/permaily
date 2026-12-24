@@ -451,6 +451,10 @@ type FolderCursor struct {
 	// nonce of the reconciliation that reset owes, written with the blank
 	// and cleared once that reconciliation has completed (G4).
 	ResetIn string `json:"reset_in,omitempty"`
+	// OwedAt is when the debt GoneIn or ResetIn names was written: a
+	// reconciliation running is adopted for it only if it began after,
+	// by more than ClockSkew (the third review of #310, H3).
+	OwedAt time.Time `json:"owed_at,omitzero"`
 }
 
 // Complete says a Graph cursor holds a completed round of folder: a delta

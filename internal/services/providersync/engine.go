@@ -116,7 +116,13 @@ type Engine struct {
 	// walkBytes is what the kept walks are estimated to hold, at most
 	// WalkBytes (G10).
 	walkBytes int64
-	work      sync.WaitGroup
+	// kept are what a slow Graph's steps keep for the next (the third
+	// review, H7): a pending page per folder, a folder's place, a message's
+	// parent read before its body; each for KeepFor, bounded by memoMax.
+	keptPages   map[string]keptPage
+	keptPlaces  map[string]keptPlace
+	keptParents map[string]keptPlace
+	work        sync.WaitGroup
 }
 
 // heldToken is an access token held in memory, never written anywhere.
@@ -149,6 +155,7 @@ func New(cfg Config) (*Engine, error) {
 		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
 		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
 		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{},
+		keptPages: map[string]keptPage{}, keptPlaces: map[string]keptPlace{}, keptParents: map[string]keptPlace{},
 	}, nil
 }
 
@@ -430,6 +437,43 @@ func (e *Engine) readOK(mailbox string, o providers.Occurrence) {
 	delete(e.unreadable, k)
 }
 
+// KeepFor is how long a slow Graph's step keeps for the next what need
+// not be read again in it (H7): a folder's page, the place of a folder (the
+// first half of a message's ancestry), a message's parent read before its
+// body. What authorises an effect is read again in its step: the parent
+// after the body, and every claim. keptPageChanges bounds a kept page.
+const (
+	KeepFor         = time.Hour
+	keptPageChanges = 128
+)
+
+type keptPage struct {
+	round bool
+	link  string
+	page  providers.Page
+	at    time.Time
+}
+
+type keptPlace struct {
+	value string
+	class providers.Class
+	at    time.Time
+}
+
+// keep keeps v at k in m, bounded by memoMax and counted when forgotten.
+func keepIn[V any](e *Engine, m *map[string]V, k string, v V) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if *m == nil {
+		*m = map[string]V{}
+	}
+	if _, ok := (*m)[k]; !ok && len(*m) >= memoMax {
+		clear(*m)
+		e.counts["memo_forgotten"]++
+	}
+	(*m)[k] = v
+}
+
 // ForgetAfter is how long an enclave keeps what it holds of a mailbox it
 // does not poll (G10): its account, access token, page sizes, walks of its
 // folders, buckets and memos of single messages.
@@ -458,6 +502,18 @@ func (e *Engine) forget(mailbox string) {
 	for k := range e.personDone {
 		if strings.HasPrefix(k, mailbox+"\x00") {
 			delete(e.personDone, k)
+		}
+	}
+	for _, m := range []map[string]keptPlace{e.keptPlaces, e.keptParents} {
+		for k := range m {
+			if strings.HasPrefix(k, mailbox+"\x00") {
+				delete(m, k)
+			}
+		}
+	}
+	for k := range e.keptPages {
+		if strings.HasPrefix(k, mailbox+"\x00") {
+			delete(e.keptPages, k)
 		}
 	}
 	e.counts["mailbox_forgotten"]++

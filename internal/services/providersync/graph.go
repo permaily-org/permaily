@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/inbox"
@@ -87,6 +88,20 @@ func (st *step) runGraph() (bool, error) {
 		st.ps.list = st.list
 		if done, err := st.graphFolders(); err != nil || done {
 			return done, err
+		}
+	}
+	if done, effected, err := st.keptFirst(); err != nil {
+		return false, err
+	} else if effected && !done {
+		return true, nil
+	}
+	if !st.ps.walkShared {
+		// Discovery's share, once a poll, before the deltas: a wide
+		// mailbox's deltas would otherwise leave the refresh walk nothing,
+		// and a new folder would never be found (the third review, H2).
+		st.ps.walkShared = true
+		if err := st.refreshWalk(); err != nil {
+			return false, err
 		}
 	}
 	more, effected, err := st.graphRotation()
@@ -242,12 +257,7 @@ func (st *step) markGoneFolders() error {
 	// reconciliation that completed before its fold# could be dropped)
 	// starts it again (F3).
 	nonce := random(16)
-	st.mu.Lock()
-	running := ""
-	if st.sync.Reconcile != nil {
-		running = st.sync.Reconcile.Nonce
-	}
-	st.mu.Unlock()
+	running, began := st.running()
 	started := false
 	for _, f := range st.cursored() {
 		fe, err := st.readFold(f.Folder)
@@ -278,13 +288,13 @@ func (st *step) markGoneFolders() error {
 		case isListed && fe.c.Role == roleGone:
 			fe.c.Role, fe.c.GoneIn = role, ""
 			fe.dirty = true
-		case !isListed && st.caps.NotFoundIsEvidence && fe.c.Role == roleGone && fe.c.GoneIn != running && running != "":
+		case !isListed && st.caps.NotFoundIsEvidence && fe.c.Role == roleGone && fe.c.GoneIn != running && st.covers(running, began, fe.c.OwedAt):
 			// A reconciliation begun after the mark (another reset's) pays
 			// it: the fold# names it.
 			fe.c.GoneIn = running
 			fe.dirty = true
 		case !isListed && st.caps.NotFoundIsEvidence && (fe.c.Role != roleGone || fe.c.GoneIn != running):
-			fe.c.Role, fe.c.GoneIn = roleGone, nonce
+			fe.c.Role, fe.c.GoneIn, fe.c.OwedAt = roleGone, nonce, st.e.now()
 			if err := st.writeFold(fe); err != nil {
 				return err
 			}
@@ -307,26 +317,23 @@ func (st *step) markGoneFolders() error {
 // reconciliation is not the one running, and not done, starts it again;
 // once one completes, the folders it paid are cleared (reconciledResets).
 func (st *step) owedResets() error {
-	st.mu.Lock()
-	running := ""
-	if st.sync.Reconcile != nil {
-		running = st.sync.Reconcile.Nonce
-	}
-	st.mu.Unlock()
-	var owed []string
+	running, began := st.running()
+	var owed, debts []string
 	for _, f := range st.cursored() {
 		fe, err := st.readFold(f.Folder)
 		if err != nil {
 			return err
 		}
-		if fe.c == nil || fe.c.ResetIn == "" || fe.c.ResetIn == running {
+		if fe.c == nil || fe.c.ResetIn == "" {
 			continue
 		}
-		if running != "" {
-			// A reconciliation begun since (by another reset, after this
-			// folder's blank) checks every Graph claim: it pays this debt
-			// too, and the fold# names it (never a restart for each, which
-			// two resets would make for ever).
+		debts = append(debts, f.Folder)
+		if fe.c.ResetIn == running {
+			continue
+		}
+		if st.covers(running, began, fe.c.OwedAt) {
+			// A reconciliation begun after this folder's blank checks every
+			// Graph claim: it pays this debt too, and the fold# names it.
 			fe.c.ResetIn = running
 			fe.dirty = true
 			continue
@@ -336,10 +343,13 @@ func (st *step) owedResets() error {
 	if len(owed) == 0 {
 		return nil
 	}
+	// Started again from its beginning, once: every debt then names the
+	// new one, so two resets never restart each other for ever.
 	nonce := random(16)
-	for _, h := range owed {
+	now := st.e.now()
+	for _, h := range debts {
 		fe, _ := st.readFold(h)
-		fe.c.ResetIn = nonce
+		fe.c.ResetIn, fe.c.OwedAt = nonce, now
 		if err := st.writeFold(fe); err != nil {
 			return err
 		}
@@ -350,6 +360,22 @@ func (st *step) owedResets() error {
 	st.mu.Unlock()
 	st.e.count("reset_owed")
 	return st.writeSync()
+}
+
+// running is the reconciliation running and when it began.
+func (st *step) running() (string, time.Time) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.sync.Reconcile == nil {
+		return "", time.Time{}
+	}
+	return st.sync.Reconcile.Nonce, st.sync.Reconcile.StartedAt
+}
+
+// covers says the running reconciliation began after a debt written at
+// owed, by more than ClockSkew: a debt of unknown time is not covered.
+func (st *step) covers(running string, began, owed time.Time) bool {
+	return running != "" && !owed.IsZero() && began.After(owed.Add(mailboxes.ClockSkew))
 }
 
 // reconciledResets clears the debt of the folders a completed
@@ -441,6 +467,33 @@ func (st *step) graphRoundsDone() (bool, error) {
 	return true, nil
 }
 
+// keptFirst takes first, before discovery's share and the other folders'
+// deltas, a folder whose pending unit's page this enclave kept: at the pace
+// of a slow Graph, its import has the step's whole time (H7).
+func (st *step) keptFirst() (done, effected bool, err error) {
+	if st.ps.keptFirst {
+		return true, false, nil
+	}
+	st.ps.keptFirst = true
+	for _, f := range st.cursored() {
+		st.e.mu.Lock()
+		kp, kept := st.e.keptPages[st.id()+"\x00"+f.Folder]
+		st.e.mu.Unlock()
+		if !kept || st.e.now().Sub(kp.at) >= KeepFor {
+			continue
+		}
+		fe, err := st.readFold(f.Folder)
+		if err != nil {
+			return false, false, err
+		}
+		if fe.c == nil || fe.c.Unit == nil {
+			continue
+		}
+		return st.graphFolder(f)
+	}
+	return true, false, nil
+}
+
 // graphRotation reads the folders with a cursor in turn from
 // sync.next_folder: each one's page, its unit worked on; it stops at the
 // first unit with effects. The rotation moves on after every page, so no
@@ -502,12 +555,36 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	round := fe.c.Delta == "" || fe.c.Backfill != ""
 	scope := providers.Scope{Kind: contracts.MailboxOutlook, Folder: fe.c.FolderID}
 	var page providers.Page
+	link := fe.c.Delta
 	if round {
+		link = fe.c.Backfill
+	}
+	// A page this enclave read from the same position, whose unit is still
+	// pending, is not read again for KeepFor: its unit replays from it
+	// (H7). Every claim and every effect's evidence is read in the step.
+	pk := st.id() + "\x00" + f.Folder
+	st.e.mu.Lock()
+	kp, kept := st.e.keptPages[pk]
+	st.e.mu.Unlock()
+	kept = kept && kp.round == round && kp.link == link && st.e.now().Sub(kp.at) < KeepFor
+	if kept {
+		page = kp.page
+		st.e.count("page_kept")
+	} else if round {
 		st.budget.importMode(true)
 		page, err = st.src.Enumerate(st.ctx, providers.EnumerateRequest{Scope: scope, From: providers.Position{Link: fe.c.Backfill}})
 		st.budget.importMode(false)
 	} else {
 		page, err = st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: providers.Position{Link: fe.c.Delta}, Limit: providers.GraphPageSize})
+	}
+	if err == nil && !kept {
+		n := 0
+		for _, u := range page.Units {
+			n += len(u.Changes)
+		}
+		if n > 0 && n <= keptPageChanges {
+			keepIn(st.e, &st.e.keptPages, pk, keptPage{round: round, link: link, page: page, at: st.e.now()})
+		}
 	}
 	switch {
 	case errors.Is(err, providers.ErrReset), errors.Is(err, providers.ErrPageTooLarge), errors.Is(err, providers.ErrContinuationRefused):
@@ -567,7 +644,7 @@ func (st *step) graphReset(fe *foldEntry, f FolderState) error {
 	// blanks the folder's position (G4): a cut before the sync write that
 	// starts it leaves a fold# whose debt a later step pays (owedResets).
 	nonce := random(16)
-	fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.ResetIn = "", "", nil, nonce
+	fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.ResetIn, fe.c.OwedAt = "", "", nil, nonce, st.e.now()
 	if err := st.writeFold(fe); err != nil {
 		return err
 	}

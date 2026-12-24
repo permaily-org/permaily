@@ -210,6 +210,9 @@ type stepBudget struct {
 	calls int
 	cost  int
 	first time.Time
+	// waited is the time later charges spent waiting for the buckets:
+	// the pace is the provider's, not this engine's own rationing.
+	waited time.Duration
 }
 
 // perCall is the time a call of this step has taken on average, from its
@@ -219,9 +222,29 @@ func (b *stepBudget) perCall() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.calls < 2 {
+		// Not measured in this step yet: the pace an earlier step of this
+		// mailbox measured, within KeepFor (H7).
+		b.e.mu.Lock()
+		defer b.e.mu.Unlock()
+		if kp, ok := b.e.keptParents[b.id+"\x00pace"]; ok && b.e.now().Sub(kp.at) < KeepFor {
+			return time.Duration(kp.class)
+		}
 		return 0
 	}
-	return b.e.now().Sub(b.first) / time.Duration(b.calls-1)
+	return max(0, b.e.now().Sub(b.first)-b.waited) / time.Duration(b.calls-1)
+}
+
+// keepPace keeps the pace this step measured for the next (H7).
+func (b *stepBudget) keepPace() {
+	b.mu.Lock()
+	n, first, waited := b.calls, b.first, b.waited
+	b.mu.Unlock()
+	if n < 2 {
+		return
+	}
+	// At the step's end every call charged has ended: n calls' time.
+	per := max(0, b.e.now().Sub(first)-waited) / time.Duration(n)
+	keepIn(b.e, &b.e.keptParents, b.id+"\x00pace", keptPlace{class: providers.Class(per), at: b.e.now()})
 }
 
 // importMode charges the calls that follow to the import bucket too.
@@ -249,12 +272,15 @@ func (b *stepBudget) Charge(ctx context.Context, cost int) error {
 	case contracts.MailboxOutlook:
 		bs = append(bs, b.e.budgets.mailboxBucket(b.id, b.kind))
 	}
+	began := b.e.now()
 	if err := charge(ctx, b.e.clock, float64(cost), bs...); err != nil {
 		return err
 	}
 	b.mu.Lock()
 	if b.calls == 0 {
 		b.first = b.e.now()
+	} else {
+		b.waited += b.e.now().Sub(began)
 	}
 	b.calls++
 	b.cost += cost

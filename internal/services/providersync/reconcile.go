@@ -382,6 +382,19 @@ func (st *step) placeOf(w *work, folder string) (providers.Class, error) {
 	if known {
 		return c, nil
 	}
+	// A folder's place this enclave read in an earlier step, within
+	// KeepFor: the first half of the ancestry, which the parent read
+	// after the body completes (H7).
+	pk := st.id() + "\x00" + folder
+	st.e.mu.Lock()
+	kp, kept := st.e.keptPlaces[pk]
+	st.e.mu.Unlock()
+	if kept && st.e.now().Sub(kp.at) < KeepFor {
+		st.mu.Lock()
+		st.places[folder] = kp.class
+		st.mu.Unlock()
+		return kp.class, nil
+	}
 	root := list.Root()
 	class := providers.ClassUnknown
 	cur := folder
@@ -408,5 +421,6 @@ func (st *step) placeOf(w *work, folder string) (providers.Class, error) {
 	st.mu.Lock()
 	st.places[folder] = class
 	st.mu.Unlock()
+	keepIn(st.e, &st.e.keptPlaces, pk, keptPlace{class: class, at: st.e.now()})
 	return class, nil
 }

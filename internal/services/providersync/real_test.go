@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -704,5 +705,85 @@ func TestG1AFolderMovedDuringAWalkKeepsItsPosition(t *testing.T) {
 	}
 	if got := w.holds(id); len(got) != 1 || !hasCursor() {
 		t.Fatalf("the backdated message in the moved folder: the person holds %v, F's cursor kept %v", got, hasCursor())
+	}
+}
+
+func TestReviewH2WideMailboxDiscoversNewFolders(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	for i := 0; i < 55; i++ {
+		g.CreateFolder("msgfolderroot", fmt.Sprintf("C%d", i))
+	}
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	for i := 0; i < 12; i++ {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	f := g.CreateFolder("msgfolderroot", "New")
+	g.Deliver(f, w.clock.Now(), providerstest.Message(1))
+	polls := 0
+	for ; polls < 24 && len(w.holds(id)) == 0; polls++ {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	if len(w.holds(id)) != 1 {
+		t.Fatalf("new folder never discovered: counts %v", a.Counts())
+	}
+	t.Logf("a new folder's mail copied in %d polls", polls)
+}
+
+func TestReviewH7SlowGraphMustCopyItsLiveMessage(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	w.real.gr.OnRequest(func(graphtest.Request) { w.clock.Advance(14 * time.Second) })
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.real.gr.Deliver("inbox", w.clock.Now(), providerstest.Message(1))
+	for i := 0; i < 12; i++ {
+		w.poll(a, id)
+		if sc, err := a.ScheduleOf(bg, id); err == nil && sc.NextDue.After(w.clock.Now()) {
+			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+		}
+	}
+	if len(w.holds(id)) != 1 {
+		t.Fatalf("valid 14-second responses never copy mail: counts %v", a.Counts())
+	}
+}
+
+// H7: whatever Graph's latency up to a call's own timeout, a mailbox makes
+// progress: at 14 and at 25 seconds a request, a message in the first
+// round and a live one are both copied, and how many polls it took is said.
+func TestH7SlowGraphCopiesRoundAndLiveMail(t *testing.T) {
+	for _, latency := range []time.Duration{14 * time.Second, 25 * time.Second} {
+		t.Run(latency.String(), func(t *testing.T) {
+			w := realWorld(t, contracts.MailboxOutlook)
+			w.history = 0
+			w.real.gr.OnRequest(func(graphtest.Request) { w.clock.Advance(latency) })
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.real.gr.Deliver("inbox", w.clock.Now(), providerstest.Message(1))
+			until := func(n int) int {
+				polls := 0
+				for ; polls < 48 && len(w.holds(id)) < n; polls++ {
+					w.poll(a, id)
+					if sc, err := a.ScheduleOf(bg, id); err == nil && sc.NextDue.After(w.clock.Now()) {
+						w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+					}
+				}
+				if len(w.holds(id)) < n {
+					t.Fatalf("at %v a request, %d copied after %d polls: counts %v", latency, len(w.holds(id)), polls, a.Counts())
+				}
+				return polls
+			}
+			first := until(1)
+			w.real.gr.Deliver("inbox", w.clock.Now(), providerstest.Message(2))
+			live := until(2)
+			t.Logf("at %v a request: the round's message in %d polls, a live one in %d more", latency, first, live)
+		})
 	}
 }
