@@ -41,6 +41,8 @@ import (
 )
 
 // The hosts it answers for, as the egress's policy names them.
+//
+//nolint:gosec // host names: "Token" names an endpoint here, not a secret
 const (
 	GoogleTokenHost = "oauth2.googleapis.com"
 	GoogleKeysHost  = "www.googleapis.com"
