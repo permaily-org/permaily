@@ -13,7 +13,7 @@ import (
 
 func TestFifthReviewKeepDoesNotClearContentRefusal(t *testing.T) {
 	c := newClaims(t)
-	bad := c.floor.enclaveWith(func(cfg *mailboxes.Config) {
+	bad := c.enclaveWith(func(cfg *mailboxes.Config) {
 		cfg.ImportAuth = func(
 			context.Context, []byte,
 		) ([]inbox.AuthResult, error) {

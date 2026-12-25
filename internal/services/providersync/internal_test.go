@@ -898,7 +898,7 @@ func TestPlaceOf(t *testing.T) {
 	st.list = list
 	// S2: a kept link admits within KeepFor; refusing, or a removal, needs
 	// links read at or after when the unit began, and reads them again.
-	st.e.clock.(*manualClock).Sleep(context.Background(), 30*time.Second)
+	_ = st.e.clock.(*manualClock).Sleep(context.Background(), 30*time.Second)
 	later := st.e.now()
 	asked = src.asked
 	if got, settled, _ := st.placeOf(nil, "b", later); got != providers.ClassIncluded || !settled || src.asked != asked {
