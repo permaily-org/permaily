@@ -250,12 +250,36 @@ func (st *step) gmailList(resync bool) (bool, error) {
 	// refusal rather than staying importing; nothing else is claimed, and
 	// the backfill is done (D6).
 	closed := !resync && !st.historyOpen()
-	if !st.mayStart() {
-		return false, nil
+	// The page this enclave read from the same position, its units still
+	// pending, is not read again within KeepFor: at a slow pace a step had
+	// room for the listing or for a body, never both, and read the listing
+	// again every step (the fifth review of #310, the slow lives). Its ids
+	// only propose: each is admitted on its body's read.
+	pk := st.id() + "\x00gmail-" + scopeName
+	var page providers.Page
+	var err error
+	if kp, ok := st.e.keptPageOf(pk); ok && kp.round == resync && kp.link == from.PageToken {
+		page = kp.page
+		st.e.count("page_kept")
+	} else {
+		if !st.mayStart() {
+			return false, nil
+		}
+		st.budget.importMode(true)
+		page, err = st.src.Enumerate(st.ctx, providers.EnumerateRequest{Scope: providers.Scope{Kind: contracts.MailboxGmail}, From: from, After: after, Limit: ClaimPage})
+		st.budget.importMode(false)
+		if err == nil {
+			n := 0
+			for _, u := range page.Units {
+				n += len(u.Changes)
+			}
+			if n > 0 && n <= keptPageChanges {
+				st.e.keepPage(pk, keptPage{round: resync, link: from.PageToken, page: page, at: st.e.now()})
+			} else {
+				st.e.dropPage(pk)
+			}
+		}
 	}
-	st.budget.importMode(true)
-	page, err := st.src.Enumerate(st.ctx, providers.EnumerateRequest{Scope: providers.Scope{Kind: contracts.MailboxGmail}, From: from, After: after, Limit: ClaimPage})
-	st.budget.importMode(false)
 	if errors.Is(err, providers.ErrInvalid) && from.PageToken != "" {
 		// A token that no longer works restarts the enumeration.
 		st.setListPage(resync, providers.Position{})
@@ -292,6 +316,7 @@ func (st *step) gmailList(resync bool) (bool, error) {
 		}
 		effected = effected || res.effects
 	}
+	st.e.dropPage(pk)
 	st.mu.Lock()
 	st.sync.Unit = nil
 	st.dirty = true
