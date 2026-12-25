@@ -239,3 +239,37 @@ func TestALostPositionFinishesAClaimToldLive(t *testing.T) {
 		})
 	}
 }
+
+// TestACutWithoutALostPositionKeepsAnAdditionToldLive: an addition told
+// live and dated ahead, its step cut before its body (a failed read, as a
+// crash or a deadline leaves it), with no position lost: the next steps
+// copy it, for every provider (the owner's ruling on choice 36, the fifth
+// review of #310).
+func TestACutWithoutALostPositionKeepsAnAdditionToldLive(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook, contracts.MailboxIMAP} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 2)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, 3))
+			failed := false
+			w.fake.Before = func(c providerstest.Call) error {
+				if c.Method == "raw" && !failed {
+					failed = true
+					return providers.ErrUnavailable
+				}
+				return nil
+			}
+			w.poll(a, id)
+			if !failed {
+				t.Fatal("the body was never asked")
+			}
+			w.settle(a, id, 8)
+			if !w.stored(a, id, o) {
+				t.Fatalf("an addition told live and dated ahead was lost after a cut: %+v; %v", w.claim(a, id, o), a.Counts())
+			}
+		})
+	}
+}
