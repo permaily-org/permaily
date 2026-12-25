@@ -83,6 +83,16 @@ func (st *step) runGraph() (bool, error) {
 			return done, err
 		}
 	}
+	if !st.ps.reconcileShared && st.mayStart() {
+		// The reconciliation's share, once a poll, before the deltas and
+		// a kept page's import: at a slow pace those take every step of
+		// a poll, and one owed would never end (the fifth review of #310,
+		// the slow lives).
+		st.ps.reconcileShared = true
+		if _, err := st.graphReconcile(); err != nil {
+			return false, err
+		}
+	}
 	if done, effected, err := st.keptFirst(); err != nil {
 		return false, err
 	} else if effected && !done {
@@ -94,15 +104,6 @@ func (st *step) runGraph() (bool, error) {
 		// and a new folder would never be found (the third review, H2).
 		st.ps.walkShared = true
 		if err := st.refreshWalk(); err != nil {
-			return false, err
-		}
-	}
-	if !st.ps.reconcileShared && st.list != nil && st.mayStart() {
-		// The reconciliation's share, once a poll, before the deltas: at
-		// a slow pace the deltas take every step of a poll, and one owed
-		// would never end (the fifth review of #310, the slow lives).
-		st.ps.reconcileShared = true
-		if _, err := st.graphReconcile(); err != nil {
 			return false, err
 		}
 	}
@@ -160,6 +161,12 @@ func (st *step) graphReconcile() (bool, error) {
 	more, err := st.reconcile()
 	if err != nil || !st.reconciled {
 		return more, err
+	}
+	if st.list == nil {
+		// The folders it retires are judged on this step's listing.
+		if err := st.listFolders(); err != nil {
+			return false, err
+		}
 	}
 	if err := st.dropGoneFolders(); err != nil {
 		return false, err
