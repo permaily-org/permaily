@@ -896,6 +896,10 @@ func (o *simOracle) messages() []string {
 
 func (o *simOracle) syncView() (contracts.MailboxSync, *providersync.SyncState) {
 	b := o.readBox()
+	if b == nil {
+		// Ended: nothing opens.
+		return contracts.MailboxSync{}, nil
+	}
 	ent, err := o.r.st.GetEntry(context.Background(), inbox.Partition(o.r.mailbox), mailboxes.KeySync)
 	if err != nil {
 		return contracts.MailboxSync{}, nil
