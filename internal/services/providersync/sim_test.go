@@ -116,9 +116,19 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 				limit := r.settleLimit()
 				end := time.Now().Add(limit)
 				polls := 0
-				for time.Now().Before(end) && !r.oracle.stop() && !r.oracle.wouldSettle() {
+				// Settled: nothing owed, and an hour with no write of a claim
+				// or a copy (the hourly passes included).
+				w, quietSince := r.oracle.writes, time.Now()
+				for time.Now().Before(end) && !r.oracle.stop() {
 					r.play(time.Now().Add(providersync.PollEvery))
 					polls++
+					if r.oracle.writes != w {
+						w, quietSince = r.oracle.writes, time.Now()
+						continue
+					}
+					if time.Since(quietSince) >= time.Hour && r.oracle.wouldSettle() {
+						break
+					}
 				}
 				r.stats[fmt.Sprintf("settle_polls_%04d", polls)]++
 			} else {

@@ -90,6 +90,8 @@ func (f simFinding) String() string {
 type simOracle struct {
 	// dry: a judgement wouldSettle makes and forgets, not logged.
 	dry bool
+	// writes counts the writes of claims and copies seen.
+	writes int
 	r   *simRun
 	mb  *mailboxes.Service
 	box *mailboxes.ProviderBox
@@ -184,6 +186,9 @@ func (o *simOracle) observe() {
 		o.seq++
 		if op.partition != part {
 			continue
+		}
+		if op.step != store.StepRead && (strings.HasPrefix(op.key, mailboxes.KeyProviderSeen) || strings.HasPrefix(op.key, "msg#")) {
+			o.writes++
 		}
 		switch {
 		case op.step == store.StepEntry && strings.HasPrefix(op.key, mailboxes.KeyProviderSeen):
