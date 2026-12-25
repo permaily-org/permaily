@@ -673,10 +673,12 @@ func (s importer) ClaimAs(ctx context.Context, b ProviderBox, o providers.Occurr
 			// A fresh identifier and received time (I6): no deletion mark or
 			// sweep pass an earlier copy left names the new one.
 			// What the claim taken over contributed goes with it.
-			replaced := c.Counts()
+			// A content reason stays with the claim until a copy is stored
+			// (R6): a refusal for the place that follows still counts it.
+			replaced, reason := c.Counts(), c.refusedFor()
 			c.State = ClaimImporting
 			fresh(c, now, b.RetentionDays)
-			c.Replaced = replaced
+			c.Replaced, c.Refused = replaced, reason
 			c.Origin, c.Date, c.Kept = origin, date, false
 			c.Acquired = AcquiredFresh
 		case ClaimImporting:
@@ -902,7 +904,7 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 	}
 	next := *c
 	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimStored, "", m.CheckedIn, ""
-	next.Origin, next.Size = m.Origin, int64(len(m.Raw))
+	next.Origin, next.Size, next.Refused = m.Origin, int64(len(m.Raw)), ""
 	if !m.Date.IsZero() {
 		next.Date = m.Date
 	}

@@ -43,6 +43,7 @@ func TestARefusalIsKeptOnlyByItsDeletingWrite(t *testing.T) {
 	}{
 		{"to gone", importing, ClaimWrite{To: ClaimGone, Refused: ExcludedTooLarge}},
 		{"an unknown reason", importing, ClaimWrite{To: ClaimDeleting, Refused: "tired"}},
+		{"a place, which is no content reason", importing, ClaimWrite{To: ClaimDeleting, Refused: ExcludedPlace}},
 		{"a deletion's check", checking, ClaimWrite{To: ClaimDeleting, Refused: ExcludedTooLarge}},
 	} {
 		if err := c.claim.Allows(c.w); !errors.Is(err, ErrTransition) {
@@ -76,10 +77,15 @@ func TestARefusalIsKeptOnlyByItsDeletingWrite(t *testing.T) {
 func TestARejectionEndsAsItsAcquisitionAllows(t *testing.T) {
 	gm := providers.Occurrence{Kind: contracts.MailboxGmail, ID: "m1"}
 	for _, why := range []string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex} {
+		// Only a content reason is kept by the deleting write (R6).
+		refused := why
+		if why == ExcludedPlace {
+			refused = ""
+		}
 		for a, want := range map[Acquisition]ClaimWrite{
 			AcquiredNew:   {To: ClaimExcluded, ExcludedWhy: why},
 			AcquiredFresh: {To: ClaimExcluded, ExcludedWhy: why},
-			AcquiredStale: {To: ClaimDeleting, Refused: why},
+			AcquiredStale: {To: ClaimDeleting, Refused: refused},
 		} {
 			c := &ProviderClaim{Occurrence: gm, State: ClaimImporting, Acquired: a}
 			w, err := c.Rejection(ClaimExcluded, why)

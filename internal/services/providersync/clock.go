@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/permaily-org/permaily/internal/providers"
 )
 
 // Clock is the engine's time: the instant, timers that end a step at its
@@ -51,6 +53,11 @@ type deadlineCtx struct {
 
 // withDeadline is parent ended at deadline by clock, and its cancel.
 func withDeadline(parent context.Context, clock Clock, deadline time.Time) (*deadlineCtx, context.CancelFunc) {
+	// Each provider call made under it is bounded on the same clock
+	// (providers.CallContext, R3).
+	parent = providers.WithCallClock(parent, func(p context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		return withDeadline(p, clock, clock.Now().Add(d))
+	})
 	ctx, cancel := context.WithCancelCause(parent)
 	stop := clock.AfterFunc(deadline.Sub(clock.Now()), func() { cancel(context.DeadlineExceeded) })
 	return &deadlineCtx{Context: ctx, clock: clock, deadline: deadline}, func() {

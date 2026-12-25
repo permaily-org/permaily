@@ -1236,7 +1236,7 @@ func (s *simSource) Evidence(ctx context.Context, sc providers.Scope, os []provi
 			case !ok || f.gone:
 				e.Fact, e.Proof = providers.FactNotFound, providers.ProofNonexistent
 			case f.validity > o.UIDValidity:
-				e.Fact, e.Proof = providers.FactNotFound, providers.ProofGreaterValidity
+				e.Fact, e.Proof, e.UIDValidity = providers.FactNotFound, providers.ProofGreaterValidity, f.validity
 			case f.validity < o.UIDValidity:
 				e.Proof = providers.ReasonValidityDecreased
 			case f.msgs[o.UID] == nil:

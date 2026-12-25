@@ -2930,3 +2930,44 @@ func TestImportsWritesRecheckTheDeadline(t *testing.T) {
 		t.Fatalf("a failed retain: %v", err)
 	}
 }
+
+// R6 (the fourth review of #310): a takeover of a claim refused for its
+// bytes keeps the reason, which counts again once the import it opens ends
+// refused for its place; only the stored mark clears it.
+func TestATakeoverKeepsTheContentReason(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	imp := c.e.Importer()
+	o := gmailMsg("18d1")
+	cl, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Transit(ctx, b, cl, mailboxes.ClaimWrite{To: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil || again.Acquired != mailboxes.AcquiredFresh || again.Refused != mailboxes.ExcludedTooLarge || again.Counts() != (mailboxes.ClaimCounts{}) {
+		t.Fatalf("taken over: %+v %v", again, err)
+	}
+	if st := c.claimState(t, o); st.Refused != mailboxes.ExcludedTooLarge {
+		t.Fatalf("the takeover's write lost the reason: %+v", st)
+	}
+	if err := imp.Transit(ctx, b, again, mailboxes.ClaimWrite{To: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedPlace}); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, o); st.Counts() != (mailboxes.ClaimCounts{TooLarge: 1}) {
+		t.Fatalf("refused for its place, the content reason not counted: %+v", st)
+	}
+	// The mark clears it.
+	stored, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Import(ctx, b, stored, mailboxes.ImportMessage{Raw: message("one"), Origin: mailboxes.OriginLive}); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, o); st.Refused != "" || st.Counts() != (mailboxes.ClaimCounts{}) {
+		t.Fatalf("stored: %+v", st)
+	}
+}

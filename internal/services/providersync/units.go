@@ -33,11 +33,13 @@ func (st *step) run() (bool, error) {
 	}
 	// The walk of the claims, when one is under way, before any claim
 	// write of the step (walkTally).
+	// A walk that fails holds nothing up: counts are never a reason for
+	// mail to wait (R4).
 	var more bool
-	err = st.walkTally()
-	if err == nil {
-		err = st.stopHistory()
+	if werr := st.walkTally(); werr != nil {
+		st.e.count("tally_failed")
 	}
+	err = st.stopHistory()
 	switch {
 	case err != nil:
 	case st.kind == contracts.MailboxGmail:

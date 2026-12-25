@@ -314,12 +314,14 @@ type ImportCounts struct {
 	Result     *ImportResult `json:"result,omitempty"`
 }
 
-// ImportResult is what the claims counted when the import ended.
+// ImportResult is what the claims counted when the import ended, as of
+// the last walk completed within ResultFor of At, when it was first taken.
 type ImportResult struct {
-	Stored     int   `json:"stored"`
-	Bytes      int64 `json:"bytes"`
-	TooLarge   int   `json:"too_large,omitempty"`
-	TooComplex int   `json:"too_complex,omitempty"`
+	Stored     int       `json:"stored"`
+	Bytes      int64     `json:"bytes"`
+	TooLarge   int       `json:"too_large,omitempty"`
+	TooComplex int       `json:"too_complex,omitempty"`
+	At         time.Time `json:"at"`
 }
 
 // Tally is a walk of the mailbox's claims under way, in key order, a few

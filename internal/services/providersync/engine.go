@@ -119,9 +119,11 @@ type Engine struct {
 	// kept are what a slow Graph's steps keep for the next (the third
 	// review, H7): a pending page per folder, a folder's place, a message's
 	// parent read before its body; each for KeepFor, bounded by memoMax.
-	keptPages   map[string]keptPage
-	keptPlaces  map[string]keptPlace
-	keptParents map[string]keptPlace
+	keptPages map[string]keptPage
+	// keptPageBytes is what keptPages hold, within KeptPageBytes.
+	keptPageBytes int64
+	keptPlaces    map[string]keptPlace
+	keptParents   map[string]keptPlace
 	// tallyOwed are the mailboxes a step of which moved a count it could
 	// not write (its end write of sync failed): the next step walks the
 	// claims (walkTally).
@@ -449,6 +451,7 @@ func (e *Engine) readOK(mailbox string, o providers.Occurrence) {
 const (
 	KeepFor         = time.Hour
 	keptPageChanges = 128
+	keptChangeBytes = 512
 )
 
 type keptPage struct {
@@ -456,6 +459,90 @@ type keptPage struct {
 	link  string
 	page  providers.Page
 	at    time.Time
+	// unit is the nonce of the unit begun from this very page, so its
+	// replay is known for the same read (R8); bytes its estimate (R9).
+	unit  string
+	bytes int64
+}
+
+// pageBytes estimates what a kept page holds: its changes and their
+// strings, at keptChangeBytes each, and keptChangeBytes more.
+func pageBytes(p providers.Page) int64 {
+	n := int64(keptChangeBytes)
+	for _, u := range p.Units {
+		n += int64(len(u.ID))
+		for _, ch := range u.Changes {
+			n += keptChangeBytes + int64(len(ch.Occurrence.ID)+len(ch.Occurrence.Folder)+len(ch.Parent))
+			for _, l := range ch.Labels {
+				n += int64(len(l))
+			}
+		}
+	}
+	return n
+}
+
+// keepPage keeps a page, inside KeptPageBytes for every mailbox: the pages
+// kept longest ago go first (R9).
+func (e *Engine) keepPage(k string, p keptPage) {
+	p.bytes = pageBytes(p.page)
+	if p.bytes > KeptPageBytes {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.keptPages == nil {
+		e.keptPages = map[string]keptPage{}
+	}
+	if old, ok := e.keptPages[k]; ok {
+		e.keptPageBytes -= old.bytes
+		delete(e.keptPages, k)
+	}
+	for e.keptPageBytes+p.bytes > KeptPageBytes {
+		oldest := ""
+		for k, q := range e.keptPages {
+			if oldest == "" || q.at.Before(e.keptPages[oldest].at) {
+				oldest = k
+			}
+		}
+		e.keptPageBytes -= e.keptPages[oldest].bytes
+		delete(e.keptPages, oldest)
+		e.counts["page_forgotten"]++
+	}
+	e.keptPages[k] = p
+	e.keptPageBytes += p.bytes
+}
+
+// keptPageOf is a page kept for k within KeepFor; one expired is dropped.
+func (e *Engine) keptPageOf(k string) (keptPage, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, ok := e.keptPages[k]
+	if ok && e.now().Sub(p.at) >= KeepFor {
+		e.keptPageBytes -= p.bytes
+		delete(e.keptPages, k)
+		ok = false
+	}
+	return p, ok
+}
+
+// dropPage forgets a kept page, used up or replaced.
+func (e *Engine) dropPage(k string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if p, ok := e.keptPages[k]; ok {
+		e.keptPageBytes -= p.bytes
+		delete(e.keptPages, k)
+	}
+}
+
+// notePageUnit records the unit begun from a kept page.
+func (e *Engine) notePageUnit(k, nonce string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if p, ok := e.keptPages[k]; ok && p.unit == "" {
+		p.unit = nonce
+		e.keptPages[k] = p
+	}
 }
 
 type keptPlace struct {
@@ -515,8 +602,9 @@ func (e *Engine) forget(mailbox string) {
 			}
 		}
 	}
-	for k := range e.keptPages {
+	for k, p := range e.keptPages {
 		if strings.HasPrefix(k, mailbox+"\x00") {
+			e.keptPageBytes -= p.bytes
 			delete(e.keptPages, k)
 		}
 	}
@@ -528,15 +616,17 @@ func (e *Engine) forget(mailbox string) {
 
 // WalkBytes bounds the walks of Graph folders an enclave keeps, inside its
 // providers' memory beside the pool's classes (MemoryBytes, G10); a walk is
-// estimated at walkFolderBytes a folder found.
+// estimated at walkFolderBytes a folder found. KeptPageBytes bounds the
+// delta pages kept between steps (H7, R9).
 const (
 	WalkBytes       = 4 << 20
 	walkFolderBytes = 1 << 10
+	KeptPageBytes   = 4 << 20
 )
 
 // MemoryBytes is the providers' memory an enclave accounts for: the pool's
-// classes and the kept walks; inside ProviderBytes.
-func MemoryBytes() int64 { return PoolBytes() + WalkBytes }
+// classes, the kept walks and the kept pages; inside ProviderBytes.
+func MemoryBytes() int64 { return PoolBytes() + WalkBytes + KeptPageBytes }
 
 func walkBytesOf(gw *graphWalks) int64 {
 	n := int64(0)

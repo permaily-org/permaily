@@ -28,7 +28,6 @@ import (
 	"context"
 	"net/http"
 	"sync"
-	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
@@ -60,9 +59,9 @@ const (
 // Host is the one origin the adapter reaches.
 const Host = "graph.microsoft.com"
 
-// callTimeout bounds each request, its answer included (ADR 0042, "Egress":
-// each call 30 seconds); the egress bounds it too.
-const callTimeout = 30 * time.Second
+// callTimeout bounds each request, its answer included: providers'
+// CallTimeout, on the step's clock (R3); the egress bounds it too.
+const callTimeout = providers.CallTimeout
 
 // Bearer gives the round tripper that sends a step's requests with token
 // attached: egress.Transport.Bearer in the enclave.

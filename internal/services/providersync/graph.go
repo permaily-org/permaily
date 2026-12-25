@@ -177,7 +177,9 @@ func (st *step) graphFolders() (bool, error) {
 		if fe.c != nil {
 			// A folder newly included or reparented: an add-only round,
 			// whose imports take over the excluded and gone claims (H4).
-			fe.c.Delta, fe.c.Backfill, fe.c.Unit = "", "", nil
+			// Its new snapshot drops what changed since its last delta
+			// read: a reconciliation is owed from the round's end (R8).
+			fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.RoundOwed = "", "", nil, true
 			if err := st.writeFold(fe); err != nil {
 				return false, err
 			}
@@ -472,10 +474,7 @@ func (st *step) keptFirst() (done, effected bool, err error) {
 	}
 	st.ps.keptFirst = true
 	for _, f := range st.cursored() {
-		st.e.mu.Lock()
-		kp, kept := st.e.keptPages[st.id()+"\x00"+f.Folder]
-		st.e.mu.Unlock()
-		if !kept || st.e.now().Sub(kp.at) >= KeepFor {
+		if _, kept := st.e.keptPageOf(st.id() + "\x00" + f.Folder); !kept {
 			continue
 		}
 		fe, err := st.readFold(f.Folder)
@@ -559,10 +558,8 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	// pending, is not read again for KeepFor: its unit replays from it
 	// (H7). Every claim and every effect's evidence is read in the step.
 	pk := st.id() + "\x00" + f.Folder
-	st.e.mu.Lock()
-	kp, kept := st.e.keptPages[pk]
-	st.e.mu.Unlock()
-	kept = kept && kp.round == round && kp.link == link && st.e.now().Sub(kp.at) < KeepFor
+	kp, kept := st.e.keptPageOf(pk)
+	kept = kept && kp.round == round && kp.link == link
 	if kept {
 		page = kp.page
 		st.e.count("page_kept")
@@ -579,15 +576,21 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 			n += len(u.Changes)
 		}
 		if n > 0 && n <= keptPageChanges {
-			keepIn(st.e, &st.e.keptPages, pk, keptPage{round: round, link: link, page: page, at: st.e.now()})
+			st.e.keepPage(pk, keptPage{round: round, link: link, page: page, at: st.e.now()})
+		} else {
+			st.e.dropPage(pk)
 		}
 	}
-	if err == nil && round && link == "" && fe.c.Unit != nil && !fe.c.RoundOwed && !st.sameUnit(fe, page) {
-		// The round started again over a unit an earlier attempt began,
-		// from a snapshot that lists something else (read now, or kept
-		// from a read whose step's write was lost): what that attempt did
-		// is not in this snapshot. Written with the unit's start, before
-		// any effect of this attempt (D1).
+	// A round read again from its first page over a unit an earlier
+	// attempt began (but this very kept page's own), or found unfinished
+	// while sync says its folder's round ended (an older checkpoint): what
+	// came between is not in this snapshot, and a reconciliation is owed
+	// from the round's end, never inferred from the pages' content (D1,
+	// R8). Written with the unit's start, before any effect of this
+	// attempt. A reconciliation starts no round, so it cannot loop.
+	again := round && link == "" && fe.c.Unit != nil && (!kept || kp.unit != fe.c.Unit.Nonce)
+	behind := round && f.Live
+	if err == nil && (again || behind) && !fe.c.RoundOwed {
 		fe.c.RoundOwed = true
 		fe.dirty = true
 		st.e.count("round_restarted")
@@ -607,6 +610,9 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		if err != nil {
 			return false, false, err
 		}
+		if !res.done && fe.c.Unit != nil {
+			st.e.notePageUnit(pk, fe.c.Unit.Nonce)
+		}
 		if !res.done && res.waiting {
 			// Another worker's younger claim: this folder waits for a
 			// later poll.
@@ -617,6 +623,8 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		}
 		effected = effected || res.effects
 	}
+	// Used up: the page is not kept past its last unit (R9).
+	st.e.dropPage(pk)
 	fe.c.Unit = nil
 	fe.dirty = true
 	if page.Done {
@@ -645,16 +653,6 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		fe.c.Delta = page.Next.Link
 	}
 	return false, true, nil
-}
-
-// sameUnit says a round's first page lists what the unit an earlier
-// attempt began listed: the same snapshot, nothing it did left out.
-func (st *step) sameUnit(fe *foldEntry, page providers.Page) bool {
-	if len(page.Units) == 0 {
-		return false
-	}
-	u := page.Units[0]
-	return st.unitID("graph\x00"+fe.c.FolderID, u) == fe.c.Unit.ID && st.unitDigest(u) == fe.c.Unit.Digest
 }
 
 // graphReset starts a folder's resync: its new round written to its fold#

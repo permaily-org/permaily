@@ -251,17 +251,6 @@ func (st *step) finish(w *work) error {
 // here for a stale takeover; every other refusal goes through refuse.
 func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
 	imp := st.imp()
-	if to == mailboxes.ClaimExcluded && why == mailboxes.ExcludedPlace {
-		// A takeover of a message excluded for its bytes, refused now for
-		// its place or date: its bytes still could not be copied, and the
-		// reason stands, so the claim still counts it.
-		switch r := w.c.Replaced; {
-		case r.TooLarge > 0:
-			why = mailboxes.ExcludedTooLarge
-		case r.TooComplex > 0:
-			why = mailboxes.ExcludedTooComplex
-		}
-	}
 	cw, err := w.c.Rejection(to, why)
 	if err != nil {
 		return err
@@ -354,7 +343,7 @@ func (st *step) notFoundAtImport(w *work, ev *providers.Evidence) error {
 		return errWait
 	}
 	if ev.Proof == providers.ProofGreaterValidity {
-		switch fate, err := st.oldEpoch(w.c); {
+		switch fate, err := st.oldEpoch(w.c, ev.UIDValidity); {
 		case err != nil:
 			return err
 		case fate == fateWait:
@@ -821,7 +810,7 @@ const (
 // stays, kept: checked by nothing more, until its retention or the
 // person's delete, as does one in a folder no enumeration reads now (D5).
 // No content is compared.
-func (st *step) oldEpoch(c *mailboxes.ProviderClaim) (int, error) {
+func (st *step) oldEpoch(c *mailboxes.ProviderClaim, observed uint32) (int, error) {
 	if c.Date.IsZero() || !st.admitted(c.Date) {
 		return fateKeep, nil
 	}
@@ -840,13 +829,13 @@ func (st *step) oldEpoch(c *mailboxes.ProviderClaim) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	// Delete only if: the folder's cursor names a later epoch than the
-	// copy's, made by a reset, and that epoch's enumeration has finished.
-	// Whatever is not known (no cursor, a cursor still at the copy's epoch
-	// because the change was seen before the poll's EXAMINE, an
-	// enumeration under way) waits, keeping the copy (the third review of
-	// #310, H1).
-	if fe.c != nil && fe.c.UIDValidity > c.Occurrence.UIDValidity && fe.c.Reset && fe.c.BackfillDone {
+	// Delete only if: the evidence names the epoch it observed, the
+	// folder's cursor is that very epoch, made by a reset, and its
+	// enumeration has finished. Anything else waits, keeping the copy: no
+	// epoch observed, a cursor of another epoch (the server moved again
+	// during the check, the fourth review of #310, R1), an enumeration
+	// under way (H1).
+	if observed != 0 && fe.c != nil && fe.c.UIDValidity == observed && fe.c.Reset && fe.c.BackfillDone {
 		return fateDelete, nil
 	}
 	return fateWait, nil
@@ -869,15 +858,19 @@ func (st *step) commit(w *work, ev providers.Evidence) error {
 	imp := st.imp()
 	c := w.c
 	if st.gone(ev) && ev.Proof == providers.ProofGreaterValidity {
-		switch fate, err := st.oldEpoch(c); {
-		case err != nil:
+		fate, err := st.oldEpoch(c, ev.UIDValidity)
+		if err != nil {
 			return err
-		case fate == fateWait:
-			return errWait
-		case fate == fateKeep:
+		}
+		if fate != fateDelete {
+			// Back stored with the proofs it had: retained (G2), or left
+			// for a later check, never held in checking meanwhile.
 			back := mailboxes.ClaimWrite{To: mailboxes.ClaimStored, CheckedAt: c.CheckedAt, CheckedIn: c.CheckedIn, ReconciledIn: c.ReconciledIn}
 			if err := imp.Transit(st.ctx, st.box, c, back); err != nil {
 				return st.refused(w, err)
+			}
+			if fate == fateWait {
+				return errWait
 			}
 			if err := imp.Retain(st.ctx, st.box, c); err != nil {
 				return st.refused(w, err)

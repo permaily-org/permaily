@@ -947,18 +947,19 @@ func TestTheCountsAreTheClaims(t *testing.T) {
 	if err := st.walkTally(); err != nil {
 		t.Fatal(err)
 	}
-	want := ImportResult{Stored: 1, Bytes: 7, TooLarge: 1}
+	want := ImportResult{Stored: 1, Bytes: 7, TooLarge: 1, At: st.e.now()}
 	if s := st.sync; s.Tally != nil || s.Import.Result == nil || *s.Import.Result != want || s.Import.Stored != 1 || s.Import.Bytes != 7 || s.TooLarge != 1 || s.TooComplex != 0 {
 		t.Fatalf("after the import's walk: %+v, tally %+v", s.Import, s.Tally)
 	}
-	// After it, a walk replaces the estimate, above or below, and the
-	// result stays as it was.
+	// After it, a walk replaces the estimate, above or below, and, within
+	// ResultFor of the import's end, the result too (R5).
 	claims = []mailboxes.ProviderClaim{history}
 	st.sync.Import.Stored, st.sync.TooLarge = 0, 4
 	st.sync.Tally = &Tally{StartedAt: time.Unix(1, 0)}
 	if err := st.walkTally(); err != nil {
 		t.Fatal(err)
 	}
+	want.TooLarge = 0
 	if s := st.sync; s.Import.Stored != 1 || s.TooLarge != 0 || *s.Import.Result != want || !s.TalliedAt.Equal(st.e.now()) {
 		t.Fatalf("after a later walk: %+v, too large %d", s.Import, s.TooLarge)
 	}
@@ -1009,28 +1010,6 @@ func TestTheCountsAreTheClaims(t *testing.T) {
 	}
 	if s := st.sync; s.TooLarge != 2 || s.Import.Stored != 0 {
 		t.Fatalf("after the takeovers: %+v, too large %d", s.Import, s.TooLarge)
-	}
-}
-
-// A takeover of a claim excluded for its message's bytes, refused now for
-// its place or date, keeps the bytes' reason: the claim still counts the
-// message the person was told could not be copied (found by the
-// simulation). Any other refusal writes its own.
-func TestARefusalKeepsTheReasonItsTakeoverReplaced(t *testing.T) {
-	for _, c := range []struct {
-		replaced mailboxes.ClaimCounts
-		want     string
-	}{
-		{mailboxes.ClaimCounts{TooComplex: 1}, mailboxes.ExcludedTooComplex},
-		{mailboxes.ClaimCounts{TooLarge: 1}, mailboxes.ExcludedTooLarge},
-		{mailboxes.ClaimCounts{Stored: 1, Bytes: 9}, mailboxes.ExcludedPlace},
-	} {
-		st := stepOf(t, &stubImporter{})
-		st.sync = &SyncState{}
-		w := &work{c: &mailboxes.ProviderClaim{Key: "seen#p1", State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredFresh, Replaced: c.replaced}}
-		if err := st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace); err != nil || w.c.ExcludedWhy != c.want {
-			t.Errorf("replaced %+v: %v, excluded %q", c.replaced, err, w.c.ExcludedWhy)
-		}
 	}
 }
 
@@ -1125,15 +1104,22 @@ func TestOldEpoch(t *testing.T) {
 		"refused by date": {old(now.AddDate(0, 0, -60)), fateKeep},
 		"admitted":        {old(now.AddDate(0, 0, -2)), fateWait},
 	} {
-		if fate, err := st.oldEpoch(c.claim); err != nil || fate != c.fate {
+		if fate, err := st.oldEpoch(c.claim, 9); err != nil || fate != c.fate {
 			t.Errorf("%s: %d %v", name, fate, err)
 		}
 	}
 	cached, err := st.readFold(h)
 	must(t, err)
 	cached.c.BackfillDone = true
-	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2))); fate != fateDelete {
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateDelete {
 		t.Errorf("enumeration done: %d", fate)
+	}
+	// R1: the epoch the evidence observed must be the one enumerated: none
+	// observed, or the server moved again during the check, waits.
+	for _, observed := range []uint32{0, 11} {
+		if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), observed); fate != fateWait {
+			t.Errorf("observed %d, epoch 9 enumerated: %d", observed, fate)
+		}
 	}
 }
 
@@ -1148,7 +1134,7 @@ func TestReviewH1OldEpochNeedsItsNewEnumeration(t *testing.T) {
 				h := st.folderHMAC("INBOX")
 				must(t, st.writeFold(&foldEntry{key: foldKey(h), c: &FolderCursor{V: 1, Name: "INBOX", UIDValidity: 3, BaselineUIDNext: 2, UIDNext: 2, BackfillDone: true}}))
 			}
-			fate, err := st.oldEpoch(c)
+			fate, err := st.oldEpoch(c, 4)
 			must(t, err)
 			if fate != fateWait {
 				t.Fatalf("no completed new epoch exists, got fate %d (delete=%d)", fate, fateDelete)

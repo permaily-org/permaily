@@ -755,10 +755,10 @@ func TestReviewH7SlowGraphMustCopyItsLiveMessage(t *testing.T) {
 }
 
 // H7: whatever Graph's latency up to a call's own timeout, a mailbox makes
-// progress: at 14 and at 25 seconds a request, a message in the first
+// progress: at 14 and at 24 seconds a request (25 is providers.CallTimeout: R3), a message in the first
 // round and a live one are both copied, and how many polls it took is said.
 func TestH7SlowGraphCopiesRoundAndLiveMail(t *testing.T) {
-	for _, latency := range []time.Duration{14 * time.Second, 25 * time.Second} {
+	for _, latency := range []time.Duration{14 * time.Second, 24 * time.Second} {
 		t.Run(latency.String(), func(t *testing.T) {
 			w := realWorld(t, contracts.MailboxOutlook)
 			w.history = 0

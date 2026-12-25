@@ -224,7 +224,7 @@ func (c *ProviderClaim) Allows(w ClaimWrite) error {
 	reasons := []string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}
 	if w.To == ClaimExcluded && !slices.Contains(reasons, w.ExcludedWhy) ||
 		w.To != ClaimExcluded && w.ExcludedWhy != "" ||
-		w.Refused != "" && (w.To != ClaimDeleting || c.State != ClaimImporting || !slices.Contains(reasons, w.Refused)) {
+		w.Refused != "" && (w.To != ClaimDeleting || c.State != ClaimImporting || !contentReason(w.Refused)) {
 		return ErrTransition
 	}
 	ok := false
@@ -259,7 +259,7 @@ func (c *ProviderClaim) Rejection(to ClaimState, why string) (ClaimWrite, error)
 	w := ClaimWrite{To: to, ExcludedWhy: why}
 	if c.Acquired == AcquiredStale {
 		w = ClaimWrite{To: ClaimDeleting}
-		if to == ClaimExcluded {
+		if to == ClaimExcluded && contentReason(why) {
 			w.Refused = why
 		}
 		if to == ClaimExcluded && !slices.Contains([]string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}, why) || to == ClaimGone && why != "" {
@@ -331,10 +331,12 @@ type ProviderClaim struct {
 	// another path (Keep, a person's delete), whose size the writer does
 	// not know.
 	Size int64
-	// Refused is why an import that a stale takeover's Rejection ended
-	// (deleting, then gone) was refused, one of the Excluded reasons: what
-	// an excluded claim's ExcludedWhy says, kept through deleting and gone
-	// so the claim still counts the message not copied (Counts).
+	// Refused is the content reason (too large, too complex) an import of
+	// this message was refused for: written by a stale takeover's
+	// Rejection, and kept by a takeover of a claim refused so (the fourth
+	// review of #310, R6); kept through every transition, cleared only by
+	// the stored mark. It counts only in excluded, deleting and gone, so an
+	// open import does not count it (Counts).
 	Refused string
 	// Acquired is what Claim found and did; empty from Read and List.
 	Acquired Acquisition
@@ -378,12 +380,8 @@ func (c *ProviderClaim) Counts() ClaimCounts {
 	if c.Origin == OriginHistory && c.Size > 0 {
 		n.Stored, n.Bytes = 1, c.Size
 	}
-	why := c.Refused
-	if c.State == ClaimExcluded {
-		why = c.ExcludedWhy
-	}
 	if c.State == ClaimExcluded || c.State == ClaimDeleting || c.State == ClaimGone {
-		switch why {
+		switch c.refusedFor() {
 		case ExcludedTooLarge:
 			n.TooLarge = 1
 		case ExcludedTooComplex:
@@ -391,6 +389,21 @@ func (c *ProviderClaim) Counts() ClaimCounts {
 		}
 	}
 	return n
+}
+
+// contentReason says why is a refusal for the message's bytes, which do
+// not change: too large or too complex.
+func contentReason(why string) bool {
+	return why == ExcludedTooLarge || why == ExcludedTooComplex
+}
+
+// refusedFor is the content reason the claim holds: an exclusion's own, or
+// the one an earlier refusal left (Refused).
+func (c *ProviderClaim) refusedFor() string {
+	if c.State == ClaimExcluded && contentReason(c.ExcludedWhy) {
+		return c.ExcludedWhy
+	}
+	return c.Refused
 }
 
 // Terminal says the claim's effect is done (ADR 0042, "Units and

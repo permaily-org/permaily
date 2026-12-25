@@ -124,9 +124,9 @@ const (
 	UnitsRaw     = 60
 )
 
-// CallTimeout bounds one call, its whole answer read (ADR 0042, "Egress":
-// each call 30 seconds); the egress bounds it too.
-const CallTimeout = 30 * time.Second
+// CallTimeout bounds one call, its whole answer read: providers'
+// CallTimeout, on the step's clock (R3); the egress bounds it too.
+const CallTimeout = providers.CallTimeout
 
 // The bounds of an answer the adapter reads, beside the seam's: a profile
 // (the egress's SmallBody), a raw message as base64url inside its JSON (the
@@ -286,7 +286,7 @@ func (s *source) get(ctx context.Context, o op, cost int, path string, q url.Val
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
-	tctx, cancel := context.WithTimeout(ctx, s.a.timeout)
+	tctx, cancel := providers.CallContext(ctx, s.a.timeout)
 	req, err := http.NewRequestWithContext(tctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
 		cancel()

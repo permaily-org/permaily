@@ -89,7 +89,7 @@ func (s *source) send(ctx context.Context, r request) (*http.Response, context.C
 	if s.ended() {
 		return nil, nil, nil, providers.ErrClosed
 	}
-	cctx, cancel := context.WithTimeout(ctx, callTimeout)
+	cctx, cancel := providers.CallContext(ctx, callTimeout)
 	stop := context.AfterFunc(s.life, cancel)
 	cancelAll := func() { stop(); cancel() }
 	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, "https://"+Host+"/", nil) // a constant URL: never fails

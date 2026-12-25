@@ -551,6 +551,11 @@ type Evidence struct {
 	// Class is Gmail's from Labels and IMAP's from its folder; ClassUnknown
 	// for Graph, whose Parent the engine places with its step's FolderList.
 	Class Class
+	// UIDValidity is IMAP's: the UIDVALIDITY the folder's EXAMINE answered
+	// for this evidence (with ProofGreaterValidity, the epoch observed, so
+	// an old epoch's copy goes only once that very epoch is enumerated:
+	// the fourth review of #310, R1); zero when no EXAMINE answered.
+	UIDValidity uint32
 }
 
 // Capabilities are an adapter's compiled answers to what its evidence
@@ -1145,4 +1150,36 @@ func folderName(v string) bool {
 		}
 	}
 	return true
+}
+
+// CallTimeout bounds every provider call, its answer included: half of the
+// time a step may spend on effects (mailboxes.IngestDeadline less
+// providersync.StepCutoff, which providersync's tests tie to it), since
+// an effect makes at most two calls one after the other (Graph's body and
+// the parent after it; IMAP's EXAMINE and UID SEARCH). A slower call is a
+// timeout, a failure the poll backs off from and the mailbox's state
+// shows, never a call the next step tries again for ever (the fourth
+// review of #310, R3). The egress's own bound is the outer one.
+const CallTimeout = 25 * time.Second
+
+// callClockKey names, in a call's context, the step's way of bounding a
+// call on its own clock (CallContext).
+type callClockKey struct{}
+
+// CallClock is how a step bounds a call on its clock: the engine's, real
+// in the enclave and played in its tests.
+type CallClock func(parent context.Context, d time.Duration) (context.Context, context.CancelFunc)
+
+// WithCallClock gives ctx's calls the step's clock.
+func WithCallClock(ctx context.Context, c CallClock) context.Context {
+	return context.WithValue(ctx, callClockKey{}, c)
+}
+
+// CallContext is one call's context, bounded at d on the step's clock when
+// ctx carries one (WithCallClock), on the wall clock otherwise.
+func CallContext(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if c, ok := ctx.Value(callClockKey{}).(CallClock); ok && c != nil {
+		return c(ctx, d)
+	}
+	return context.WithTimeout(ctx, d)
 }

@@ -127,7 +127,7 @@ func (s *session) logout(ctx context.Context) {
 	if s.w.failed() != nil || ctx.Err() != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.a.timeout)
+	ctx, cancel := providers.CallContext(context.WithoutCancel(ctx), s.a.timeout)
 	defer cancel()
 	if err := s.charge(ctx); err != nil {
 		return
@@ -641,6 +641,7 @@ func (s *session) Evidence(ctx context.Context, sc providers.Scope, occs []provi
 	}
 	var ask []imap.UID
 	for i, o := range occs {
+		out[i].UIDValidity = data.UIDValidity
 		switch {
 		case o.UIDValidity < data.UIDValidity:
 			out[i].Fact, out[i].Proof = providers.FactNotFound, providers.ProofGreaterValidity

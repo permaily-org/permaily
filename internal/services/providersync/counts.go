@@ -20,10 +20,18 @@ import (
 // TallyEvery is how long after a walk ended the next begins: whatever a
 // lost write cost the estimate (a crash between a step's fold# and sync
 // writes leaves no trace), it is right again within it.
+//
+// TallyShare is the time a step gives the walk: it stops reading pages once
+// it has had it, so the step always has room for its checkpoint (the end
+// write) and for its provider work (the fourth review of #310, R4).
+// ResultFor is how long after the import ended its result is still
+// replaced by each walk that completes; frozen after it (R5).
 const (
 	TallyPages = 20
 	TallyPage  = 100
 	TallyEvery = 4 * time.Hour
+	TallyShare = 10 * time.Second
+	ResultFor  = 24 * time.Hour
 )
 
 // tallying is the step's importer: every claim write it makes moves the
@@ -165,7 +173,13 @@ func (st *step) walkTally() error {
 	owed := st.e.tallyOwed[st.id()]
 	delete(st.e.tallyOwed, st.id())
 	st.e.mu.Unlock()
-	due := !s.TalliedAt.IsZero() && st.e.now().Sub(s.TalliedAt) >= TallyEvery
+	// TallyEvery after the last walk ended, or after the import began when
+	// none has (R7).
+	since := s.TalliedAt
+	if since.IsZero() {
+		since = s.Import.StartedAt
+	}
+	due := !since.IsZero() && st.e.now().Sub(since) >= TallyEvery
 	if s.Tally == nil && (owed || due || importEnded(s) && s.Import.Result == nil) {
 		s.Tally = &Tally{StartedAt: st.e.now()}
 		st.dirty = true
@@ -175,7 +189,13 @@ func (st *step) walkTally() error {
 	if !walking {
 		return nil
 	}
+	began := st.e.now()
 	for range TallyPages {
+		if st.e.now().Sub(began) >= TallyShare || st.ctx.left() < StepCutoff+TallyShare {
+			// Its share spent, or not enough left: the position read so far
+			// is the end write's, and provider work follows (R4).
+			return nil
+		}
 		if err := st.alive(); err != nil {
 			return err
 		}
@@ -198,8 +218,15 @@ func (st *step) walkTally() error {
 			w := t.counts()
 			s.Tally, s.TalliedAt = nil, st.e.now()
 			s.Import.Stored, s.Import.Bytes, s.TooLarge, s.TooComplex = w.Stored, w.Bytes, w.TooLarge, w.TooComplex
-			if s.Import.Result == nil && importEnded(s) {
-				s.Import.Result = &ImportResult{Stored: w.Stored, Bytes: w.Bytes, TooLarge: w.TooLarge, TooComplex: w.TooComplex}
+			// The import's result: the first walk after it ended, replaced
+			// by every walk that completes within ResultFor of it, frozen
+			// after (R5: no total is exact across enclaves; each is as of
+			// its walk, off by what changed during it).
+			switch r := s.Import.Result; {
+			case r == nil && importEnded(s):
+				s.Import.Result = &ImportResult{Stored: w.Stored, Bytes: w.Bytes, TooLarge: w.TooLarge, TooComplex: w.TooComplex, At: st.e.now()}
+			case r != nil && st.e.now().Sub(r.At) < ResultFor:
+				r.Stored, r.Bytes, r.TooLarge, r.TooComplex = w.Stored, w.Bytes, w.TooLarge, w.TooComplex
 			}
 			st.e.count("tally_done")
 		}

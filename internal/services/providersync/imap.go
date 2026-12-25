@@ -455,7 +455,7 @@ func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int
 		}
 		c := claims[i]
 		if evs[i].Proof == providers.ProofGreaterValidity {
-			switch fate, err := st.oldEpoch(&c); {
+			switch fate, err := st.oldEpoch(&c, evs[i].UIDValidity); {
 			case err != nil:
 				return n, err
 			case fate == fateWait:
