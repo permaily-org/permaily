@@ -200,12 +200,13 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 	if owed {
 		return false, true, st.imapReset(fe)
 	}
+	presenceDue := st.e.now().Sub(fe.c.PresenceCheckedAt) >= PresenceEvery
 	historyFirst := false
-	if f.Included && !fe.c.BackfillDone {
-		// Every other visit of a folder with history to read goes to the
-		// history first: at a slow server's pace a poll has room for a
-		// call or so a folder, and its live would take them all (the
-		// fifth review of #310, the slow lives).
+	if f.Included && (!fe.c.BackfillDone || presenceDue) {
+		// Every other visit of a folder with history to read, or a
+		// presence check due, goes to that first: at a slow server's pace
+		// a poll has room for a call or so a folder, and its live would
+		// take them all (the fifth review of #310, the slow lives).
 		k := st.id() + "\x00" + fe.key
 		st.e.mu.Lock()
 		historyFirst = st.e.historyTurns[k]
@@ -234,7 +235,7 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 			}
 		}
 	}
-	if st.e.now().Sub(fe.c.PresenceCheckedAt) >= PresenceEvery {
+	if presenceDue {
 		return st.imapPresence(fe)
 	}
 	return true, false, nil
