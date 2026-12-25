@@ -352,9 +352,16 @@ var simPinned = []struct {
 	{
 		// D30: an enclave whose walk the other had outdated forgot it and
 		// gave its first step to a whole walk; the inbox's message waited
-		// a poll. It now reads on that walk while it walks again.
+		// a poll. It now keeps that walk while it is used within KeepFor.
 		name: "an enclave back reads on its outdated walk while it walks again", defect: "D30", want: "",
 		script: generate(1869, contracts.MailboxOutlook, 30),
+	},
+	{
+		// D30: freezing folder changes on a walk the other enclave had
+		// outdated, while the enclaves took turns, kept a new folder from
+		// ever being read: its mail was missed (a P1).
+		name: "enclaves taking turns still add a new folder", defect: "D30", want: "",
+		script: generate(3069, contracts.MailboxOutlook, 30),
 	},
 	{
 		// D30: an enclave back after seven hours took its old walk for the

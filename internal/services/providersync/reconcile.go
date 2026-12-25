@@ -344,21 +344,13 @@ const (
 // progress and the last done.
 type graphWalks struct {
 	cur, last *providers.FolderWalk
-	// at and ver: the last step of this enclave that used them, and the
-	// version of the sync entry it read or wrote. When another writer moved
-	// the sync entry since (another enclave polled the mailbox, and may
-	// have passed a folder's move), the walk done is stale: still the
-	// listing for reading the folders the sync entry names, but no folder
-	// is added, reincluded, reparented or marked gone on it until a walk
-	// begun after that write is done (graphFolders); walks not used within
-	// KeepFor are forgotten. An old walk taken for the listing reset
-	// folders the other enclave had already passed and reconciled every
-	// claim again (found by the simulation, Outlook 991); forgetting it at
-	// every change of enclave cost a step's walk each time, and a live
-	// addition waited a poll (Outlook 1869).
-	at    time.Time
-	ver   uint64
-	stale bool
+	// at: the last step of this enclave that used them. Walks an enclave
+	// has not used within KeepFor are forgotten and walked again: a walk
+	// hours old taken for the listing reset folders another enclave had
+	// already passed and reconciled every claim again (found by the
+	// simulation, Outlook 991). A shorter gap keeps them (D30: forgetting
+	// or freezing them at every change of enclave cost more than it saved).
+	at time.Time
 }
 
 // walkFolders is a Graph step's discovery when it spans steps (the review
@@ -381,19 +373,12 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 		gw = &graphWalks{}
 		st.e.walks[id] = gw
 	}
-	switch now := st.e.now(); {
-	case !gw.at.IsZero() && now.Sub(gw.at) > KeepFor:
+	if now := st.e.now(); !gw.at.IsZero() && now.Sub(gw.at) > KeepFor {
 		st.e.walkBytes -= walkBytesOf(gw)
-		gw.cur, gw.last, gw.stale = nil, nil, false
-		st.e.counts["walk_forgotten_idle"]++
-	case !gw.at.IsZero() && gw.ver != st.syncVer && gw.last != nil:
-		// Another writer since: the next walk begins now.
-		st.e.walkBytes -= walkBytesOf(gw)
-		gw.cur, gw.stale = nil, true
+		gw.cur, gw.last = nil, nil
 		st.e.counts["walk_stale"]++
 	}
-	gw.at, gw.ver = st.e.now(), st.syncVer
-	st.listStale = gw.stale
+	gw.at = st.e.now()
 	cur, last := gw.cur, gw.last
 	before := walkBytesOf(gw)
 	st.e.mu.Unlock()
@@ -433,9 +418,6 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 		}
 		st.e.mu.Lock()
 		gw.cur, gw.last = cur, last
-		if cur == nil {
-			gw.stale = false
-		}
 		st.e.mu.Unlock()
 	}
 	if last == nil {
@@ -505,7 +487,7 @@ func (st *step) refreshWalk() error {
 	}
 	if cur.Done {
 		st.e.mu.Lock()
-		gw.last, gw.cur, gw.stale = cur, nil, false
+		gw.last, gw.cur = cur, nil
 		st.e.mu.Unlock()
 		st.e.count("folders_walked")
 	}

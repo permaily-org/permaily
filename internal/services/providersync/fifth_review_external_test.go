@@ -488,13 +488,15 @@ func TestARaw404IsTheEvidencesOwnAnswer(t *testing.T) {
 }
 
 // TestAnEnclaveBackAfterHoursWalksAgain: an enclave's walk of a Graph
-// mailbox's folders is its listing only while no other enclave has written
-// the mailbox's sync entry since its last step, and never past KeepFor:
-// back after five minutes or two hours, while another enclave polled and
-// passed a folder's move under junk, it walks again rather than taking its
-// old walk for the listing, which reset that folder and reconciled every
-// claim again (found by the simulation, Outlook 991, whose quiet hour
-// broke; the orchestrator's check of a gap under KeepFor).
+// mailbox's folders is forgotten when it has not used it within KeepFor:
+// back after two hours, while another enclave polled and passed a folder's
+// move under junk, it walks again rather than taking its old walk for the
+// listing, which reset that folder and reconciled every claim again (found
+// by the simulation, Outlook 991, whose quiet hour broke). Back sooner (the
+// orchestrator's check, five and twenty-five minutes), it reads on its walk
+// and may reset that folder and reconcile again, on fresh evidence: nothing
+// is copied from the folder now under junk and nothing is deleted. Each
+// remedy tried for the shorter gap cost more (D30).
 func TestAnEnclaveBackAfterHoursWalksAgain(t *testing.T) {
 	for _, gap := range []time.Duration{5 * time.Minute, 25 * time.Minute, 2 * time.Hour} {
 		t.Run(gap.String(), func(t *testing.T) {
@@ -523,7 +525,7 @@ func TestAnEnclaveBackAfterHoursWalksAgain(t *testing.T) {
 			if slices.Contains(w.holds(id), 2) {
 				t.Fatal("copied from a folder moved under junk")
 			}
-			if c := a.Counts(); c["reset"] > 0 || c["reconciled"] > 0 {
+			if c := a.Counts(); c["deleted"] > 0 || gap > providersync.KeepFor && (c["reset"] > 0 || c["reconciled"] > 0) {
 				t.Fatalf("an enclave back took its old walk for the listing: %v", c)
 			}
 		})
