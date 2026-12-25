@@ -277,13 +277,17 @@ func (st *step) imapChecks(ws []*work) error {
 			switch {
 			case w.op == opImport && st.gone(evs[i]):
 				err = st.notFoundAtImport(w, &evs[i])
-			case w.op == opImport && st.mayStart():
-				err = st.finish(w)
 			case w.op == opImport:
-				// There, and no call left for its body: the next attempt
-				// reads the body first (a kept value that only admits).
-				st.keepPresent(w.o)
-				continue
+				// There: its body is read now, or first by the next attempt
+				// when no call is left for it (a kept value that only
+				// admits).
+				if evs[i].Fact == providers.FactPresent {
+					st.keepPresent(w.o)
+				}
+				if !st.mayStart() {
+					continue
+				}
+				err = st.finish(w)
 			default:
 				err = st.commit(w, evs[i])
 			}

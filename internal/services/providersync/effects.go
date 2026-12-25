@@ -480,6 +480,31 @@ func (st *step) fetch(w *work) error {
 		// refusal, never left importing over its staged parts (D6).
 		return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 	}
+	if st.kind == contracts.MailboxIMAP && w.c != nil && w.c.Acquired == mailboxes.AcquiredStale && !st.keptPresent(w.o) {
+		// An import taken over stale asks its folder first whether its
+		// message is still there: a gone one ends on that Evidence (an old
+		// epoch's occurrence never is there), one there is kept, so a step
+		// with no call left for its body leaves the next to begin with it.
+		// A body read first and found gone needs an Evidence after it,
+		// which at a slow pace never fit one step (found by the slow
+		// lives: the claim taken over every step for a month).
+		if !st.mayStart() {
+			return errWait
+		}
+		ev, err := st.evidence(w, providers.Scope{Kind: st.kind, Folder: st.scopeFolder(w.o)}, w.o)
+		if err != nil {
+			return err
+		}
+		if st.gone(ev) {
+			return st.notFoundAtImport(w, &ev)
+		}
+		if ev.Fact == providers.FactPresent {
+			st.keepPresent(w.o)
+		}
+		if !st.mayStart() {
+			return errWait
+		}
+	}
 	if st.kind == contracts.MailboxOutlook && st.budget != nil {
 		// A body and the parent after it, at the pace this step's calls
 		// take, must end inside the step: otherwise the step reads now what

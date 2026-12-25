@@ -109,6 +109,13 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 			// now on a healthy mailbox is copied within a poll (ADR 0042,
 			// "Bounds": PollEvery plus one pass).
 			r.play(time.Now().Add(2 * time.Hour))
+			if r.script.Slow.Pace > 0 && len(r.live()) == 0 {
+				// A slow life is probed and settled with an engine running:
+				// one with every enclave down would only run out its limit,
+				// and copy what it owes after its retention.
+				r.gen++
+				r.startEnclave(fmt.Sprintf("A%d", r.gen))
+			}
 			r.probe()
 			if r.script.Slow.Pace > 0 {
 				// A slow life settles until the engine owes nothing, or

@@ -334,3 +334,58 @@ func TestANewListingIsNeverAnsweredByAnOldOne(t *testing.T) {
 		t.Fatalf("a message listed only by the second resync was not copied: %+v; %v", w.claim(a, id, o), a.Counts())
 	}
 }
+
+// TestAStaleIMAPImportAtTheSlowPace: at 22 seconds a call, its session's
+// opening included, a live import cut before its body and taken over
+// stale ends: copied when its message is still there, gone when it is not.
+// A body read first and found gone needs its folder's Evidence after it,
+// which at that pace never fit the step: the claim was taken over every
+// step for a month (the fifth review of #310, found by the simulation's
+// slow lives, IMAP 1316). Asked first, the Evidence ends a gone one, and
+// one there is kept for the next step to begin with its body.
+func TestAStaleIMAPImportAtTheSlowPace(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		t.Run(map[bool]string{false: "present", true: "gone"}[gone], func(t *testing.T) {
+			w := newWorld(t, contracts.MailboxIMAP)
+			a := w.enclaveWith(func(cfg *providersync.Config) {
+				cfg.Adapters[contracts.MailboxIMAP] = slowOpen{Adapter: cfg.Adapters[contracts.MailboxIMAP], clock: w.clock, local: 22 * time.Second}
+			})
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 2)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+			failed := false
+			w.fake.Before = func(c providerstest.Call) error {
+				if c.Method == "raw" && !failed {
+					failed = true
+					return providers.ErrUnavailable
+				}
+				return nil
+			}
+			w.poll(a, id)
+			if c := w.claim(a, id, o); !failed || c == nil || c.State != mailboxes.ClaimImporting {
+				t.Fatalf("the import was not cut before its body: %+v", c)
+			}
+			if gone {
+				w.fake.Delete(t, o)
+			}
+			w.clock.Advance(mailboxes.ClaimStale + time.Second)
+			w.fake.Before = func(providerstest.Call) error {
+				w.clock.Advance(22 * time.Second)
+				return nil
+			}
+			const polls = 24
+			for range polls {
+				w.poll(a, id)
+				w.clock.Advance(providersync.PollEvery)
+			}
+			c := w.claim(a, id, o)
+			switch {
+			case !gone && !w.stored(a, id, o):
+				t.Fatalf("a message still there not copied within %d polls at 22 seconds a call: %+v; %v", polls, c, a.Counts())
+			case gone && (c == nil || c.State != mailboxes.ClaimGone || len(w.messages(id)) != 0):
+				t.Fatalf("a gone message's import not ended within %d polls at 22 seconds a call: %+v; %v", polls, c, a.Counts())
+			}
+		})
+	}
+}

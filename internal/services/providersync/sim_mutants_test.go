@@ -124,6 +124,9 @@ var simMutants = []simMutant{
 	{"pace-overruns", "a call started that does not fit the step at its pace", []simEdit{
 		{"step.go", "if st.alive() != nil || st.ctx.left()-StepCutoff < per {", "if st.alive() != nil || st.ctx.left() < StepCutoff+0*per {"},
 	}},
+	{"stored-without-copy", "a takeover marks stored a claim whose copy is not there", []simEdit{
+		{"../mailboxes/provider_service.go", "history, err := s.reader.History(ctx, b.Box, c.Message)\n\tif errors.Is(err, contracts.ErrNotFound) {\n\t\treturn false, nil\n\t}", "history, err := s.reader.History(ctx, b.Box, c.Message)\n\tif errors.Is(err, contracts.ErrNotFound) {\n\t\terr = nil\n\t}"},
+	}},
 	{"cut-ends-poll", "a step cut by time ends its poll", []simEdit{
 		{"units.go", "return (more || st.cut) && st.syncOK, nil", "return more && st.syncOK, nil"},
 	}},
