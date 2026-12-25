@@ -186,9 +186,8 @@ type simProvider struct {
 	// the person is shown follow them).
 	metLarge, metComplex, metUnreadable map[string]bool
 	// readComplex: every occurrence whose body past the preflight's bounds
-	// the engine read in an included place, whatever the provider lost
-	// since (a reset's enumeration reads and refuses it too): the most a
-	// claim can count too complex.
+	// the engine read, wherever from and whatever the provider lost since:
+	// the most a claim can count too complex.
 	readComplex map[string]bool
 	// seamErrors are breaches of the Source's rules by its caller.
 	seamErrors []string
@@ -1454,8 +1453,13 @@ func (s *simSource) Raw(ctx context.Context, o providers.Occurrence, buf []byte)
 		p.metLarge[k] = true
 		return providers.Fetched{}, providers.ErrTooLarge
 	}
-	if oc := p.occ[simOccKey(o)]; m.complex && oc != nil && oc.status == stIncluded {
+	if m.complex {
+		// The most a claim may count: every complex body served, wherever
+		// the engine read it from (an admission on a kept place, R2's
+		// rule, reads one outside an included place).
 		p.readComplex[k] = true
+	}
+	if oc := p.occ[simOccKey(o)]; m.complex && oc != nil && oc.status == stIncluded {
 		if oc.servedLive || !oc.lost {
 			// Its preflight refuses it where its place is included (a body
 			// in spam is dropped before the preflight).

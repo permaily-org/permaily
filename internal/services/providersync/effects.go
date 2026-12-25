@@ -912,12 +912,14 @@ func (st *step) commit(w *work, ev providers.Evidence) error {
 	}
 	var wrote *store.Entry
 	handoff := false
-	if st.kind == contracts.MailboxOutlook && ev.Fact == providers.FactPresent {
+	if st.kind == contracts.MailboxOutlook {
 		// The copy stays: its away# entry, naming it with a fresh
 		// generation, is written before the claim goes back stored (K1);
 		// deleted after the step's handoff only when the message is in a
 		// folder included and live whose fold# holds a completed round
-		// (L1, O1).
+		// (L1, O1). A check that got no fact keeps its watcher too, so
+		// the hourly pass is the later event that names it (found by the
+		// simulation: such a copy was never checked again).
 		prev := w.awayEnt
 		if w.op != opAway {
 			p, _, err := st.readAway(awayKey(c.Key))

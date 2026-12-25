@@ -685,6 +685,24 @@ func (st *step) graphReset(fe *foldEntry, f FolderState) error {
 // a message held is a candidate. A folder not included reads its delta
 // for removals only.
 func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round bool) (unitResult, error) {
+	if !f.Included && hasAdditions(u) {
+		// The folder is excluded as discovery last saw it, which may be
+		// older than this page: before additions are passed over, its
+		// place is read in this step, and one included now has them
+		// decided as an included folder's (R2's rule; found by the
+		// simulation: a folder moved back from Deleted Items lost a
+		// message its delta served).
+		if st.list == nil {
+			if err := st.listFolders(); err != nil {
+				return unitResult{}, err
+			}
+		}
+		c, err := st.readPlace(nil, fe.c.FolderID)
+		if err != nil {
+			return unitResult{}, err
+		}
+		f.Included = c == providers.ClassIncluded
+	}
 	return st.runUnit(unitRun{
 		scope: "graph\x00" + fe.c.FolderID, u: u, start: fe.c.Unit,
 		write: func(s *UnitStart) error {
@@ -715,6 +733,16 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 			return err
 		},
 	})
+}
+
+// hasAdditions says a unit lists a message added or changed.
+func hasAdditions(u providers.Unit) bool {
+	for _, ch := range u.Changes {
+		if ch.Kind != providers.ChangeRemoved {
+			return true
+		}
+	}
+	return false
 }
 
 // graphTurns does a step's Graph effects: up to graphLiveBatch of live's

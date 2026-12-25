@@ -167,6 +167,25 @@ var simPinned = []struct {
 		name: "an old epoch's copy the enumeration refused as dated ahead is kept", defect: "D14", want: "",
 		script: generate(503, contracts.MailboxIMAP, 30),
 	},
+	{
+		// D15 (the fourth review's round): a folder moved back from
+		// Deleted Items under the inbox still looked excluded to a step
+		// whose discovery was older; its delta's addition was passed over
+		// and the cursor moved past it, and the re-inclusion's round later
+		// refused the message by its date. An excluded folder's additions
+		// are passed over only on its place read in the step.
+		name: "an excluded folder's additions are passed over only on its place read now", defect: "D15", want: "",
+		script: generate(2590, contracts.MailboxOutlook, 30),
+	},
+	{
+		// D16 (the fourth review's round): a check of a copy whose message
+		// was in Deleted Items got no fact; the copy stayed, rightly, but
+		// unwatched, and the message only moved among excluded folders
+		// after: it was never checked again. A copy that stays keeps its
+		// away# watcher, whatever the answer.
+		name: "a copy checked with no answer keeps its watcher", defect: "D16", want: "",
+		script: generate(3768, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
