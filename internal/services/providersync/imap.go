@@ -62,6 +62,9 @@ func (st *step) runIMAP() (bool, error) {
 			return false, err
 		}
 	}
+	if err := st.imapEnumerated(); err != nil {
+		return false, err
+	}
 	most := min(FoldersPerPoll, len(st.sync.Folders))
 	if st.ps.settled == nil {
 		st.ps.settled = map[string]bool{}
@@ -104,19 +107,28 @@ func (st *step) runIMAP() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	st.foldersDone, err = st.imapBackfillsDone()
+	return more, st.imapEnumerated()
+}
+
+// imapEnumerated ends the resync, and the phase, once every included
+// folder's enumeration is done. Every step looks, before its rotation too:
+// at a slow server's pace the rotation takes every step of every poll and
+// would never reach its end (the fifth review of #310, the slow lives).
+func (st *step) imapEnumerated() error {
+	done, err := st.imapBackfillsDone()
 	if err != nil {
-		return false, err
+		return err
 	}
+	st.foldersDone = done
 	st.mu.Lock()
-	if st.sync.Resync != nil && st.foldersDone {
+	if st.sync.Resync != nil && done {
 		st.sync.Resync = nil
 		st.dirty = true
 	}
 	enumerated := st.sync.Resync == nil
 	st.mu.Unlock()
 	st.maybeEndPhase(enumerated)
-	return more, nil
+	return nil
 }
 
 // imapLost resets after a lost checkpoint (a cursor whose fold# is gone):
