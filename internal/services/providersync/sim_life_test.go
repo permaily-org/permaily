@@ -916,10 +916,8 @@ func (r *simRun) probe() {
 	r.oracle.afterWorld()
 	bound := providersync.PollEvery + providersync.PollJitter + 3*time.Minute
 	if r.script.Slow.Pace > 0 {
-		// A slow life's bound, in polls: two calls a step reach the inbox
-		// once a rotation of the folders' deltas, between the walk's
-		// share and the ancestry the folders' additions read.
-		bound = slowProbePolls * providersync.PollEvery
+		// A slow life's bound, computed from the life (slowProbe).
+		bound = r.slowProbe()
 	}
 	held := func() bool {
 		for _, it := range r.oracle.items {
@@ -960,5 +958,69 @@ func (r *simRun) probe() {
 	r.oracle.fail("slow", "P3", "a message that arrived on a healthy mailbox two hours after the faults stopped was not copied within %s", bound)
 }
 
-// slowProbePolls bounds the polls a slow life's probe is copied within.
-const slowProbePolls = 72
+
+// The work and room of a slow life (the fifth review of #310): its time
+// rules are judged once the engine owes nothing, or at a limit computed from
+// the life, never at a constant.
+//
+// A step has IngestDeadline less StepCutoff for calls at the life's pace (an
+// IMAP step one fewer, its login); a poll has PollBudget of steps. Each poll
+// pays an overhead: a listing of the folders and a live read of each, and
+// the reconciliation's turn. What is left reads history at three calls a
+// message (its claim's evidence, its body, its parent) and checks a claim at
+// one. The limit is the polls that needs, times slowMargin; past
+// slowNoRoom the pace leaves no room for history, which the run counts.
+const (
+	slowMargin = 3
+	slowNoRoom = 30 * 24 * time.Hour
+)
+
+// slowRoom is a slow life's calls a poll, less a poll's overhead.
+func (r *simRun) slowRoom(folders int) (room, perPoll int) {
+	perStep := int((mailboxes.IngestDeadline - providersync.StepCutoff) / r.script.Slow.Pace)
+	if r.script.Kind == contracts.MailboxIMAP {
+		perStep--
+	}
+	perPoll = perStep * int(providersync.PollBudget/mailboxes.IngestDeadline)
+	overhead := 2 + folders
+	if r.script.Kind == contracts.MailboxGmail {
+		overhead = 2
+	}
+	return perPoll - overhead, perPoll
+}
+
+// settleLimit is how long a slow life may take to settle.
+func (r *simRun) settleLimit() time.Duration {
+	r.prov.mu.Lock()
+	msgs, folders := len(r.prov.msgs), len(r.prov.gfold)+len(r.prov.ifold)
+	r.prov.mu.Unlock()
+	claims := len(r.oracle.allClaims())
+	room, _ := r.slowRoom(folders)
+	if room < 1 {
+		r.stats["slow_no_room"]++
+		return slowNoRoom
+	}
+	work := 3*msgs + claims + 2*folders
+	polls := (work + room - 1) / room
+	limit := time.Duration(polls*slowMargin)*providersync.PollEvery + 6*time.Hour
+	if limit > slowNoRoom {
+		r.stats["slow_no_room"]++
+		return slowNoRoom
+	}
+	return limit
+}
+
+// slowProbe is how long a slow life's probe may take: a rotation of the
+// folders' live reads and its own import, over a poll's room.
+func (r *simRun) slowProbe() time.Duration {
+	r.prov.mu.Lock()
+	folders := len(r.prov.gfold) + len(r.prov.ifold)
+	r.prov.mu.Unlock()
+	room, perPoll := r.slowRoom(folders)
+	room = max(room, 1)
+	polls := (folders + 3 + room - 1) / room
+	if r.script.Kind == contracts.MailboxGmail {
+		polls = (3 + perPoll - 1) / perPoll
+	}
+	return time.Duration(polls*slowMargin+1) * providersync.PollEvery
+}

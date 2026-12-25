@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -87,6 +88,8 @@ func (f simFinding) String() string {
 }
 
 type simOracle struct {
+	// dry: a judgement wouldSettle makes and forgets, not logged.
+	dry bool
 	r   *simRun
 	mb  *mailboxes.Service
 	box *mailboxes.ProviderBox
@@ -118,7 +121,9 @@ func (o *simOracle) fail(rule, grade, format string, args ...any) {
 	}
 	o.seen[rule+d] = true
 	o.findings = append(o.findings, simFinding{Rule: rule, Grade: grade, At: time.Now(), Detail: d})
-	o.r.logf("ORACLE %s: %s", rule, d)
+	if !o.dry {
+		o.r.logf("ORACLE %s: %s", rule, d)
+	}
 }
 
 func (o *simOracle) gap(name string) { o.gaps[name]++ }
@@ -1060,4 +1065,17 @@ func (p *simProvider) occOf(k string) *simOcc {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.occ[k]
+}
+
+// wouldSettle says the end checks would find nothing now: the life's work is
+// done. It judges and forgets what it found.
+func (o *simOracle) wouldSettle() bool {
+	findings, seen := slices.Clone(o.findings), maps.Clone(o.seen)
+	gaps := maps.Clone(o.gaps)
+	o.dry = true
+	o.settled()
+	o.dry = false
+	clean := len(o.findings) == len(findings)
+	o.findings, o.seen, o.gaps = findings, seen, gaps
+	return clean
 }

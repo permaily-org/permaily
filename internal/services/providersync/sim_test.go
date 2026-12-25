@@ -110,7 +110,20 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 			// "Bounds": PollEvery plus one pass).
 			r.play(time.Now().Add(2 * time.Hour))
 			r.probe()
-			r.play(time.Now().Add(r.script.Settle - 2*time.Hour))
+			if r.script.Slow.Pace > 0 {
+				// A slow life settles until the engine owes nothing, or
+				// until the limit computed from the life (settleLimit).
+				limit := r.settleLimit()
+				end := time.Now().Add(limit)
+				polls := 0
+				for time.Now().Before(end) && !r.oracle.stop() && !r.oracle.wouldSettle() {
+					r.play(time.Now().Add(providersync.PollEvery))
+					polls++
+				}
+				r.stats[fmt.Sprintf("settle_polls_%04d", polls)]++
+			} else {
+				r.play(time.Now().Add(r.script.Settle - 2*time.Hour))
+			}
 			for len(r.live()) == 0 {
 				r.gen++
 				r.startEnclave(fmt.Sprintf("A%d", r.gen))
