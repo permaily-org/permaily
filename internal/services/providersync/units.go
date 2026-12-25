@@ -353,8 +353,12 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 		}
 	}
 	res.effects, res.nonce = true, nonce
+	since := st.e.now()
+	if resumed {
+		since = r.start.StartedAt
+	}
 	for _, w := range todo {
-		w.nonce = nonce
+		w.nonce, w.since = nonce, since
 		if w.pass == 0 {
 			w.pass = passUnit
 		}

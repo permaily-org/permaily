@@ -562,7 +562,11 @@ func (r *storeReader) storedClaim(ctx context.Context, b Box, key, id string) er
 			}
 			s.Deleted, s.CheckedIn, s.ReconciledIn = true, "", ""
 			if s.State == SeenImporting {
+				// Stored from importing: no refusal's reason stays (S4).
 				s.State, s.Stored, s.StoredAt, s.ExcludedWhy = SeenStored, true, now, ""
+				if s.Provider != nil {
+					s.Provider.Refused = ""
+				}
 			}
 		case s.Stored || s.State != "":
 			return nil

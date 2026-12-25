@@ -560,6 +560,7 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	pk := st.id() + "\x00" + f.Folder
 	kp, kept := st.e.keptPageOf(pk)
 	kept = kept && kp.round == round && kp.link == link
+	pageAt := kp.at
 	if kept {
 		page = kp.page
 		st.e.count("page_kept")
@@ -569,6 +570,9 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		st.budget.importMode(false)
 	} else {
 		page, err = st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: providers.Position{Link: fe.c.Delta}, Limit: providers.GraphPageSize})
+	}
+	if !kept {
+		pageAt = st.e.now()
 	}
 	if err == nil && !kept {
 		n := 0
@@ -606,7 +610,7 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		return false, false, err
 	}
 	for _, u := range page.Units {
-		res, err := st.graphUnit(fe, f, u, round)
+		res, err := st.graphUnit(fe, f, u, round, pageAt)
 		if err != nil {
 			return false, false, err
 		}
@@ -684,22 +688,39 @@ func (st *step) graphReset(fe *foldEntry, f FolderState) error {
 // held is a live addition (its parent read before its body); a removal of
 // a message held is a candidate. A folder not included reads its delta
 // for removals only.
-func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round bool) (unitResult, error) {
+func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round bool, pageAt time.Time) (unitResult, error) {
 	if !f.Included && hasAdditions(u) {
 		// The folder is excluded as discovery last saw it, which may be
 		// older than this page: before additions are passed over, its
-		// place is read in this step, and one included now has them
-		// decided as an included folder's (R2's rule; found by the
-		// simulation: a folder moved back from Deleted Items lost a
-		// message its delta served).
+		// place is read with links read after the unit began, and one
+		// included now has them decided as an included folder's (R2's
+		// rule; found by the simulation: a folder moved back from Deleted
+		// Items lost a message its delta served). The unit began when its
+		// page was read, or at its stored start; a place its step's time
+		// did not settle has the unit wait, its start written so the
+		// links read count for the next step (the fifth review, S2).
 		if st.list == nil {
 			if err := st.listFolders(); err != nil {
 				return unitResult{}, err
 			}
 		}
-		c, err := st.readPlace(nil, fe.c.FolderID)
+		scope := "graph\x00" + fe.c.FolderID
+		since, begun := pageAt, false
+		if s := fe.c.Unit; s != nil && s.ID == st.unitID(scope, u) && s.Digest == st.unitDigest(u) {
+			since, begun = s.StartedAt, true
+		}
+		c, settled, err := st.placeOf(nil, fe.c.FolderID, since)
 		if err != nil {
 			return unitResult{}, err
+		}
+		if !settled {
+			if !begun {
+				fe.c.Unit = &UnitStart{ID: st.unitID(scope, u), Digest: st.unitDigest(u), Nonce: random(16), StartedAt: since}
+				if err := st.writeFold(fe); err != nil {
+					return unitResult{}, err
+				}
+			}
+			return unitResult{}, nil
 		}
 		f.Included = c == providers.ClassIncluded
 	}

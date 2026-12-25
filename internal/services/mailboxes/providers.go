@@ -391,6 +391,14 @@ func (c *ProviderClaim) Counts() ClaimCounts {
 	return n
 }
 
+// markStored makes an importing claim stored: the one way a claim becomes
+// stored from importing (the import's mark, Keep, a takeover finding the
+// person's delete), so a stored claim never holds a refusal's reason (the
+// fifth review of #310, S4).
+func (c *ProviderClaim) markStored(checkedIn string) {
+	c.State, c.ExcludedWhy, c.Refused, c.CheckedIn, c.ReconciledIn = ClaimStored, "", "", checkedIn, ""
+}
+
 // contentReason says why is a refusal for the message's bytes, which do
 // not change: too large or too complex.
 func contentReason(why string) bool {

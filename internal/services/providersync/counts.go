@@ -190,14 +190,44 @@ func (st *step) walkTally() error {
 	}
 	walking := s.Tally != nil
 	st.mu.Unlock()
-	if !walking {
+	st.e.mu.Lock()
+	rest, resting := st.e.tallyRest[st.id()]
+	st.e.mu.Unlock()
+	if !walking || resting && st.e.now().Sub(rest) < PollEvery || st.ctx.left() < StepCutoff+TallyShare {
+		// None due, one that failed or outran its share resting a poll, or
+		// not enough of the step left: provider work goes first.
 		return nil
 	}
-	began := st.e.now()
+	// The walk runs under its own context, ended at its share on the
+	// step's clock, so one read that waits never takes the step (the fifth
+	// review of #310, S3); one that fails or outruns it rests the walk.
+	stepCtx := st.ctx
+	wctx, cancel := withDeadline(stepCtx, st.e.clock, st.e.now().Add(TallyShare))
+	st.ctx = wctx
+	defer func() {
+		st.ctx = stepCtx
+		cancel()
+	}()
+	if err := st.walkPages(); err != nil {
+		keepIn(st.e, &st.e.tallyRest, st.id(), st.e.now())
+		st.e.count("tally_rested")
+		if stepCtx.Err() != nil {
+			return stepCtx.Err()
+		}
+		return nil
+	}
+	return nil
+}
+
+// walkPages reads the walk's pages, under the walk's own context.
+func (st *step) walkPages() error {
+	st.mu.Lock()
+	s := st.sync
+	st.mu.Unlock()
 	for range TallyPages {
-		if st.e.now().Sub(began) >= TallyShare || st.ctx.left() < StepCutoff+TallyShare {
-			// Its share spent, or not enough left: the position read so far
-			// is the end write's, and provider work follows (R4).
+		if st.ctx.Err() != nil {
+			// Its share spent between two pages: the position read so far
+			// is the end write's (R4).
 			return nil
 		}
 		if err := st.alive(); err != nil {

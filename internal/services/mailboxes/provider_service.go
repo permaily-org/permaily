@@ -697,8 +697,8 @@ func (s importer) ClaimAs(ctx context.Context, b ProviderBox, o providers.Occurr
 				// stopped (a delete that did not write the claim, as one
 				// before the floor): marked stored and the person's
 				// deletion, nothing of the message written (T121).
-				c.State, c.ExcludedWhy, c.CheckedIn, c.ReconciledIn, storedAt = ClaimStored, "", "", "", now
-				c.Deleted = true
+				c.markStored("")
+				c.Deleted, storedAt = true, now
 				c.Acquired = HeldDeleted
 			} else {
 				c.ClaimedAt = now
@@ -903,8 +903,8 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 		return err
 	}
 	next := *c
-	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimStored, "", m.CheckedIn, ""
-	next.Origin, next.Size, next.Refused = m.Origin, int64(len(m.Raw)), ""
+	next.markStored(m.CheckedIn)
+	next.Origin, next.Size = m.Origin, int64(len(m.Raw))
 	if !m.Date.IsZero() {
 		next.Date = m.Date
 	}
@@ -1046,7 +1046,8 @@ func (s importer) Keep(ctx context.Context, b ProviderBox, c *ProviderClaim, che
 		return false, err
 	}
 	next := *c
-	next.State, next.ExcludedWhy, next.CheckedAt, next.CheckedIn, next.ReconciledIn = ClaimStored, "", s.now(), checkedIn, ""
+	next.markStored(checkedIn)
+	next.CheckedAt = s.now()
 	if err := s.putClaim(ctx, b, &next, c.Version, s.now()); errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
 		return false, ErrMarkLost
 	} else if err != nil {

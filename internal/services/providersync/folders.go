@@ -205,9 +205,7 @@ func (st *step) firstCursor(f providers.Folder) (*FolderCursor, error) {
 	c := &FolderCursor{
 		V: 1, Name: f.ID, UIDValidity: base.UIDValidity, BaselineUIDNext: base.UIDNext, UIDNext: base.UIDNext,
 		HighestModSeq: base.ModSeq, BackfillDone: base.UIDNext <= 1,
-	}
-	if c.BackfillDone {
-		c.EnumeratedAt = st.e.now()
+		EnumBegan: st.e.now(), EnumRetention: st.box.RetentionDays,
 	}
 	return c, nil
 }

@@ -117,17 +117,21 @@ type Engine struct {
 	// WalkBytes (G10).
 	walkBytes int64
 	// kept are what a slow Graph's steps keep for the next (the third
-	// review, H7): a pending page per folder, a folder's place, a message's
-	// parent read before its body; each for KeepFor, bounded by memoMax.
+	// review, H7): a pending page per folder, a folder's parent (a link of
+	// its ancestry, the fifth review of #310, S2), a message's parent read
+	// before its body; each for KeepFor, bounded by memoMax.
 	keptPages map[string]keptPage
 	// keptPageBytes is what keptPages hold, within KeptPageBytes.
 	keptPageBytes int64
-	keptPlaces    map[string]keptPlace
+	keptLinks     map[string]keptPlace
 	keptParents   map[string]keptPlace
 	// tallyOwed are the mailboxes a step of which moved a count it could
 	// not write (its end write of sync failed): the next step walks the
 	// claims (walkTally).
 	tallyOwed map[string]bool
+	// tallyRest is when a mailbox's walk last failed or outran its share:
+	// it waits a poll before it reads again (S3).
+	tallyRest map[string]time.Time
 	work      sync.WaitGroup
 }
 
@@ -161,7 +165,7 @@ func New(cfg Config) (*Engine, error) {
 		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
 		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
 		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{},
-		keptPages: map[string]keptPage{}, keptPlaces: map[string]keptPlace{}, keptParents: map[string]keptPlace{},
+		keptPages: map[string]keptPage{}, keptLinks: map[string]keptPlace{}, keptParents: map[string]keptPlace{},
 	}, nil
 }
 
@@ -465,10 +469,15 @@ type keptPage struct {
 	bytes int64
 }
 
-// pageBytes estimates what a kept page holds: its changes and their
-// strings, at keptChangeBytes each, and keptChangeBytes more.
+// pageBytes estimates what a kept page holds: every string it holds (its
+// positions' links and tokens, its units' ids, its changes' identifiers,
+// folders, parents and labels), keptChangeBytes of fixed size a change,
+// and keptChangeBytes more (the fifth review of #310, S5).
 func pageBytes(p providers.Page) int64 {
 	n := int64(keptChangeBytes)
+	for _, pos := range []providers.Position{p.Next, p.Head} {
+		n += int64(len(pos.Link) + len(pos.PageToken))
+	}
 	for _, u := range p.Units {
 		n += int64(len(u.ID))
 		for _, ch := range u.Changes {
@@ -595,7 +604,7 @@ func (e *Engine) forget(mailbox string) {
 			delete(e.personDone, k)
 		}
 	}
-	for _, m := range []map[string]keptPlace{e.keptPlaces, e.keptParents} {
+	for _, m := range []map[string]keptPlace{e.keptLinks, e.keptParents} {
 		for k := range m {
 			if strings.HasPrefix(k, mailbox+"\x00") {
 				delete(m, k)
@@ -609,6 +618,7 @@ func (e *Engine) forget(mailbox string) {
 		}
 	}
 	delete(e.tallyOwed, mailbox)
+	delete(e.tallyRest, mailbox)
 	e.counts["mailbox_forgotten"]++
 	e.mu.Unlock()
 	e.budgets.forget(mailbox)

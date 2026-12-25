@@ -2971,3 +2971,43 @@ func TestATakeoverKeepsTheContentReason(t *testing.T) {
 		t.Fatalf("stored: %+v", st)
 	}
 }
+
+// S4 (the fifth review of #310): every way a claim becomes stored from
+// importing clears a refusal's reason: here Keep, over an earlier writer's
+// published copy, of a claim whose takeover kept too_large.
+func TestKeepClearsTheReason(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	imp := c.e.Importer()
+	o := gmailMsg("18e1")
+	cl, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Transit(ctx, b, cl, mailboxes.ClaimWrite{To: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil || fresh.Refused != mailboxes.ExcludedTooLarge {
+		t.Fatalf("taken over: %+v %v", fresh, err)
+	}
+	// This writer publishes the copy and stops before its mark.
+	stop := c.failing(store.StepEntry, fresh.Key, errStopped)
+	err = imp.Import(ctx, b, fresh, mailboxes.ImportMessage{Raw: message("one"), Origin: mailboxes.OriginLive, CheckedIn: "n1"})
+	stop()
+	if !errors.Is(err, errStopped) {
+		t.Fatalf("the import stopped before its mark: %v", err)
+	}
+	c.clock.add(mailboxes.ClaimStale)
+	b = c.step(t)
+	stale, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil || stale.Acquired != mailboxes.AcquiredStale {
+		t.Fatalf("stale: %+v %v", stale, err)
+	}
+	if kept, err := imp.Keep(ctx, b, stale, ""); err != nil || !kept {
+		t.Fatalf("kept %v: %v", kept, err)
+	}
+	if st := c.claimState(t, o); st.State != mailboxes.ClaimStored || st.Refused != "" {
+		t.Fatalf("kept: %+v", st)
+	}
+}

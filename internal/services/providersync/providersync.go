@@ -430,9 +430,11 @@ type FolderCursor struct {
 	// folder's first round (Backfill below), done once Complete.
 	Backlog      uint32 `json:"backlog,omitempty"`
 	BackfillDone bool   `json:"backfill_done,omitempty"`
-	// EnumeratedAt is when BackfillDone became true: what the admission
-	// rule admitted then is what the enumeration copied (oldEpoch).
-	EnumeratedAt time.Time `json:"enumerated_at,omitzero"`
+	// EnumBegan is when the epoch's enumeration began, EnumRetention the
+	// retention then: what every page of it admitted (oldEpoch, the fifth
+	// review of #310, S1).
+	EnumBegan     time.Time `json:"enum_began,omitzero"`
+	EnumRetention int       `json:"enum_retention,omitempty"`
 	// Reset says the epoch's enumeration is a reset's: it copies again
 	// what the reset's reconciliation deletes, admitted by date alone,
 	// never stopped by the history bounds (T36).

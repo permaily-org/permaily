@@ -873,25 +873,44 @@ func TestPlaceOf(t *testing.T) {
 	src := &walkerSource{parents: parents}
 	st := stepOf(t, &stubImporter{})
 	st.src, st.list, st.places = src, list, map[string]providers.Class{}
+	now := st.e.now()
 	for folder, want := range map[string]providers.Class{
 		"inbox": providers.ClassIncluded, "b": providers.ClassIncluded, "rules": providers.ClassExcluded, "junk": providers.ClassExcluded,
 		"root": providers.ClassUnknown, "gone": providers.ClassUnknown, "loop": providers.ClassUnknown,
 	} {
-		if got, err := st.placeOf(nil, folder); err != nil || got != want {
-			t.Errorf("%s: %d %v, want %d", folder, got, err, want)
+		if got, settled, err := st.placeOf(nil, folder, now); err != nil || !settled || got != want {
+			t.Errorf("%s: %d %v %v, want %d", folder, got, settled, err, want)
 		}
 	}
 	asked := src.asked
-	if got, _ := st.placeOf(nil, "b"); got != providers.ClassIncluded || src.asked != asked {
+	if got, _, _ := st.placeOf(nil, "b", now); got != providers.ClassIncluded || src.asked != asked {
 		t.Fatal("a folder placed twice in one step")
 	}
 	src.err = providers.ErrThrottled
-	if _, err := st.placeOf(nil, "c"); !errors.Is(err, providers.ErrThrottled) {
+	if _, _, err := st.placeOf(nil, "c", now); !errors.Is(err, providers.ErrThrottled) {
 		t.Fatalf("a failed read: %v", err)
 	}
+	src.err = nil
 	st.list = &providers.FolderList{}
-	if got, _ := st.placeOf(nil, "d"); got != providers.ClassUnknown {
+	if got, _, _ := st.placeOf(nil, "d", now); got != providers.ClassUnknown {
 		t.Fatal("no root, but placed")
+	}
+	st.list = list
+	// S2: a kept link admits within KeepFor; refusing, or a removal, needs
+	// links read at or after when the unit began, and reads them again.
+	st.e.clock.(*manualClock).Sleep(context.Background(), 30*time.Second)
+	later := st.e.now()
+	asked = src.asked
+	if got, settled, _ := st.placeOf(nil, "b", later); got != providers.ClassIncluded || !settled || src.asked != asked {
+		t.Fatalf("a kept link did not admit: %d %v", got, settled)
+	}
+	asked = src.asked
+	if got, settled, _ := st.readPlace(nil, "b", later); got != providers.ClassIncluded || !settled || src.asked != asked+3 {
+		t.Fatalf("a removal on kept links: %d %v, %d reads", got, settled, src.asked-asked)
+	}
+	asked = src.asked
+	if got, settled, _ := st.placeOf(nil, "rules", later); got != providers.ClassExcluded || !settled || src.asked != asked+1 {
+		t.Fatalf("a refusal on a kept link: %d %v, %d reads", got, settled, src.asked-asked)
 	}
 	// A turn's source without Parent.
 	ts := &turnSource{Source: stubSource{}, t: newTurns(true, true), side: sidePass}
@@ -983,9 +1002,13 @@ func TestTheCountsAreTheClaims(t *testing.T) {
 	if err := st.walkTally(); err != nil || st.sync.Tally != nil {
 		t.Fatalf("a walk while importing: %v", err)
 	}
+	// A failed page fails nothing: the walk rests a poll (S3).
 	st.sync.Phase = PhaseSyncing
-	if err := st.walkTally(); !errors.Is(err, sentinel) {
-		t.Fatalf("a failed page: %v", err)
+	if err := st.walkTally(); err != nil || st.e.counts["tally_rested"] != 1 {
+		t.Fatalf("a failed page: %v, counts %v", err, st.e.counts)
+	}
+	if err := st.walkTally(); err != nil || st.e.counts["tally_rested"] != 1 {
+		t.Fatalf("read again while resting: %v, counts %v", err, st.e.counts)
 	}
 	st.sync = nil
 	if err := st.walkTally(); err != nil {
@@ -1110,21 +1133,35 @@ func TestOldEpoch(t *testing.T) {
 	}
 	cached, err := st.readFold(h)
 	must(t, err)
-	cached.c.BackfillDone, cached.c.EnumeratedAt = true, now
+	cached.c.BackfillDone, cached.c.EnumBegan = true, now
 	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateDelete {
 		t.Errorf("enumeration done: %d", fate)
 	}
-	// Dated past the enumeration's time (ahead of it then): refused by it,
-	// so kept; and a cursor that does not say when it finished keeps too.
-	cached.c.EnumeratedAt = now.AddDate(0, 0, -3)
+	// S1 of the fifth review: judged by when the enumeration began, less
+	// ClockSkew, not when it ended; a cursor that does not say keeps.
+	cached.c.EnumBegan = now.AddDate(0, 0, -3)
 	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateKeep {
-		t.Errorf("dated after its enumeration: %d", fate)
+		t.Errorf("dated after its enumeration began: %d", fate)
 	}
-	cached.c.EnumeratedAt = time.Time{}
+	cached.c.EnumBegan = now
+	if fate, _ := st.oldEpoch(old(now.Add(-clockSkew/2)), 9); fate != fateKeep {
+		t.Errorf("dated within the skew of its start: %d", fate)
+	}
+	cached.c.EnumBegan = time.Time{}
 	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateKeep {
-		t.Errorf("enumeration time unknown: %d", fate)
+		t.Errorf("enumeration start unknown: %d", fate)
 	}
-	cached.c.EnumeratedAt = now
+	// The retention is judged at its strictest: shorter then, or shorter now.
+	cached.c.EnumBegan, cached.c.EnumRetention = now, 1
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateKeep {
+		t.Errorf("past the retention when it began: %d", fate)
+	}
+	cached.c.EnumRetention, st.box.RetentionDays = 0, 1
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateKeep {
+		t.Errorf("past the retention now: %d", fate)
+	}
+	st.box.RetentionDays = 90
+	cached.c.EnumRetention = 90
 	// R1: the epoch the evidence observed must be the one enumerated: none
 	// observed, or the server moved again during the check, waits.
 	for _, observed := range []uint32{0, 11} {

@@ -3,6 +3,7 @@ package providersync
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
@@ -49,7 +50,7 @@ func (st *step) reconcile() (bool, error) {
 		case c.State == mailboxes.ClaimStored && c.ReconciledIn == nonce:
 			// Checked by this reconciliation already, unchanged since.
 		default:
-			ws = append(ws, &work{o: c.Occurrence, op: opCheck, pass: passReconcile, nonce: nonce})
+			ws = append(ws, &work{o: c.Occurrence, op: opCheck, pass: passReconcile, nonce: nonce, since: r.StartedAt})
 		}
 	}
 	if err := st.decideBatch(ws); err != nil {
@@ -368,71 +369,131 @@ func (st *step) refreshWalk() error {
 	return nil
 }
 
-// placeOf places a Graph message's parent read in this step: with a walk
-// that spans steps, each of its ancestors is read again now, up to an
-// excluded well-known folder of this step's lookups (excluded) or the root
-// (included); a folder gone, a chain past MaxFolderDepth or the root itself
-// is unknown. Once a step a folder; with a whole listing, classOf.
-func (st *step) placeOf(w *work, folder string) (providers.Class, error) {
-	// A folder's place this enclave read in an earlier step, within
-	// KeepFor: the first half of the ancestry, which the parent read
-	// after the body completes (H7). Only a place that admits is kept, so
-	// a kept place never refuses: an exclusion, and a removal, is always
-	// read in the step that writes it (the fourth review of #310, R2).
-	st.e.mu.Lock()
-	kp, kept := st.e.keptPlaces[st.id()+"\x00"+folder]
-	st.e.mu.Unlock()
-	if kept && kp.class == providers.ClassIncluded && st.e.now().Sub(kp.at) < KeepFor {
-		return kp.class, nil
-	}
-	return st.readPlace(w, folder)
+// A folder's place is its ancestry, link by link: each link a folder's
+// parent as a step of this enclave read it, and when, kept for KeepFor, so
+// every step that reads one moves the walk forward, at any pace (the fifth
+// review of #310, S2). A link's read time says what it may decide:
+//
+//   - to admit, links within KeepFor (placeOf): a kept link only admits;
+//   - to refuse for place, or to pass over additions (placeOf), only links
+//     read at or after since, when the unit being decided began;
+//   - to remove a published copy (readPlace), only links read after the
+//     checking write of this step.
+//
+// A folder moved after its link was read is a change of the walk's
+// listing, read again by discovery, and of the folder's own delta.
+
+// placeOf places a Graph folder to admit, or refuse, what the unit that
+// began at since decides; settled says the class may be acted on, false
+// when the step's time ended first (its links stay for the next).
+func (st *step) placeOf(w *work, folder string, since time.Time) (providers.Class, bool, error) {
+	return st.ancestry(w, folder, since, false)
 }
 
-// readPlace is a folder's place read in this step: its ancestry, each
-// parent read now, up to a well-known folder or the root.
-func (st *step) readPlace(w *work, folder string) (providers.Class, error) {
+// readPlace places a Graph folder with links read at or after since only,
+// in this step (the handoff of a copy's watcher, a removal).
+func (st *step) readPlace(w *work, folder string, since time.Time) (providers.Class, bool, error) {
+	return st.ancestry(w, folder, since, true)
+}
+
+// sinceOf is when w's unit began: its unit's start, else its claim write
+// in this step, else now.
+func (st *step) sinceOf(w *work) time.Time {
+	switch {
+	case w != nil && !w.since.IsZero():
+		return w.since
+	case w != nil && !w.openedAt.IsZero():
+		return w.openedAt
+	}
+	return st.e.now()
+}
+
+// linkOf is a folder's parent read within KeepFor; "" when it was gone.
+func (st *step) linkOf(folder string) (keptPlace, bool) {
+	st.e.mu.Lock()
+	defer st.e.mu.Unlock()
+	l, ok := st.e.keptLinks[st.id()+"\x00"+folder]
+	return l, ok && st.e.now().Sub(l.at) < KeepFor
+}
+
+// callFits says another provider call fits in the step before StepCutoff,
+// at the pace its calls take.
+func (st *step) callFits() bool {
+	if st.alive() != nil {
+		return false
+	}
+	per := time.Duration(0)
+	if st.budget != nil {
+		per = st.budget.perCall()
+	}
+	return st.ctx.left()-StepCutoff >= per
+}
+
+// ancestry follows folder's links up to an excluded well-known folder of
+// this step's lookups (excluded) or the root (included); a folder gone, a
+// chain past MaxFolderDepth or the root itself is unknown. Links missing,
+// or too old for the answer they give, are read now while a call fits.
+func (st *step) ancestry(w *work, folder string, since time.Time, strict bool) (providers.Class, bool, error) {
 	fw, ok := st.source(w).(interface {
 		Parent(ctx context.Context, id string) (string, error)
 	})
 	st.mu.Lock()
-	places, list := st.places, st.list
-	c, known := places[folder]
+	listed, list := st.places != nil, st.list
 	st.mu.Unlock()
-	if !ok || places == nil || list == nil {
-		return st.classOf(folder), nil
+	if !ok || !listed || list == nil {
+		return st.classOf(folder), true, nil
 	}
-	if known {
-		return c, nil
-	}
-	pk := st.id() + "\x00" + folder
 	root := list.Root()
-	class := providers.ClassUnknown
-	cur := folder
-	for depth := 0; depth <= providers.MaxFolderDepth && root != ""; depth++ {
-		if list.WellKnownOf(cur) != "" {
-			class = providers.ClassExcluded
-			break
-		}
-		if cur == root {
-			if depth > 0 {
-				class = providers.ClassIncluded
+	// walk follows the links; fresh: only links read at or after since.
+	walk := func(fresh bool) (class providers.Class, oldest time.Time, missing string) {
+		cur := folder
+		for depth := 0; depth <= providers.MaxFolderDepth && root != ""; depth++ {
+			if list.WellKnownOf(cur) != "" {
+				return providers.ClassExcluded, oldest, ""
 			}
-			break
+			if cur == root {
+				if depth > 0 {
+					return providers.ClassIncluded, oldest, ""
+				}
+				return providers.ClassUnknown, oldest, ""
+			}
+			l, ok := st.linkOf(cur)
+			if !ok || fresh && l.at.Before(since) {
+				return providers.ClassUnknown, oldest, cur
+			}
+			if oldest.IsZero() || l.at.Before(oldest) {
+				oldest = l.at
+			}
+			if l.value == "" {
+				return providers.ClassUnknown, oldest, ""
+			}
+			cur = l.value
 		}
-		p, err := fw.Parent(st.ctx, cur)
+		return providers.ClassUnknown, oldest, ""
+	}
+	for range 2 * (providers.MaxFolderDepth + 2) {
+		class, oldest, missing := walk(strict)
+		if missing == "" && (class == providers.ClassIncluded || oldest.IsZero() || !oldest.Before(since)) {
+			return class, true, nil
+		}
+		if missing == "" {
+			// Kept links that do not admit, read before since: read again.
+			if class, _, missing = walk(true); missing == "" {
+				return class, true, nil
+			}
+		}
+		if !st.callFits() {
+			st.e.count("place_unsettled")
+			return providers.ClassUnknown, false, nil
+		}
+		p, err := fw.Parent(st.ctx, missing)
 		if errors.Is(err, providers.ErrNotFound) {
-			break
+			p, err = "", nil
 		}
 		if err != nil {
-			return providers.ClassUnknown, err
+			return providers.ClassUnknown, false, err
 		}
-		cur = p
+		keepIn(st.e, &st.e.keptLinks, st.id()+"\x00"+missing, keptPlace{value: p, at: st.e.now()})
 	}
-	st.mu.Lock()
-	st.places[folder] = class
-	st.mu.Unlock()
-	if class == providers.ClassIncluded {
-		keepIn(st.e, &st.e.keptPlaces, pk, keptPlace{class: class, at: st.e.now()})
-	}
-	return class, nil
+	return providers.ClassUnknown, false, nil
 }

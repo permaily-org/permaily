@@ -132,7 +132,8 @@ func (st *step) reincludeIMAP() error {
 		if fe.c == nil {
 			continue
 		}
-		fe.c.BaselineUIDNext, fe.c.Backlog, fe.c.BackfillDone, fe.c.EnumeratedAt = fe.c.UIDNext, 0, fe.c.UIDNext <= 1, st.e.now()
+		fe.c.BaselineUIDNext, fe.c.Backlog, fe.c.BackfillDone = fe.c.UIDNext, 0, fe.c.UIDNext <= 1
+		fe.c.EnumBegan, fe.c.EnumRetention = st.e.now(), st.box.RetentionDays
 		fe.dirty = true
 	}
 	st.reincluded = nil
@@ -285,7 +286,7 @@ func (st *step) imapBackfill(fe *foldEntry) (done, effected bool, err error) {
 		}
 	}
 	if page.Done {
-		fe.c.BackfillDone, fe.c.EnumeratedAt = true, st.e.now()
+		fe.c.BackfillDone = true
 		fe.dirty = true
 		return true, len(page.Units) > 0, nil
 	}
@@ -353,10 +354,8 @@ func (st *step) imapReset(fe *foldEntry) error {
 	if err := st.writeSync(); err != nil {
 		return err
 	}
-	fe.c = &FolderCursor{V: 1, Name: fe.c.Name, UIDValidity: base.UIDValidity, BaselineUIDNext: base.UIDNext, UIDNext: base.UIDNext, HighestModSeq: base.ModSeq, BackfillDone: base.UIDNext <= 1, Reset: true}
-	if fe.c.BackfillDone {
-		fe.c.EnumeratedAt = st.e.now()
-	}
+	fe.c = &FolderCursor{V: 1, Name: fe.c.Name, UIDValidity: base.UIDValidity, BaselineUIDNext: base.UIDNext, UIDNext: base.UIDNext, HighestModSeq: base.ModSeq, BackfillDone: base.UIDNext <= 1, Reset: true,
+		EnumBegan: st.e.now(), EnumRetention: st.box.RetentionDays}
 	return st.writeFold(fe)
 }
 

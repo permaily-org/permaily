@@ -163,7 +163,7 @@ var simPinned = []struct {
 		// refused by its new epoch's enumeration while its date was still
 		// ahead; days later the old epoch's copy was judged by today's
 		// clock and deleted, its only copy. oldEpoch judges as the
-		// enumeration did (EnumeratedAt).
+		// enumeration did (EnumBegan).
 		name: "an old epoch's copy the enumeration refused as dated ahead is kept", defect: "D14", want: "",
 		script: generate(503, contracts.MailboxIMAP, 30),
 	},

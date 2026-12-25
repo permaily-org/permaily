@@ -89,6 +89,11 @@ type work struct {
 	// listing places the message's parent.
 	waited   bool
 	unplaced bool
+	// since is when its unit began (its unit's start, a reconciliation's),
+	// openedAt when its claim write in this step was done: what a link of
+	// a folder's ancestry must be read after to refuse, or remove (S2).
+	since    time.Time
+	openedAt time.Time
 }
 
 // source is the Source w's reads go through.
@@ -194,12 +199,12 @@ func (st *step) acquire(w *work) error {
 			continue
 		case mailboxes.AcquiredCheck:
 			w.op = opCheck
-			w.opened = true
+			w.opened, w.openedAt = true, st.e.now()
 			return nil
 		}
 		// New, fresh or stale: an import's reads are owed.
 		w.op = opImport
-		w.opened = true
+		w.opened, w.openedAt = true, st.e.now()
 		return nil
 	}
 	return errWait
@@ -228,7 +233,7 @@ func (st *step) checking(w *work) error {
 	st.mu.Lock()
 	st.effects++
 	st.mu.Unlock()
-	w.opened = true
+	w.opened, w.openedAt = true, st.e.now()
 	return nil
 }
 
@@ -367,24 +372,16 @@ func (st *step) notFoundAtImport(w *work, ev *providers.Evidence) error {
 
 // graphParent reads a Graph message's parentFolderId now and places it
 // with this step's listing.
-func (st *step) graphParent(w *work) (providers.Evidence, providers.Class, error) {
+func (st *step) graphParent(w *work) (providers.Evidence, providers.Class, bool, error) {
 	ev, err := st.evidence(w, providers.Scope{Kind: st.kind, Folder: st.scopeFolder(w.o)}, w.o)
 	if err != nil {
-		return ev, providers.ClassUnknown, err
+		return ev, providers.ClassUnknown, false, err
 	}
 	if ev.Fact != providers.FactPresent {
-		return ev, providers.ClassUnknown, nil
+		return ev, providers.ClassUnknown, true, nil
 	}
-	c, err := st.placeOf(w, ev.Parent)
-	return ev, c, err
-}
-
-// placeKept says a folder's place is kept from an earlier step (H7).
-func (st *step) placeKept(folder string) bool {
-	st.e.mu.Lock()
-	defer st.e.mu.Unlock()
-	kp, ok := st.e.keptPlaces[st.id()+"\x00"+folder]
-	return ok && st.e.now().Sub(kp.at) < KeepFor
+	c, settled, err := st.placeOf(w, ev.Parent, st.sinceOf(w))
+	return ev, c, settled, err
 }
 
 // keptParent is a message's parent an earlier step of this enclave read
@@ -394,6 +391,54 @@ func (st *step) keptParent(w *work) (string, bool) {
 	defer st.e.mu.Unlock()
 	kp, ok := st.e.keptParents[st.id()+"\x00"+w.o.ID]
 	return kp.value, ok && st.e.now().Sub(kp.at) < KeepFor
+}
+
+// keepParent keeps a message's parent read now for the next step (H7).
+func (st *step) keepParent(w *work, parent string) {
+	keepIn(st.e, &st.e.keptParents, st.id()+"\x00"+w.o.ID, keptPlace{value: parent, at: st.e.now()})
+}
+
+// placeFirst reads before the body, at a slow Graph's pace, what placing
+// the message's parent needs: the parent, then each link of its ancestry
+// not kept, each kept as it is read, so every step moves it forward. The
+// body is read once the place is settled and the body and the parent after
+// it fit in the step; otherwise the import waits (H7; the fifth review of
+// #310, S2: a chain at MaxFolderDepth at 24 seconds a call).
+func (st *step) placeFirst(w *work, per time.Duration) error {
+	fits := func(n int) bool { return st.ctx.left()-StepCutoff >= time.Duration(n)*per }
+	parent, kept := st.keptParent(w)
+	if !kept {
+		if fits(3) {
+			// The body, the parent after it and its place, as usual.
+			return nil
+		}
+		if !fits(1) {
+			st.e.count("import_deferred")
+			return errWait
+		}
+		ev, err := st.evidence(w, providers.Scope{Kind: st.kind, Folder: st.scopeFolder(w.o)}, w.o)
+		if err != nil {
+			return err
+		}
+		if ev.Fact == providers.FactNotFound {
+			return st.notFoundAtImport(w, &ev)
+		}
+		if ev.Fact != providers.FactPresent {
+			st.e.count("import_deferred")
+			return errWait
+		}
+		parent = ev.Parent
+		st.keepParent(w, parent)
+	}
+	_, settled, err := st.placeOf(w, parent, st.sinceOf(w))
+	if err != nil {
+		return err
+	}
+	if !settled || !fits(2) {
+		st.e.count("import_deferred")
+		return errWait
+	}
+	return nil
 }
 
 // classOf places a Graph folder with this step's listing.
@@ -418,26 +463,15 @@ func (st *step) fetch(w *work) error {
 		// refusal, never left importing over its staged parts (D6).
 		return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 	}
-	if st.kind == contracts.MailboxOutlook {
+	if st.kind == contracts.MailboxOutlook && st.budget != nil {
 		// A body and the parent after it, at the pace this step's calls
 		// take, must end inside the step: otherwise the step reads now what
-		// the next can keep (the parent and its place) and the import waits
-		// for it, rather than being cut and starting over (H7).
-		// The calls it needs: the body, the parent after it, and the
-		// parent's place unless an earlier step kept it.
-		need := time.Duration(3)
-		if parent, ok := st.keptParent(w); ok && st.placeKept(parent) {
-			need = 2
-		}
-		if per := st.budget.perCall(); per > 0 && st.ctx.left()-StepCutoff < need*per {
-			if _, ok := st.keptParent(w); !ok && st.ctx.left()-StepCutoff >= 2*per {
-				// The first half now: the parent and its place.
-				if ev, _, err := st.graphParent(w); err == nil && ev.Fact == providers.FactPresent {
-					keepIn(st.e, &st.e.keptParents, st.id()+"\x00"+w.o.ID, keptPlace{value: ev.Parent, at: st.e.now()})
-				}
+		// the next can keep (the parent and its ancestry's links) and the
+		// import waits for it, rather than being cut and starting over (H7).
+		if per := st.budget.perCall(); per > 0 {
+			if err := st.placeFirst(w, per); err != nil {
+				return err
 			}
-			st.e.count("import_deferred")
-			return errWait
 		}
 	}
 	if w.adm.graphLive {
@@ -447,23 +481,28 @@ func (st *step) fetch(w *work) error {
 		var ev providers.Evidence
 		var class providers.Class
 		var err error
-		kept := false
+		kept, settled := false, true
 		if parent, ok := st.keptParent(w); ok {
 			// Kept, a parent only spares the read when it places the
 			// message included: anything else is read again now, since
 			// only fresh evidence decides an exclusion (and, for a stale
 			// takeover, a deletion).
-			if c, perr := st.placeOf(w, parent); perr == nil && c == providers.ClassIncluded {
+			if c, ok, perr := st.placeOf(w, parent, st.sinceOf(w)); perr == nil && ok && c == providers.ClassIncluded {
 				ev, class, kept = providers.Evidence{Occurrence: w.o, Fact: providers.FactPresent, Parent: parent}, c, true
 			}
 		}
 		if !kept {
-			ev, class, err = st.graphParent(w)
+			ev, class, settled, err = st.graphParent(w)
 		}
 		if err != nil {
 			return err
 		}
 		switch {
+		case !settled:
+			// Its place not read to its end in the step's time: the parent
+			// is kept, with the links read, and the import waits (S2).
+			st.keepParent(w, ev.Parent)
+			return errWait
 		case ev.Fact == providers.FactNotFound:
 			return st.notFoundAtImport(w, &ev)
 		case class == providers.ClassExcluded && st.gone(ev):
@@ -506,12 +545,18 @@ func (st *step) fetch(w *work) error {
 	evidence := st.kind == contracts.MailboxGmail
 	if st.kind == contracts.MailboxOutlook {
 		// The parent after the body and before Store.
-		ev, c, err := st.graphParent(w)
+		ev, c, settled, err := st.graphParent(w)
 		if err != nil {
 			return err
 		}
 		if ev.Fact == providers.FactNotFound {
 			return st.notFoundAtImport(w, &ev)
+		}
+		if !settled {
+			// Its place not read to its end in the step's time: the next
+			// step starts from the parent and the links read (S2).
+			st.keepParent(w, ev.Parent)
+			return errWait
 		}
 		class, date, evidence = c, w.adm.date, st.gone(ev)
 		if date.IsZero() && !w.adm.listed {
@@ -836,10 +881,17 @@ func (st *step) oldEpoch(c *mailboxes.ProviderClaim, observed uint32) (int, erro
 	// during the check, the fourth review of #310, R1), an enumeration
 	// under way (H1).
 	if observed != 0 && fe.c != nil && fe.c.UIDValidity == observed && fe.c.Reset && fe.c.BackfillDone {
-		if fe.c.EnumeratedAt.IsZero() || c.Date.After(fe.c.EnumeratedAt.Add(clockSkew)) {
-			// Dated past the enumeration's own time, it was refused then,
-			// and no copy will come: the old one is kept (found by the
-			// simulation: a message dated ahead lost its only copy).
+		// Every page of that enumeration admitted the message only if it
+		// was dated no later than the enumeration's start, less ClockSkew
+		// (the upper bound only grows), and within the shorter of the
+		// retention then and now, judged now (the lower bound only rises).
+		// Anything else may have been refused by a page, and no copy will
+		// come: the old one is kept (D14; the fifth review of #310, S1).
+		retention := st.box.RetentionDays
+		if fe.c.EnumRetention > 0 && fe.c.EnumRetention < retention {
+			retention = fe.c.EnumRetention
+		}
+		if fe.c.EnumBegan.IsZero() || c.Date.After(fe.c.EnumBegan.Add(-clockSkew)) || c.Date.Before(st.e.now().AddDate(0, 0, -retention)) {
 			return fateKeep, nil
 		}
 		return fateDelete, nil
@@ -980,7 +1032,7 @@ func (st *step) liveFolder(w *work, folder string) (bool, error) {
 	// The handoff removes the copy's watcher: decided on the folder's
 	// place read in this step, never a kept one or the walk's listing
 	// (R2's rule; found by the simulation once Graph's walk was played).
-	if c, err := st.readPlace(w, folder); err != nil || c != providers.ClassIncluded {
+	if c, settled, err := st.readPlace(w, folder, st.sinceOf(&work{openedAt: w.openedAt})); err != nil || !settled || c != providers.ClassIncluded {
 		return false, err
 	}
 	h := st.folderHMAC(folder)
