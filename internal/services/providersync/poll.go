@@ -50,6 +50,11 @@ type pollState struct {
 	settled    map[string]bool
 	walkShared bool
 	debtsRead  bool
+	// reconcileShared: the poll gave an owed reconciliation its turn
+	// before the folders' rotation.
+	reconcileShared bool
+	// liveRead are the IMAP folders whose live this poll read to its end.
+	liveRead map[string]bool
 	// folds are the fold# entries as this poll last read or wrote them,
 	// their plain text at their version: a later step of the poll reads
 	// them here, not from the store (the lease makes the poll their one

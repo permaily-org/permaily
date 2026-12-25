@@ -97,6 +97,15 @@ func (st *step) runGraph() (bool, error) {
 			return false, err
 		}
 	}
+	if !st.ps.reconcileShared && st.list != nil && st.mayStart() {
+		// The reconciliation's share, once a poll, before the deltas: at
+		// a slow pace the deltas take every step of a poll, and one owed
+		// would never end (the fifth review of #310, the slow lives).
+		st.ps.reconcileShared = true
+		if _, err := st.graphReconcile(); err != nil {
+			return false, err
+		}
+	}
 	more, effected, err := st.graphRotation()
 	if err != nil {
 		return false, err
@@ -120,17 +129,11 @@ func (st *step) runGraph() (bool, error) {
 		return true, err
 	}
 	if !effected {
-		m, err := st.reconcile()
+		m, err := st.graphReconcile()
 		if err != nil {
 			return false, err
 		}
 		more = more || m
-		if st.reconciled {
-			if err := st.dropGoneFolders(); err != nil {
-				return false, err
-			}
-			st.reconciledResets(st.reconciledNonce)
-		}
 	}
 	if err := st.refreshWalk(); err != nil {
 		return false, err
@@ -149,6 +152,20 @@ func (st *step) runGraph() (bool, error) {
 	st.mu.Unlock()
 	st.maybeEndPhase(enumerated)
 	return more || effected, nil
+}
+
+// graphReconcile is a turn of the reconciliation, and once it completes
+// the folders it retires and the debts it paid.
+func (st *step) graphReconcile() (bool, error) {
+	more, err := st.reconcile()
+	if err != nil || !st.reconciled {
+		return more, err
+	}
+	if err := st.dropGoneFolders(); err != nil {
+		return false, err
+	}
+	st.reconciledResets(st.reconciledNonce)
+	return more, nil
 }
 
 // graphFolders brings sync.folders up to this step's listing (folders new

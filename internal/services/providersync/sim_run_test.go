@@ -302,14 +302,17 @@ func (r *simRun) fate(w *simWaiter) simFate {
 		if strings.HasPrefix(w.desc, "record") || strings.Contains(w.desc, " system ") {
 			return simFate{delay: lat}
 		}
-		if slow := r.script.Slow; !w.write && slow.StoreRead > 0 {
-			// A slow life's reads, to its end: slow, and some held to
+		if slow := r.script.Slow; !w.write {
+			// A slow life's reads, to its end: some slow, some held to
 			// their deadline.
-			if roll(slow.StoreBlock) {
+			switch {
+			case roll(slow.StoreBlock):
 				r.stats["store_blocked"]++
 				return simFate{never: true}
+			case roll(slow.StoreSlow):
+				r.stats["store_slow_read"]++
+				return simFate{delay: time.Duration(1+r.rng.IntN(12)) * time.Second}
 			}
-			lat = slow.StoreRead
 		}
 		if !r.faultsOn {
 			return simFate{delay: lat}

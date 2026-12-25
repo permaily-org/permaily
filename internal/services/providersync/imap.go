@@ -2,6 +2,7 @@ package providersync
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -51,6 +52,16 @@ func (st *step) runIMAP() (bool, error) {
 	// backlog included, so no folder's backlog holds the others (F10); a
 	// folder is settled for this poll once a visit leaves it nothing to do
 	// (or waiting), and a poll settles at most FoldersPerPoll of them.
+	if !st.ps.reconcileShared && st.mayStart() {
+		// The reconciliation's share, once a poll, before the rotation:
+		// at a slow pace the folders' turns take every step of a poll, and
+		// one owed would never end (the fifth review of #310, the slow
+		// lives).
+		st.ps.reconcileShared = true
+		if _, err := st.reconcile(); err != nil {
+			return false, err
+		}
+	}
 	most := min(FoldersPerPoll, len(st.sync.Folders))
 	if st.ps.settled == nil {
 		st.ps.settled = map[string]bool{}
@@ -76,6 +87,11 @@ func (st *step) runIMAP() (bool, error) {
 		done, effected, err := st.imapVisit(f)
 		if err != nil {
 			return false, err
+		}
+		if st.cut && !done {
+			// The step's time ended in the visit: the folder's turn comes
+			// again in the poll's next step, not settled.
+			return true, nil
 		}
 		if done || !effected {
 			st.ps.settled[f.Folder] = true
@@ -167,9 +183,19 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 		fe.dirty = true
 	}
 	if f.Included {
-		done, effected, err := st.imapLive(fe)
-		if err != nil || effected || !done {
-			return done, effected, err
+		if !st.ps.liveRead[f.Folder] {
+			// Once read to its end, a folder's live is not read again in
+			// the poll, so a later turn's call goes to its backfill: at a
+			// slow server's pace a step has room for its session and one
+			// call more (the fifth review of #310, the slow lives).
+			done, effected, err := st.imapLive(fe)
+			if err != nil || effected || !done {
+				return done, effected, err
+			}
+			if st.ps.liveRead == nil {
+				st.ps.liveRead = map[string]bool{}
+			}
+			st.ps.liveRead[f.Folder] = true
 		}
 		if !fe.c.BackfillDone {
 			done, effected, err := st.imapBackfill(fe)
@@ -194,7 +220,11 @@ func (st *step) imapLive(fe *foldEntry) (done, effected bool, err error) {
 		}
 		limit := st.e.imapLimit(key)
 		scope := providers.Scope{Kind: contracts.MailboxIMAP, Folder: fe.c.Name}
-		page, err := st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: providers.Position{UIDValidity: fe.c.UIDValidity, UIDNext: fe.c.UIDNext}, Limit: limit})
+		from := providers.Position{UIDValidity: fe.c.UIDValidity, UIDNext: fe.c.UIDNext}
+		pk := key + "\x00live"
+		page, err := st.imapPage(pk, false, from, func() (providers.Page, error) {
+			return st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: from, Limit: limit})
+		})
 		switch {
 		case errors.Is(err, providers.ErrReset):
 			return false, true, st.imapReset(fe)
@@ -220,6 +250,7 @@ func (st *step) imapLive(fe *foldEntry) (done, effected bool, err error) {
 			}
 			fe.c.UIDNext, fe.c.Unit = max(fe.c.UIDNext, page.Next.UIDNext), nil
 			fe.dirty = true
+			st.e.dropPage(pk)
 			if res.effects {
 				return false, true, nil
 			}
@@ -245,6 +276,47 @@ func (st *step) imapLive(fe *foldEntry) (done, effected bool, err error) {
 	}
 }
 
+// imapPage is a folder's slice from a position: the one this enclave kept
+// from that very position, within KeepFor, when every change of it is
+// included (a kept value only admits), else read now, and kept while a
+// unit of it is pending. At a slow server's pace a step has room for its
+// session and one call more, so a slice read in one step is worked on in
+// the next, a message's body a step (the fifth review of #310, the
+// simulation's slow lives; Graph's kept pages, H7, for IMAP).
+func (st *step) imapPage(k string, enumerate bool, from providers.Position, read func() (providers.Page, error)) (providers.Page, error) {
+	pos := fmt.Sprintf("%d:%d", from.UIDValidity, from.UIDNext)
+	if kp, ok := st.e.keptPageOf(k); ok && kp.round == enumerate && kp.link == pos && allIncluded(kp.page) {
+		st.e.count("page_kept")
+		return kp.page, nil
+	}
+	page, err := read()
+	if err != nil {
+		return page, err
+	}
+	n := 0
+	for _, u := range page.Units {
+		n += len(u.Changes)
+	}
+	if n > 0 && n <= keptPageChanges {
+		st.e.keepPage(k, keptPage{round: enumerate, link: pos, page: page, at: st.e.now()})
+	} else {
+		st.e.dropPage(k)
+	}
+	return page, nil
+}
+
+// allIncluded says every change of a page was read in an included place.
+func allIncluded(p providers.Page) bool {
+	for _, u := range p.Units {
+		for _, ch := range u.Changes {
+			if ch.Class != providers.ClassIncluded {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // imapBackfill reads one slice of a folder's history below its baseline,
 // admitted by date.
 func (st *step) imapBackfill(fe *foldEntry) (done, effected bool, err error) {
@@ -254,9 +326,13 @@ func (st *step) imapBackfill(fe *foldEntry) (done, effected bool, err error) {
 	key := st.id() + "\x00" + fe.key
 	limit := st.e.imapLimit(key)
 	scope := providers.Scope{Kind: contracts.MailboxIMAP, Folder: fe.c.Name}
-	st.budget.importMode(true)
-	page, err := st.src.Enumerate(st.ctx, providers.EnumerateRequest{Scope: scope, From: providers.Position{UIDValidity: fe.c.UIDValidity, UIDNext: max(fe.c.Backlog, 1)}, Below: fe.c.BaselineUIDNext, Limit: limit})
-	st.budget.importMode(false)
+	from := providers.Position{UIDValidity: fe.c.UIDValidity, UIDNext: max(fe.c.Backlog, 1)}
+	pk := key + "\x00enumerate"
+	page, err := st.imapPage(pk, true, from, func() (providers.Page, error) {
+		st.budget.importMode(true)
+		defer st.budget.importMode(false)
+		return st.src.Enumerate(st.ctx, providers.EnumerateRequest{Scope: scope, From: from, Below: fe.c.BaselineUIDNext, Limit: limit})
+	})
 	switch {
 	case errors.Is(err, providers.ErrReset):
 		return false, true, st.imapReset(fe)
@@ -287,6 +363,7 @@ func (st *step) imapBackfill(fe *foldEntry) (done, effected bool, err error) {
 		}
 		fe.c.Backlog, fe.c.Unit = min(max(fe.c.Backlog, page.Next.UIDNext), fe.c.BaselineUIDNext), nil
 		fe.dirty = true
+		st.e.dropPage(pk)
 		if res.effects && !page.Done {
 			return false, true, nil
 		}

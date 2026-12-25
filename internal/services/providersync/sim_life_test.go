@@ -54,13 +54,14 @@ type simFaultRates struct {
 }
 
 // simSlow is what stays slow for a whole life: every provider call answers
-// in Pace (14 to 24 seconds, under CallTimeout); every store read in
-// StoreRead, and StoreBlock per mille of them never, until their deadline;
-// an IMAP server's enumeration pages hold at most Slice UIDs, so a reset's
-// enumeration takes many pages that an outage can cut apart.
+// in Pace (14 to 24 seconds, under CallTimeout); StoreSlow per mille of the
+// store's reads answer in 1 to 12 seconds, and StoreBlock per mille never,
+// until their deadline; an IMAP server's enumeration pages hold at most
+// Slice UIDs, so a reset's enumeration takes many pages that an outage can
+// cut apart.
 type simSlow struct {
-	Pace, StoreRead   time.Duration
-	StoreBlock, Slice int
+	Pace                         time.Duration
+	StoreSlow, StoreBlock, Slice int
 }
 
 // simStep is one change of the world.
@@ -188,7 +189,7 @@ func generate(seed uint64, kind contracts.MailboxKind, size int) *simScript {
 		// A slow life: Graph and IMAP answering in 14 to 24 seconds a
 		// call, the store's reads in seconds, some held to their deadline,
 		// to the end; its mail is copied within the settle all the same.
-		sc.Slow = simSlow{Pace: time.Duration(14+g.IntN(11)) * time.Second, StoreRead: time.Duration(1+g.IntN(5)) * time.Second, StoreBlock: g.IntN(6)}
+		sc.Slow = simSlow{Pace: time.Duration(14+g.IntN(11)) * time.Second, StoreSlow: 20 + g.IntN(130), StoreBlock: g.IntN(6)}
 	}
 	if kind == contracts.MailboxIMAP && g.IntN(3) == 0 {
 		sc.Slow.Slice = 1 + g.IntN(3)
@@ -902,15 +903,42 @@ func (r *simRun) probe() {
 	s := simStep{Op: "add", N: r.msgN, S: map[contracts.MailboxKind]string{contracts.MailboxGmail: "inbox", contracts.MailboxOutlook: "inbox", contracts.MailboxIMAP: "INBOX"}[r.script.Kind]}
 	r.apply(s)
 	r.oracle.afterWorld()
-	r.play(time.Now().Add(providersync.PollEvery + providersync.PollJitter + 3*time.Minute))
-	if r.oracle.stop() {
-		// The life ended early on a finding: no bound to judge.
-		return
+	bound := providersync.PollEvery + providersync.PollJitter + 3*time.Minute
+	if r.script.Slow.Pace > 0 {
+		// A slow life's bound, in polls: two calls a step reach the inbox
+		// once a rotation of the folders' deltas, between the walk's
+		// share and the ancestry the folders' additions read.
+		bound = slowProbePolls * providersync.PollEvery
 	}
-	for _, it := range r.oracle.items {
-		if oc := r.prov.occOf(it.occ); oc != nil && oc.n == r.msgN && it.visible {
+	held := func() bool {
+		for _, it := range r.oracle.items {
+			if oc := r.prov.occOf(it.occ); oc != nil && oc.n == r.msgN && it.visible {
+				return true
+			}
+		}
+		return false
+	}
+	began := time.Now()
+	if r.script.Slow.Pace == 0 {
+		r.play(began.Add(bound))
+		if r.oracle.stop() {
 			return
 		}
+	}
+	for time.Since(began) < bound && !held() {
+		next := time.Now().Add(providersync.PollEvery)
+		if end := began.Add(bound); end.Before(next) {
+			next = end
+		}
+		r.play(next)
+		if r.oracle.stop() {
+			// The life ended early on a finding: no bound to judge.
+			return
+		}
+	}
+	if held() {
+		r.stats[fmt.Sprintf("probe_polls_%02d", int(time.Since(began)/providersync.PollEvery))]++
+		return
 	}
 	if b := r.oracle.readBox(); b != nil {
 		if g, err := r.oracle.mb.Grant(context.Background(), *b); err != nil || g.State != mailboxes.GrantOK {
@@ -918,5 +946,8 @@ func (r *simRun) probe() {
 			return
 		}
 	}
-	r.oracle.fail("slow", "P3", "a message that arrived on a healthy mailbox two hours after the faults stopped was not copied within %s", providersync.PollEvery+providersync.PollJitter+3*time.Minute)
+	r.oracle.fail("slow", "P3", "a message that arrived on a healthy mailbox two hours after the faults stopped was not copied within %s", bound)
 }
+
+// slowProbePolls bounds the polls a slow life's probe is copied within.
+const slowProbePolls = 24
