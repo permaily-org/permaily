@@ -289,7 +289,11 @@ func (st *step) markGoneFolders() error {
 			continue
 		}
 		role, isListed := listed[f.Folder]
-		if !isListed && st.caps.NotFoundIsEvidence {
+		if !isListed && st.caps.NotFoundIsEvidence && fe.c.Role != roleGone {
+			if !st.mayStart() {
+				// No call fits: judged by a later step.
+				continue
+			}
 			// A walk that spans steps can miss a folder that moved while
 			// it ran: "not listed" is no absence. The folder is read
 			// directly, and only its own absence retires it (G1).
@@ -298,10 +302,6 @@ func (st *step) markGoneFolders() error {
 				return err
 			}
 			if there {
-				if fe.c.Role == roleGone {
-					fe.c.Role, fe.c.GoneIn = "", ""
-					fe.dirty = true
-				}
 				continue
 			}
 		}
