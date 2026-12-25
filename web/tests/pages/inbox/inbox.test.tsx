@@ -253,6 +253,27 @@ describe('W4: searching', () => {
     await user.type(field, '{Enter}')
     await screen.findByText('Sender 1')
   })
+
+  it('forgets what was ticked when the search is emptied, so Delete takes nothing unseen', async () => {
+    const remove = 'POST /api/v1/mailboxes/mbx_personal/messages/delete'
+    server
+      .signedIn()
+      .on(list, ok({ mailboxes: [personal], limit: 5 }))
+      .on(first, ok({ messages: [summaryOf(1)] }))
+      .on(`${first}&q=x`, ok({ messages: [summaryOf(2)] }))
+      .on(remove, ok({ deleted: 1 }))
+    const { user } = await open('/inbox/mbx_personal')
+    await screen.findByText('Sender 1')
+    const field = screen.getByRole('searchbox', { name: 'Search this mailbox' })
+    await user.type(field, 'x{Enter}')
+    await user.click(await screen.findByRole('checkbox', { name: 'Select Subject 2' }))
+    await user.clear(field)
+    await user.type(field, '{Enter}')
+    await user.click(await screen.findByRole('checkbox', { name: 'Select Subject 1' }))
+    await user.click(screen.getByRole('button', { name: named('Delete 1 selected') }))
+    await screen.findByText('1 message deleted.')
+    expect(server.asked(remove)[0].body).toEqual({ ids: [summaryOf(1).id] })
+  })
 })
 
 describe('W4: deleting', () => {
