@@ -141,3 +141,28 @@ func TestPageBytesCountsEveryString(t *testing.T) {
 		t.Fatalf("pageBytes = %d for a page holding %d bytes of strings in %d fields", got, total, fill)
 	}
 }
+
+// TestAWalkWaitsForAStepWithItsShare: a step left less than its cutoff and
+// the walk's share does not walk, so the walk never takes what the end
+// writes need (the fifth review of #310, S3).
+func TestAWalkWaitsForAStepWithItsShare(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxGmail)
+	clock := st.e.clock.(*manualClock)
+	lists := 0
+	st.e.cfg.Importer = &stubImporter{list: func() ([]mailboxes.ProviderClaim, error) { lists++; return nil, nil }}
+	st.sync.Tally = &Tally{StartedAt: clock.Now()}
+	ctx, cancel := withDeadline(context.Background(), clock, clock.Now().Add(StepCutoff+TallyShare-time.Second))
+	defer cancel()
+	st.ctx = ctx
+	must(t, st.walkTally())
+	if lists != 0 {
+		t.Fatalf("a step without the walk's share listed %d pages", lists)
+	}
+	ctx2, cancel2 := withDeadline(context.Background(), clock, clock.Now().Add(StepCutoff+TallyShare))
+	defer cancel2()
+	st.ctx = ctx2
+	must(t, st.walkTally())
+	if lists == 0 {
+		t.Fatal("a step with the walk's share did not walk")
+	}
+}

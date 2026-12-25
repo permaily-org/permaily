@@ -201,42 +201,31 @@ func (st *step) walkTally() error {
 	// The walk runs under its own context, ended at its share on the
 	// step's clock, so one read that waits never takes the step (the fifth
 	// review of #310, S3); one that fails or outruns it rests the walk.
-	stepCtx := st.ctx
-	wctx, cancel := withDeadline(stepCtx, st.e.clock, st.e.now().Add(TallyShare))
-	st.ctx = wctx
-	defer func() {
-		st.ctx = stepCtx
-		cancel()
-	}()
-	if err := st.walkPages(); err != nil {
+	ctx, cancel := withDeadline(st.ctx, st.e.clock, st.e.now().Add(TallyShare))
+	defer cancel()
+	if err := st.walkPages(ctx); err != nil {
 		keepIn(st.e, &st.e.tallyRest, st.id(), st.e.now())
 		st.e.count("tally_rested")
-		if stepCtx.Err() != nil {
-			return stepCtx.Err()
-		}
-		return nil
+		return st.alive()
 	}
 	return nil
 }
 
-// walkPages reads the walk's pages, under the walk's own context.
-func (st *step) walkPages() error {
+// walkPages reads the walk's pages under ctx, the walk's own.
+func (st *step) walkPages(ctx context.Context) error {
 	st.mu.Lock()
 	s := st.sync
 	st.mu.Unlock()
 	for range TallyPages {
-		if st.ctx.Err() != nil {
+		if ctx.Err() != nil {
 			// Its share spent between two pages: the position read so far
 			// is the end write's (R4).
 			return nil
 		}
-		if err := st.alive(); err != nil {
-			return err
-		}
 		st.mu.Lock()
 		after := s.Tally.After
 		st.mu.Unlock()
-		page, err := st.e.cfg.Importer.List(st.ctx, st.box, "", after, tallyPage)
+		page, err := st.e.cfg.Importer.List(ctx, st.box, "", after, tallyPage)
 		if err != nil {
 			return err
 		}
