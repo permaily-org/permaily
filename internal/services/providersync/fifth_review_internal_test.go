@@ -12,6 +12,7 @@ import (
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/store"
 )
 
 type fifthReviewLiveSource struct {
@@ -218,5 +219,47 @@ func TestGmailsHistoryReadFitsTheStep(t *testing.T) {
 	}
 	if src.calls != 0 {
 		t.Fatalf("a history read of 20 seconds began with 15 left before the cutoff")
+	}
+}
+
+// blockingEntries holds a GetEntry until released, after saying it began.
+type blockingEntries struct {
+	store.Entries
+	began, release chan struct{}
+}
+
+func (b *blockingEntries) GetEntry(ctx context.Context, partition, key string) (*store.Entry, error) {
+	close(b.began)
+	<-b.release
+	return b.Entries.GetEntry(ctx, partition, key)
+}
+
+// TestAFoldReadHoldsNoLock: a fold# read waiting on the store holds no
+// lock of the step, so the other side of a Graph step's turns reads its own
+// meanwhile. Held, a slow read serialized the sides, and in the simulation,
+// where a goroutine waiting on a mutex is not durably blocked, the
+// controller waited for ever (found by the 12,000 lives' hang, the fifth
+// review of #310).
+func TestAFoldReadHoldsNoLock(t *testing.T) {
+	st, mem := boxStep(t, contracts.MailboxOutlook)
+	st.ps = &pollState{}
+	b := &blockingEntries{Entries: mem, began: make(chan struct{}), release: make(chan struct{})}
+	st.e.cfg.Entries = b
+	done := make(chan error, 1)
+	go func() {
+		_, err := st.readFold("00112233445566778899aabbccddeeff")
+		done <- err
+	}()
+	<-b.began
+	locked := st.foldMu.TryLock()
+	if locked {
+		st.foldMu.Unlock()
+	}
+	close(b.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !locked {
+		t.Fatal("a fold# read held the step's lock while it waited on the store")
 	}
 }

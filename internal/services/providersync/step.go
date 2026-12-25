@@ -222,19 +222,24 @@ func (st *step) writeSync() error {
 func foldKey(hmacHex string) string { return mailboxes.KeyFold + hmacHex }
 
 // readFold reads a folder's cursor by its HMAC: a foldEntry with c nil
-// when there is none or it does not open (a loss).
+// when there is none or it does not open (a loss). The step's lock guards
+// its maps, never a store read: the two sides of a Graph step's turns read
+// at once, and one waiting on a slow read must not hold the other (the
+// fifth review of #310). Two reads of one folder at once keep the first.
 func (st *step) readFold(h string) (*foldEntry, error) {
 	st.foldMu.Lock()
-	defer st.foldMu.Unlock()
-	if f, ok := st.folds[h]; ok {
+	f, ok := st.folds[h]
+	t, kept := st.ps.foldText(h)
+	st.foldMu.Unlock()
+	if ok {
 		return f, nil
 	}
 	if err := st.alive(); err != nil {
 		return nil, err
 	}
 	key := foldKey(h)
-	f := &foldEntry{key: key}
-	if t, ok := st.ps.folds[h]; ok {
+	f = &foldEntry{key: key}
+	if kept {
 		// Read or written by an earlier step of this poll.
 		f.version = t.version
 		if t.plain != nil {
@@ -251,7 +256,7 @@ func (st *step) readFold(h string) (*foldEntry, error) {
 			if plain, err := envelope.OpenText(st.box.Box.Key, ent.Value, st.aad(PurposeFold, key)); err == nil {
 				if c, err := UnmarshalFold(plain); err == nil {
 					f.c = c
-					st.ps.keepFold(h, foldText{plain: plain, version: ent.Version})
+					t, kept = foldText{plain: plain, version: ent.Version}, true
 				}
 			}
 			if f.c == nil {
@@ -259,10 +264,18 @@ func (st *step) readFold(h string) (*foldEntry, error) {
 			}
 		}
 	}
+	st.foldMu.Lock()
+	defer st.foldMu.Unlock()
+	if first, ok := st.folds[h]; ok {
+		return first, nil
+	}
 	if st.folds == nil {
 		st.folds = map[string]*foldEntry{}
 	}
 	st.folds[h] = f
+	if kept {
+		st.ps.keepFold(h, t)
+	}
 	return f, nil
 }
 
@@ -305,12 +318,26 @@ func (st *step) writeFold(f *foldEntry) error {
 	ent := &store.Entry{Partition: st.partition(), Key: f.key, Value: sealed, Version: f.version, UpdatedAt: st.e.now()}
 	h := strings.TrimPrefix(f.key, foldKey(""))
 	if err := st.e.cfg.Entries.PutEntry(st.ctx, ent); err != nil {
+		st.foldMu.Lock()
 		st.ps.forgetFold(h)
+		st.foldMu.Unlock()
 		return err
 	}
 	f.version, f.dirty = ent.Version, false
+	st.foldMu.Lock()
 	st.ps.keepFold(h, foldText{plain: plain, version: ent.Version})
+	st.foldMu.Unlock()
 	return nil
+}
+
+// foldText is a fold# entry as this poll last read or wrote it; the
+// caller holds the step's foldMu.
+func (ps *pollState) foldText(h string) (foldText, bool) {
+	if ps == nil {
+		return foldText{}, false
+	}
+	t, ok := ps.folds[h]
+	return t, ok
 }
 
 // keepFold keeps a fold# entry for the poll's later steps.
@@ -344,7 +371,9 @@ func (st *step) deleteFold(f *foldEntry) error {
 	if err != nil {
 		return err
 	}
+	st.foldMu.Lock()
 	st.ps.forgetFold(strings.TrimPrefix(f.key, foldKey("")))
+	st.foldMu.Unlock()
 	if ent.Version != f.version {
 		return store.ErrConflict
 	}

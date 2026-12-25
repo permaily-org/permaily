@@ -173,7 +173,10 @@ func (st *step) baseline(folders []providers.Folder) error {
 			fe.c = c
 			if err := st.writeFold(fe); err != nil {
 				if errors.Is(err, store.ErrExists) || errors.Is(err, store.ErrConflict) {
+					st.foldMu.Lock()
 					delete(st.folds, h)
+					st.ps.forgetFold(h)
+					st.foldMu.Unlock()
 					continue
 				}
 				return err

@@ -1,10 +1,12 @@
 package providersync_test
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -292,6 +294,7 @@ func TestSimLong(t *testing.T) {
 	if k := os.Getenv("PROVIDERSYNC_SIM_KIND"); k != "" {
 		kinds = []contracts.MailboxKind{contracts.MailboxKind(k)}
 	}
+	limit := time.Duration(envInt("PROVIDERSYNC_SIM_LIFE_MINUTES", 10)) * time.Minute
 	if share := os.Getenv("PROVIDERSYNC_SIM_SHARE"); share != "" {
 		i, _ := strconv.Atoi(strings.Split(share, "/")[0])
 		m, _ := strconv.Atoi(strings.Split(share, "/")[1])
@@ -302,7 +305,20 @@ func TestSimLong(t *testing.T) {
 			for _, kind := range kinds {
 				sc := generate(uint64(seed), kind, size)
 				start := time.Now()
+				// A life that outruns its wall-clock limit is a hang: named
+				// with its seed, its kind and every goroutine's stack, in
+				// minutes, not at the run's end.
+				watch := time.AfterFunc(limit, func() {
+					buf := make([]byte, 64<<20)
+					n := runtime.Stack(buf, true)
+					fmt.Printf("SIM seed=%d kind=%s FAIL hang: the life ran past %s\n", seed, kind, limit)
+					for _, l := range strings.Split(string(buf[:n]), "\n") {
+						fmt.Printf("SIM   stack %s\n", l)
+					}
+					os.Exit(2)
+				})
 				res := runSim(t, sc, false)
+				watch.Stop()
 				status := "ok"
 				switch u := res.unknown(); {
 				case len(u) > 0:
@@ -335,16 +351,36 @@ func TestSimLong(t *testing.T) {
 		wg.Go(func() {
 			cmd := exec.Command(self, "-test.run=^TestSimLong$", "-test.timeout=0")
 			cmd.Env = append(os.Environ(), fmt.Sprintf("PROVIDERSYNC_SIM_SHARE=%d/%d", i, procs))
-			out, _ := cmd.CombinedOutput()
-			mu.Lock()
-			defer mu.Unlock()
-			for _, l := range strings.Split(string(out), "\n") {
-				if strings.HasPrefix(l, "SIM ") {
-					fmt.Println(l)
-					if strings.Contains(l, " FAIL ") {
-						fails++
-					}
+			// Each life's line as it ends, not the share's at its end.
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			cmd.Stderr = cmd.Stdout
+			if err := cmd.Start(); err != nil {
+				t.Error(err)
+				return
+			}
+			lines := bufio.NewScanner(out)
+			lines.Buffer(make([]byte, 1<<20), 1<<20)
+			for lines.Scan() {
+				l := lines.Text()
+				if !strings.HasPrefix(l, "SIM ") {
+					continue
 				}
+				mu.Lock()
+				fmt.Println(l)
+				if strings.Contains(l, " FAIL ") {
+					fails++
+				}
+				mu.Unlock()
+			}
+			if err := cmd.Wait(); err != nil {
+				mu.Lock()
+				fmt.Printf("SIM share %d/%d FAIL ended: %v\n", i, procs, err)
+				fails++
+				mu.Unlock()
 			}
 		})
 	}
