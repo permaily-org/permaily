@@ -148,7 +148,7 @@ func (s *Service) spendKnown(ctx context.Context, month string) bool {
 		return false
 	}
 	g.gateReadAt = now
-	ctx, cancel := context.WithTimeout(ctx, gateRead)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gateRead)
 	defer cancel()
 	return s.checkSpend(ctx, month)
 }
