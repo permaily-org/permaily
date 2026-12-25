@@ -198,3 +198,25 @@ func TestAnEnumerationKeepsItsShortestRetention(t *testing.T) {
 		t.Fatalf("a longer retention raised it to %d", fe.c.EnumRetention)
 	}
 }
+
+// TestGmailsHistoryReadFitsTheStep: Gmail's history is read only when a
+// call fits the step at its mailbox's pace; a read begun with less outruns
+// the step's deadline and loses its work (D17, the fifth review of #310).
+func TestGmailsHistoryReadFitsTheStep(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxGmail)
+	clock := st.e.clock.(*manualClock)
+	src := &fifthReviewLiveSource{}
+	st.src = src
+	st.sync.GmailHistory = 1
+	st.budget = &stepBudget{e: st.e, kind: st.kind, id: st.id()}
+	keepIn(st.e, &st.e.keptParents, st.id()+"\x00pace", keptPlace{class: providers.Class(20 * time.Second), at: clock.Now()})
+	ctx, cancel := withDeadline(context.Background(), clock, clock.Now().Add(StepCutoff+15*time.Second))
+	defer cancel()
+	st.ctx = ctx
+	if _, _, err := st.gmailLive(); err != nil {
+		t.Fatal(err)
+	}
+	if src.calls != 0 {
+		t.Fatalf("a history read of 20 seconds began with 15 left before the cutoff")
+	}
+}

@@ -186,6 +186,31 @@ var simPinned = []struct {
 		name: "a copy checked with no answer keeps its watcher", defect: "D16", want: "",
 		script: generate(3768, contracts.MailboxOutlook, 30),
 	},
+	{
+		// S3, D20, D23 (the fifth review of #310): a slow Outlook life (21
+		// seconds a call, store reads slow and some held to their deadline,
+		// to its end). Every fold# read once a step for the reset debts
+		// left the provider nothing; the reconciliation never had a turn
+		// before the deltas; an import deferred for its step's time waited
+		// a poll, and the inbox's message hours.
+		name: "a slow Outlook mailbox keeps up", defect: "D20", want: "",
+		script: generate(14, contracts.MailboxOutlook, 24),
+	},
+	{
+		// D20, D21, D22 (the fifth review of #310): a slow IMAP life (23
+		// seconds a call, the login one more), its INBOX's UIDVALIDITY
+		// changed. Each step found the reset again with no time for its
+		// baseline; the folders' live reads took every visit, so the
+		// enumeration and the reconciliation never ended.
+		name: "a slow IMAP mailbox resets and keeps up", defect: "D21", want: "",
+		script: generate(15, contracts.MailboxIMAP, 24),
+	},
+	{
+		// D21: a slow IMAP life whose presence checks never ran: the copy
+		// of a message expunged stayed.
+		name: "a slow IMAP mailbox checks its folders' presence", defect: "D21", want: "",
+		script: generate(146, contracts.MailboxIMAP, 24),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
