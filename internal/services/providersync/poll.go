@@ -56,9 +56,8 @@ type pollState struct {
 	// first is the Graph folder whose import a step deferred for its
 	// time: the next step begins with it.
 	first string
-	// liveRead are the IMAP folders whose live this poll read to its end
-	// ("" for Gmail's history).
-	liveRead map[string]bool
+	// gmailRead: the poll read Gmail's history to its end.
+	gmailRead bool
 	// folds are the fold# entries as this poll last read or wrote them,
 	// their plain text at their version: a later step of the poll reads
 	// them here, not from the store (the lease makes the poll their one

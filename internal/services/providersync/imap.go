@@ -62,9 +62,6 @@ func (st *step) runIMAP() (bool, error) {
 			return false, err
 		}
 	}
-	if err := st.imapEnumerated(); err != nil {
-		return false, err
-	}
 	most := min(FoldersPerPoll, len(st.sync.Folders))
 	if st.ps.settled == nil {
 		st.ps.settled = map[string]bool{}
@@ -111,9 +108,7 @@ func (st *step) runIMAP() (bool, error) {
 }
 
 // imapEnumerated ends the resync, and the phase, once every included
-// folder's enumeration is done. Every step looks, before its rotation too:
-// at a slow server's pace the rotation takes every step of every poll and
-// would never reach its end (the fifth review of #310, the slow lives).
+// folder's enumeration is done.
 func (st *step) imapEnumerated() error {
 	done, err := st.imapBackfillsDone()
 	if err != nil {
@@ -213,22 +208,15 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 		st.e.mu.Unlock()
 		keepIn(st.e, &st.e.historyTurns, k, !historyFirst)
 	}
+	liveRead := false
 	live := func() (done, effected bool, err error) {
-		// Once read to its end, a folder's live is not read again in the
-		// poll, so a later turn's call goes to its backfill: at a slow
-		// server's pace a step has room for its session and one call more
-		// (the fifth review of #310, the slow lives).
-		if !f.Included || st.ps.liveRead[f.Folder] {
+		// Once a visit: after the history or presence check that came
+		// first, or before them.
+		if !f.Included || liveRead {
 			return true, false, nil
 		}
-		done, effected, err = st.imapLive(fe)
-		if err == nil && done && !effected {
-			if st.ps.liveRead == nil {
-				st.ps.liveRead = map[string]bool{}
-			}
-			st.ps.liveRead[f.Folder] = true
-		}
-		return done, effected, err
+		liveRead = true
+		return st.imapLive(fe)
 	}
 	if !historyFirst {
 		if done, effected, err := live(); err != nil || effected || !done {

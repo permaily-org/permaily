@@ -66,7 +66,7 @@ func (e *Engine) setLimit(mailbox string, n int) {
 // the last page. It answers whether the step ends here (stop), and
 // whether the poll goes on after it (more).
 func (st *step) gmailLive() (more, stop bool, err error) {
-	if st.ps.liveRead[""] {
+	if st.ps.gmailRead {
 		// Read to its end in this poll: a later step's calls go to the
 		// listing and the reconciliation (the fifth review of #310, the
 		// slow lives: at 14 to 24 seconds a call, a step has room for one
@@ -145,10 +145,7 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 				cursor = page.Head.HistoryID
 				st.setCursor(cursor)
 			}
-			if st.ps.liveRead == nil {
-				st.ps.liveRead = map[string]bool{}
-			}
-			st.ps.liveRead[""] = true
+			st.ps.gmailRead = true
 			return false, false, nil
 		}
 		token = page.Next.PageToken

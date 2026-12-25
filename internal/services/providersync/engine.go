@@ -140,7 +140,7 @@ type Engine struct {
 	// backfill before their live: a folder with history to read gives it
 	// every other visit, across polls.
 	historyTurns map[string]bool
-	work      sync.WaitGroup
+	work         sync.WaitGroup
 }
 
 // heldToken is an access token held in memory, never written anywhere.
