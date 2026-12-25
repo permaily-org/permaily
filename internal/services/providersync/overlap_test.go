@@ -4,7 +4,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/providerstest"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
@@ -152,14 +151,14 @@ func TestT179TheOverlap(t *testing.T) {
 	}
 }
 
-// T192 (L1), with its variants: A's away check of a copy kept in X (under
-// junk, never a cursor) is paused after its sync read, with included folder
-// F live; F's delta position is lost and B's reset clears F's live, then
-// B's reconciliation checks the copy still in X and writes its entry again;
-// the message moves to F; A goes on: it reads the refreshed entry and the
-// parent F, writes the entry again and sends the claim back stored; A's
-// end write then conflicts, or is cut, or lands with its answer lost: in
-// each the entry stays. The provider deletes the message for good before
+// T192 (L1), with its variants: A's away look at a copy kept in X (under
+// junk, never a cursor) is paused after its sync read and its read of the
+// entry, with included folder F live; F's delta position is lost and B's
+// reset clears F's live, then B's reconciliation checks the copy still in
+// X and writes its entry again; the message moves to F; A goes on: it
+// reads the parent F and may hand off the watcher on its stale sync read;
+// A's end write then conflicts, or is cut, or lands with its answer lost:
+// in each the entry stays. The provider deletes the message for good before
 // F's new round: the next pass reads ErrorItemNotFound and deletes the copy
 // and then its entry.
 func TestT192TheStaleLive(t *testing.T) {
@@ -176,11 +175,22 @@ func TestT192TheStaleLive(t *testing.T) {
 			if len(w.away(id)) != 1 || !w.stored(a, id, o) {
 				t.Fatalf("%d away# entries", len(w.away(id)))
 			}
-			// A's pass, paused at its checking write.
+			// A's pass, paused at its look's evidence, the entry read (a
+			// look writes nothing before it hands off a watcher or checks
+			// a copy proved gone).
 			w.clock.Advance(providersync.AwayEvery)
-			check := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider})
+			reached, release := make(chan struct{}), make(chan struct{})
+			var paused atomic.Bool
+			paused.Store(true)
+			w.fake.Before = func(c providerstest.Call) error {
+				if c.Method == "evidence" && paused.CompareAndSwap(true, false) {
+					close(reached)
+					<-release
+				}
+				return nil
+			}
 			done := pollIn(a, id)
-			check.Wait(t)
+			<-reached
 			// F's position lost: B's reset and its reconciliation.
 			w.fake.ExpireFolder(f)
 			w.poll(b, id)
@@ -195,8 +205,9 @@ func TestT192TheStaleLive(t *testing.T) {
 				sync := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync})
 				go func() { sync.Wait(t); sync.Ambiguous(providersynctest.ErrCut) }()
 			}
-			check.Release()
+			close(release)
 			<-done
+			w.fake.Before = nil
 			if len(w.away(id)) != 1 || !w.stored(a, id, o) {
 				t.Fatalf("after A: %d away# entries, stored %v", len(w.away(id)), w.stored(a, id, o))
 			}

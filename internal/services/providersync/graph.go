@@ -996,11 +996,114 @@ func (st *step) openAway(a *awayItem) error {
 		a.done, a.w.terminal = true, true
 		return nil
 	}
+	if c.State == mailboxes.ClaimStored && !st.awayCheckKept(a.key) {
+		switch look, err := st.awayLook(a.w, c, a.key); {
+		case err != nil:
+			return err
+		case look == lookQuiet:
+			a.done = true
+			return nil
+		case look == lookLater:
+			// Its check does not fit this step: the next begins with it,
+			// with no look first.
+			st.keepAwayCheck(a.key)
+			return errWait
+		case look == lookNone:
+			return errWait
+		}
+	}
+	st.forgetAwayCheck(a.key)
 	err = st.open(a.w)
 	if err == nil && a.w.terminal {
 		a.done = true
 	}
 	return err
+}
+
+// What the hourly pass's look at a copy kept away leaves to do.
+const (
+	lookQuiet = iota // nothing more this hour
+	lookCheck        // its check, now
+	lookLater        // its check, first thing in the next step
+	lookNone         // no look: no call fits
+)
+
+// awayLook looks at a copy kept away before any write: the entry read, then
+// the message's evidence. One still there whose folder this step reads
+// included and live with a completed round has its watcher handed off, the
+// entry deleted at the version read once the step's end write succeeds
+// (L1, O1), as its check would; one still there otherwise needs nothing
+// written this hour, which is what its check would conclude, its writes
+// aside (the fifth review of #310: a copy whose handoff never fit a slow
+// step after its checking write, or whose folders a reset left not live,
+// was written checking and back stored every hour for ever). One proved
+// gone is checked as before, its checking write then the evidence read
+// after it deciding, so a look never ends a copy; a check that would not
+// fit after the look is the next step's first.
+func (st *step) awayLook(w *work, c *mailboxes.ProviderClaim, key string) (int, error) {
+	if !st.mayStart() {
+		return lookNone, st.alive()
+	}
+	ent, a, err := st.readAway(key)
+	if err != nil {
+		return lookQuiet, err
+	}
+	if ent == nil || a == nil || a.Message != c.Message {
+		// An entry gone, unreadable or naming another copy: its check.
+		return lookCheck, nil
+	}
+	w.lookedAt = st.e.now()
+	ev, err := st.evidence(w, providers.Scope{Kind: st.kind, Folder: st.scopeFolder(w.o)}, w.o)
+	if err != nil {
+		return lookQuiet, err
+	}
+	if st.gone(ev) {
+		if !st.callsFit(1) {
+			return lookLater, nil
+		}
+		return lookCheck, nil
+	}
+	if ev.Fact != providers.FactPresent {
+		// No fact: its check keeps the watcher too.
+		return lookQuiet, nil
+	}
+	st.mu.Lock()
+	listed := st.list != nil
+	st.mu.Unlock()
+	if !listed && st.mayStart() {
+		if err := st.listFolders(); err != nil {
+			return lookQuiet, err
+		}
+	}
+	handoff, err := st.liveFolder(w, ev.Parent)
+	if err != nil {
+		return lookQuiet, err
+	}
+	if handoff {
+		st.mu.Lock()
+		st.handoffs = append(st.handoffs, ent)
+		st.mu.Unlock()
+	}
+	return lookQuiet, nil
+}
+
+// keepAwayCheck keeps, within KeepFor, that an away# entry's look found its
+// check owed, so the next step checks it with no look first.
+func (st *step) keepAwayCheck(key string) {
+	keepIn(st.e, &st.e.keptParents, st.id()+"\x00awaycheck\x00"+key, keptPlace{at: st.e.now()})
+}
+
+func (st *step) awayCheckKept(key string) bool {
+	st.e.mu.Lock()
+	defer st.e.mu.Unlock()
+	kp, ok := st.e.keptParents[st.id()+"\x00awaycheck\x00"+key]
+	return ok && st.e.now().Sub(kp.at) < KeepFor
+}
+
+func (st *step) forgetAwayCheck(key string) {
+	st.e.mu.Lock()
+	defer st.e.mu.Unlock()
+	delete(st.e.keptParents, st.id()+"\x00awaycheck\x00"+key)
 }
 
 // claimByKey reads the provider claim at key: List from just before it.

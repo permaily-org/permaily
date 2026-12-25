@@ -1076,15 +1076,6 @@ func (o *simOracle) quiet(ops []simOp) {
 			if oc := o.r.prov.occOf(c.occ); oc != nil && oc.status == stOther {
 				continue
 			}
-			if o.r.script.Slow.Pace > 0 && o.r.script.Kind == contracts.MailboxOutlook && c.state == mailboxes.ClaimStored {
-				// Known (the fifth review's ruling, S2): a watcher's
-				// handoff reads the folder's ancestry after its claim's
-				// checking write, in the same step; at a slow life's pace
-				// those reads may not fit, so the copy stays watched and
-				// is checked again every hour, its claim back stored.
-				o.gap("slow_handoff_rechecked")
-				continue
-			}
 			if oc := o.r.prov.occOf(c.occ); oc != nil && oc.status == stGoneEpoch {
 				epoch++
 				continue
@@ -1093,17 +1084,10 @@ func (o *simOracle) quiet(ops []simOp) {
 		n++
 	}
 	if n > 0 {
-		if _, s := o.syncView(); s != nil && o.r.script.Kind == contracts.MailboxOutlook {
-			for _, f := range s.Folders {
-				if f.Included && f.Cursor && !f.Live {
-					// Known (the author's list): a Graph reset clears every
-					// folder's live, so copies moved within the others are
-					// checked by the hourly pass for ever.
-					o.gap("known_live_cleared_hourly_checks")
-					return
-				}
-			}
-		}
+		// The hourly pass over copies kept away looks before it writes: a
+		// copy unchanged is written nothing, whatever its folders' live
+		// or the pace (the fifth review of #310: such copies were written
+		// checking and back stored every hour for ever).
 		o.fail("not-quiet", "P3", "%d writes of claims or copies in an hour after everything settled", n)
 	}
 }

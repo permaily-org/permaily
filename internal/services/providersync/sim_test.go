@@ -138,6 +138,12 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 					}
 				}
 				r.stats[fmt.Sprintf("settle_polls_%04d", polls)]++
+				if !time.Now().Before(end) {
+					// Out of room with writes in every hour: the hour after
+					// (quiet) says which, and only the known hourly rechecks
+					// pass, counted apart.
+					r.stats["settle_limit_reached"]++
+				}
 			} else {
 				r.play(time.Now().Add(r.script.Settle - 2*time.Hour))
 			}

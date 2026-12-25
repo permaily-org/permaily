@@ -389,3 +389,35 @@ func TestAStaleIMAPImportAtTheSlowPace(t *testing.T) {
 		})
 	}
 }
+
+// TestACopyKeptAwayUnchangedIsWrittenNothing: a Graph copy kept away (its
+// message moved under junk, excluded with no evidence) is looked at by
+// every hourly pass and written nothing while it stays there; deleted for
+// good, the next pass's check deletes it. The pass wrote its claim
+// checking and back stored every hour for ever (the fifth review of #310,
+// the owner's ruling on lives that never had a quiet hour).
+func TestACopyKeptAwayUnchangedIsWrittenNothing(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	x := w.fake.AddFolder(providerstest.GraphJunk, "")
+	w.settle(a, id, 3)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	w.fake.Move(o, x)
+	w.settle(a, id, 3)
+	if len(w.away(id)) != 1 || !w.stored(a, id, o) {
+		t.Fatalf("not kept away: %d away# entries", len(w.away(id)))
+	}
+	w.passHour(a, id)
+	v := w.claim(a, id, o).Version
+	for range 24 {
+		w.passHour(a, id)
+	}
+	if c := w.claim(a, id, o); c.Version != v || len(w.away(id)) != 1 {
+		t.Fatalf("a day of hourly passes over an unchanged copy wrote its claim %d times", c.Version-v)
+	}
+	w.fake.Delete(t, o)
+	w.passHour(a, id)
+	if w.stored(a, id, o) || len(w.away(id)) != 0 {
+		t.Fatalf("deleted for good, not mirrored: stored %v, %d away# entries", w.stored(a, id, o), len(w.away(id)))
+	}
+}

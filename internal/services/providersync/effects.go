@@ -94,6 +94,10 @@ type work struct {
 	// a folder's ancestry must be read after to refuse, or remove (S2).
 	since    time.Time
 	openedAt time.Time
+	// lookedAt: when the hourly pass looked at its copy in this step,
+	// before its checking write (awayLook): its handoff is decided on the
+	// links read since then, in this step.
+	lookedAt time.Time
 }
 
 // source is the Source w's reads go through.
@@ -1074,7 +1078,11 @@ func (st *step) liveFolder(w *work, folder string) (bool, error) {
 	// The handoff removes the copy's watcher: decided on the folder's
 	// place read in this step, never a kept one or the walk's listing
 	// (R2's rule; found by the simulation once Graph's walk was played).
-	if c, settled, err := st.readPlace(w, folder, st.sinceOf(&work{openedAt: w.openedAt})); err != nil || !settled || c != providers.ClassIncluded {
+	since := w.openedAt
+	if !w.lookedAt.IsZero() && w.lookedAt.Before(since) {
+		since = w.lookedAt
+	}
+	if c, settled, err := st.readPlace(w, folder, st.sinceOf(&work{openedAt: since})); err != nil || !settled || c != providers.ClassIncluded {
 		return false, err
 	}
 	h := st.folderHMAC(folder)
