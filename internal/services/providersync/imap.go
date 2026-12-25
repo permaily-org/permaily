@@ -182,8 +182,26 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 		fe.c.MissingSince = time.Time{}
 		fe.dirty = true
 	}
+	st.e.mu.Lock()
+	owed := st.e.resetsOwed[st.id()+"\x00"+fe.key]
+	st.e.mu.Unlock()
+	if owed {
+		return false, true, st.imapReset(fe)
+	}
+	historyFirst := false
+	if f.Included && !fe.c.BackfillDone {
+		// Every other visit of a folder with history to read goes to the
+		// history first: at a slow server's pace a poll has room for a
+		// call or so a folder, and its live would take them all (the
+		// fifth review of #310, the slow lives).
+		k := st.id() + "\x00" + fe.key
+		st.e.mu.Lock()
+		historyFirst = st.e.historyTurns[k]
+		st.e.mu.Unlock()
+		keepIn(st.e, &st.e.historyTurns, k, !historyFirst)
+	}
 	if f.Included {
-		if !st.ps.liveRead[f.Folder] {
+		if !st.ps.liveRead[f.Folder] && !historyFirst {
 			// Once read to its end, a folder's live is not read again in
 			// the poll, so a later turn's call goes to its backfill: at a
 			// slow server's pace a step has room for its session and one
@@ -421,6 +439,16 @@ func (st *step) preAdmit(date time.Time, reset bool) bool {
 // and a reconciliation of the claims, grouped by the epoch sealed in each,
 // so the old epoch's copies go on its greater UIDVALIDITY (T36).
 func (st *step) imapReset(fe *foldEntry) error {
+	key := st.id() + "\x00" + fe.key
+	if !st.mayStart() {
+		// No call fits after the one that found the reset: the next step
+		// baselines first (the fifth review of #310, the slow lives).
+		keepIn(st.e, &st.e.resetsOwed, key, true)
+		return nil
+	}
+	st.e.mu.Lock()
+	delete(st.e.resetsOwed, key)
+	st.e.mu.Unlock()
 	scope := providers.Scope{Kind: contracts.MailboxIMAP, Folder: fe.c.Name}
 	base, err := st.src.Baseline(st.ctx, scope)
 	if err != nil {

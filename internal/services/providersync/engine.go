@@ -132,6 +132,14 @@ type Engine struct {
 	// tallyRest is when a mailbox's walk last failed or outran its share:
 	// it waits a poll before it reads again (S3).
 	tallyRest map[string]time.Time
+	// resetsOwed are the IMAP folders whose reset a step found and had no
+	// time to baseline: the next step baselines them first, without the
+	// read that found it.
+	resetsOwed map[string]bool
+	// historyTurns are the IMAP folders whose next visit goes to their
+	// backfill before their live: a folder with history to read gives it
+	// every other visit, across polls.
+	historyTurns map[string]bool
 	work      sync.WaitGroup
 }
 
@@ -603,6 +611,13 @@ func (e *Engine) forget(mailbox string) {
 	for k := range e.personDone {
 		if strings.HasPrefix(k, mailbox+"\x00") {
 			delete(e.personDone, k)
+		}
+	}
+	for _, m := range []map[string]bool{e.resetsOwed, e.historyTurns} {
+		for k := range m {
+			if strings.HasPrefix(k, mailbox+"\x00") {
+				delete(m, k)
+			}
 		}
 	}
 	for _, m := range []map[string]keptPlace{e.keptLinks, e.keptParents} {

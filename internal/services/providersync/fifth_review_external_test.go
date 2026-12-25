@@ -11,6 +11,7 @@ import (
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/graph/graphtest"
 	"github.com/permaily-org/permaily/internal/providers/providerstest"
+	"github.com/permaily-org/permaily/internal/services/providersync"
 )
 
 func TestFifthReviewEnumerationFinishIsNotAdmissionTime(t *testing.T) {
@@ -137,4 +138,58 @@ func TestADeepFolderAtTheSlowestPace(t *testing.T) {
 		}
 	}
 	t.Logf("deep folder copied at poll %d; counts %v", deepAt, a.Counts())
+}
+
+// TestSlowIMAPAndGmailKeepUp: at 24 seconds a call, from connecting to the
+// end, an IMAP mailbox and a Gmail one copy their history and their live
+// mail within a bounded number of polls, and an IMAP folder reset meanwhile
+// (its enumeration and its reconciliation) ends: a step has room for its
+// session and one call more, so a slice read in one step is worked on in
+// the next (kept), the live once read to its end leaves the poll's later
+// steps to the history, and an owed reconciliation has a turn each poll
+// (the fifth review of #310, found by the simulation's slow lives).
+func TestSlowIMAPAndGmailKeepUp(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxIMAP, contracts.MailboxGmail} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			var hist []providers.Occurrence
+			for i := 1; i <= 4; i++ {
+				hist = append(hist, w.fake.Add(t, providerstest.Message(i), w.clock.Now().AddDate(0, 0, -3)))
+			}
+			a := w.enclave()
+			w.fill()
+			w.fake.Before = func(providerstest.Call) error {
+				w.clock.Advance(24 * time.Second)
+				return nil
+			}
+			id := w.connect(a)
+			var live []providers.Occurrence
+			const polls = 48
+			for i := 0; i < polls; i++ {
+				if i < 4 {
+					live = append(live, w.fake.Add(t, providerstest.Message(10+i), w.clock.Now()))
+				}
+				if i == 6 && kind == contracts.MailboxIMAP {
+					w.fake.Revalidate("INBOX")
+				}
+				w.poll(a, id)
+				w.clock.Advance(providersync.PollEvery)
+			}
+			for _, o := range append(slices.Clone(hist), live...) {
+				if kind == contracts.MailboxIMAP && o.Folder == "INBOX" {
+					// After the reset, the copy is the old epoch's or the new one's.
+					continue
+				}
+				if !w.stored(a, id, o) {
+					t.Errorf("%v not copied within %d polls at 24 seconds a call (claim %+v); counts %v", o, polls, w.claim(a, id, o), a.Counts())
+				}
+			}
+			if n := len(w.messages(id)); n < len(hist)+len(live) {
+				t.Errorf("%d copies of %d messages within %d polls; counts %v", n, len(hist)+len(live), polls, a.Counts())
+			}
+			if s := readSync(w, a, id); s.Reconcile != nil || s.Resync != nil {
+				t.Errorf("a reconciliation (%v) or resync (%v) still owed after %d polls; counts %v", s.Reconcile != nil, s.Resync != nil, polls, a.Counts())
+			}
+		})
+	}
 }
