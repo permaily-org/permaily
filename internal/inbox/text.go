@@ -52,6 +52,7 @@ var errWalkStop = errors.New("inbox: walk stopped")
 // other part's body is also converted from its charset to UTF-8, for the
 // text view and search. The walk keeps the limits of ADR 0026 ("What a
 // message may hold"): MaxHeaderBytes for the header block of every entity,
+// MaxHeaderCost for all of them together,
 // MaxMIMEDepth levels of nesting and MaxMIMEParts entities, the message
 // itself included; past one it returns errLimit. The entity past a limit is
 // found before anything is parsed (boundMIME) and never given to the parser.

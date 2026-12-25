@@ -2,6 +2,7 @@ package inbox_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -109,5 +110,88 @@ func TestAMessageWhoseOwnBoundaryIsUnreadableKeepsItsHeader(t *testing.T) {
 	bare := inbox.Parse(ctx, []byte("Subject: bare\r\n\r\nhello"))
 	if bare.Text != "hello" || bare.Meta.Partial {
 		t.Errorf("%+v", bare)
+	}
+}
+
+// nestedHeaders is a message of depth multiparts, one in the other, each with
+// fields fields in its header.
+func nestedHeaders(depth, fields int) []byte {
+	var s strings.Builder
+	s.WriteString("From: a@example.org\r\nSubject: nested\r\nContent-Type: multipart/mixed; boundary=b0\r\n\r\n")
+	for i := range depth {
+		fmt.Fprintf(&s, "--b%d\n%sContent-Type: multipart/mixed; boundary=b%d\n\n", i, strings.Repeat("a:\n", fields), i+1)
+	}
+	fmt.Fprintf(&s, "--b%d\n\nx\n--b%d--\n", depth, depth)
+	return []byte(s.String())
+}
+
+// The header blocks of a message share one budget, besides each one's limit:
+// what they take in memory is bounded for the whole message.
+func TestTheHeadersOfAMessageShareOneBudget(t *testing.T) {
+	ctx := context.Background()
+	const most = 32 << 20
+	for name, raw := range map[string][]byte{
+		"nested parts": nestedHeaders(15, 50_000),
+		"parts in a row": []byte("Subject: row\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+			strings.Repeat("--b\n"+strings.Repeat("a:\n", 20_000)+"\nx\n", 40) + "--b--\n"),
+		"the top header": []byte("Subject: top\r\n" + strings.Repeat("a:\n", 80_000) + "\nhello"),
+	} {
+		for walk, f := range map[string]func(){
+			"Parse":       func() { inbox.Parse(ctx, raw) },
+			"MessageText": func() { inbox.MessageText(ctx, raw, inbox.MessageTextMax) },
+			"HTMLInput":   func() { _, _, _, _ = inbox.HTMLInput(ctx, raw, inbox.Box{}, "") },
+		} {
+			if n := allocated(f); n > most {
+				t.Errorf("%s: %s of %d KiB allocates %d KiB", name, walk, len(raw)>>10, n>>10)
+			}
+		}
+		if p := inbox.Parse(ctx, raw); !p.Meta.Partial || p.Meta.Unparsed || p.Meta.Subject == "" {
+			t.Errorf("%s: not kept as a partial message with its header: %+v", name, p.Meta)
+		}
+		if err := inbox.PreflightMIME(raw); !errors.Is(err, inbox.ErrMIMETooComplex) {
+			t.Errorf("%s: a provider import would take it: %v", name, err)
+		}
+	}
+}
+
+// Ordinary mail with large headers is far from the budget and reads as
+// before: many hops and signatures, recipient lists up to the header's own
+// limit, folded one address a line or not, and as many parts as a message may
+// have, each with the fields mailers write.
+func TestOrdinaryMailWithLargeHeadersReadsWhole(t *testing.T) {
+	var hops strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&hops, "Received: from mx%d.example.org (mx%d.example.org [192.0.2.%d])\r\n\tby relay.example.net with ESMTPS id %032d\r\n\tfor <you@example.com>; Thu, 24 Dec 2026 10:00:00 +0000\r\n", i, i, i, i)
+	}
+	for i := range 20 {
+		fmt.Fprintf(&hops, "DKIM-Signature: v=1; a=rsa-sha256; d=example%d.org; s=k1;\r\n\th=From:To:Subject:Date;\r\n\tb=%s\r\n", i, strings.Repeat("QUJD\r\n\t", 80)+"QQ==")
+		fmt.Fprintf(&hops, "ARC-Seal: i=%d; a=rsa-sha256; cv=pass; d=example.org; b=%s\r\n", i+1, strings.Repeat("QUJD", 90))
+	}
+	for i := range 1500 {
+		fmt.Fprintf(&hops, "X-Mailer-Note-%d: a value of the usual length for a field like this\r\n", i)
+	}
+	recipients := func(sep string) string {
+		return "To: " + strings.Repeat("a.person@example.org,"+sep, (inbox.MaxHeaderBytes-1<<10)/(21+len(sep))) + "last@example.org\r\n"
+	}
+	var parts strings.Builder
+	parts.WriteString("Content-Type: multipart/mixed; boundary=p\r\n\r\n--p\r\nContent-Type: text/plain\r\n\r\nhello\r\n")
+	for i := range inbox.MaxMIMEParts - 2 {
+		fmt.Fprintf(&parts, "--p\r\nContent-Type: image/png; name=\"a picture %d.png\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n\tfilename=\"a picture %d.png\"\r\nContent-ID: <picture%d@example.org>\r\nX-Attachment-Id: picture%d\r\nContent-Description: a picture %d.png\r\nContent-Language: en\r\n\r\nQUJD\r\n", i, i, i, i, i)
+	}
+	parts.WriteString("--p--\r\n")
+	for name, raw := range map[string]string{
+		"hops and signatures":       hops.String() + "\r\nhello\r\n",
+		"recipients, one a line":    recipients("\r\n ") + "\r\nhello\r\n",
+		"recipients, on long lines": recipients(" ") + "\r\nhello\r\n",
+		"many parts":                parts.String(),
+		"large headers everywhere":  hops.String() + parts.String(),
+	} {
+		if err := inbox.PreflightMIME([]byte(raw)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		text, from, cut := inbox.MessageText(context.Background(), []byte(raw), inbox.MessageTextMax)
+		if strings.TrimSpace(text) != "hello" || from != "plain" || cut {
+			t.Errorf("%s: %q %s %v", name, text, from, cut)
+		}
 	}
 }

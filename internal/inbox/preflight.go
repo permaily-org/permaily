@@ -14,9 +14,36 @@ import (
 // read, before it reads them, because go-message's multipart reader builds a
 // part's header whole before walkParts can check its size or count it.
 
+// MaxHeaderCost bounds what the header blocks of all the entities of a
+// message, its own included, cost the parser in memory (headerCost), as
+// MaxHeaderBytes bounds each of them. It is about 7,000 fields of an ordinary
+// length: MaxMIMEParts parts of a dozen fields each.
+const MaxHeaderCost = 4 << 20
+
+// headerFieldCost is what a field counts in the budget whatever its length,
+// rounded up from what keeping it takes.
+const headerFieldCost = 512
+
+// headerCost adds up what the parser keeps of the header lines of a message:
+// for each field headerFieldCost, and for each line three times its bytes
+// (the field as written, in a buffer that doubles, and its value again). A
+// folded line belongs to the field before it.
+type headerCost int
+
+// add counts a header line, without its line end, and says whether the
+// message is still within MaxHeaderCost.
+func (c *headerCost) add(content []byte) bool {
+	if len(content) > 0 && !plainSpace(content[0]) {
+		*c += headerFieldCost
+	}
+	*c += headerCost(3 * len(content))
+	return *c <= MaxHeaderCost
+}
+
 // ErrMIMETooComplex says a message has more entities than MaxMIMEParts, a
-// part whose header block passes MaxHeaderBytes, or a Content-Type field
-// this preflight cannot read plainly. A provider import counts it as
+// part whose header block passes MaxHeaderBytes, header blocks that pass
+// MaxHeaderCost together, or a Content-Type field this preflight cannot read
+// plainly. A provider import counts it as
 // too_complex and does not copy it; a forwarded message is stored whole and
 // read up to that entity (boundMIME).
 var ErrMIMETooComplex = errors.New("inbox: message too complex for its MIME bounds")
@@ -32,7 +59,8 @@ var ErrMIMETooComplex = errors.New("inbox: message too complex for its MIME boun
 // is an opening delimiter of one of them ("--", the boundary, then only
 // spaces and tabs) counts one entity besides the message itself; and the
 // header block after each counts each line's bytes and three more, never
-// less than walkParts' headerSize. It overcounts (every boundary is taken to
+// less than walkParts' headerSize. Every header line, the message's own
+// included, also counts in the message's MaxHeaderCost. It overcounts (every boundary is taken to
 // be in force everywhere) and never undercounts, so a message it passes is
 // within MaxMIMEParts entities whose header blocks are within MaxHeaderBytes.
 //
@@ -46,7 +74,8 @@ var ErrMIMETooComplex = errors.New("inbox: message too complex for its MIME boun
 // refuses the message, because
 // the parser may read in it a boundary this scan would not. Every other
 // parameter may hold anything the parser reads (RFC 2231, encoded words,
-// backslashes, any byte). The top header block's size is msgauth.Preflight's.
+// backslashes, any byte). The top header block's size in bytes is
+// msgauth.Preflight's.
 func PreflightMIME(raw []byte) error {
 	_, err := preflightMIME(raw, nil)
 	return err
@@ -70,6 +99,7 @@ func preflightMIME(raw []byte, seen func(boundary []byte)) (int, error) {
 	bs := boundaries{seed: maphash.MakeSeed()}
 	entity, parts, headerBytes := 0, 1, 0
 	inHeader, top := true, true
+	var cost headerCost
 	var p params
 	for off := 0; off < len(raw); {
 		start, line := off, raw[off:]
@@ -82,6 +112,9 @@ func preflightMIME(raw []byte, seen func(boundary []byte)) (int, error) {
 			if len(content) == 0 {
 				inHeader, top, p = false, false, params{}
 				continue
+			}
+			if !cost.add(content) {
+				return entity, ErrMIMETooComplex
 			}
 			if !top {
 				if headerBytes += len(content) + 3; headerBytes > MaxHeaderBytes {
