@@ -134,6 +134,9 @@ func TestTheHeadersOfAMessageShareOneBudget(t *testing.T) {
 		"nested parts": nestedHeaders(15, 50_000),
 		"parts in a row": []byte("Subject: row\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
 			strings.Repeat("--b\n"+strings.Repeat("a:\n", 20_000)+"\nx\n", 40) + "--b--\n"),
+		"parameters": []byte("Subject: parameters\r\n" + parameters("Content-Type: text/plain", ";a%x*0=1", 25_000) + "\nhello"),
+		"parameters of a part": []byte("Subject: parameters\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\n" +
+			parameters("content-disposition : attachment", ";a%x*0*=1", 20_000) + "\nx\n--b--\n"),
 		"the top header": []byte("Subject: top\r\n" + strings.Repeat("a:\n", 80_000) + "\nhello"),
 	} {
 		for walk, f := range map[string]func(){
@@ -152,6 +155,19 @@ func TestTheHeadersOfAMessageShareOneBudget(t *testing.T) {
 			t.Errorf("%s: a provider import would take it: %v", name, err)
 		}
 	}
+}
+
+// parameters is a header field, from its start, with n parameters of a shape.
+func parameters(start, shape string, n int) string {
+	var s strings.Builder
+	s.WriteString(start)
+	for i := range n {
+		fmt.Fprintf(&s, shape, i)
+		if i%40 == 39 {
+			s.WriteString("\n ")
+		}
+	}
+	return s.String() + "\n"
 }
 
 // Ordinary mail with large headers is far from the budget and reads as
@@ -179,7 +195,22 @@ func TestOrdinaryMailWithLargeHeadersReadsWhole(t *testing.T) {
 		fmt.Fprintf(&parts, "--p\r\nContent-Type: image/png; name=\"a picture %d.png\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n\tfilename=\"a picture %d.png\"\r\nContent-ID: <picture%d@example.org>\r\nX-Attachment-Id: picture%d\r\nContent-Description: a picture %d.png\r\nContent-Language: en\r\n\r\nQUJD\r\n", i, i, i, i, i)
 	}
 	parts.WriteString("--p--\r\n")
+	// As Outlook writes them, and long names cut in RFC 2231 pieces.
+	outlook := "Content-Type: multipart/mixed; boundary=p\r\n\r\n--p\r\nContent-Type: text/plain; charset=\"utf-8\"\r\n\r\nhello\r\n"
+	pieces := outlook
+	for i := range inbox.MaxMIMEParts - 2 {
+		outlook += fmt.Sprintf("--p\r\nContent-Type: application/pdf; name=\"report %d.pdf\"\r\nContent-Description: report %d.pdf\r\nContent-Disposition: attachment; filename*=utf-8''report%%20%d.pdf; size=48213;\r\n\tcreation-date=\"Thu, 24 Dec 2026 10:00:00 GMT\";\r\n\tmodification-date=\"Thu, 24 Dec 2026 10:00:00 GMT\"\r\nContent-ID: <%d@example.org>\r\nContent-Transfer-Encoding: base64\r\n\r\nQUJD\r\n", i, i, i, i)
+	}
+	for i := range 100 {
+		pieces += "--p\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment"
+		for n := range 8 {
+			pieces += fmt.Sprintf(";\r\n\tfilename*%d*=%%C3%%A9%%C3%%A9%%C3%%A9%%C3%%A9%%C3%%A9%%C3%%A9%%C3%%A9%%C3%%A9%d", n, i)
+		}
+		pieces += "\r\n\r\nQUJD\r\n"
+	}
 	for name, raw := range map[string]string{
+		"outlook's attachments":     outlook + "--p--\r\n",
+		"names in pieces":           pieces + "--p--\r\n",
 		"hops and signatures":       hops.String() + "\r\nhello\r\n",
 		"recipients, one a line":    recipients("\r\n ") + "\r\nhello\r\n",
 		"recipients, on long lines": recipients(" ") + "\r\nhello\r\n",

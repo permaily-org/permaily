@@ -24,20 +24,66 @@ const MaxHeaderCost = 4 << 20
 // rounded up from what keeping it takes.
 const headerFieldCost = 512
 
+// What a parameter of a Content-Type or a Content-Disposition counts in the
+// budget, and one in RFC 2231 form (a "*" in its name) besides, rounded up
+// from what reading it takes.
+const (
+	headerParamCost    = 192
+	headerExtParamCost = 512 // besides headerParamCost
+)
+
 // headerCost adds up what the parser keeps of the header lines of a message:
-// for each field headerFieldCost, and for each line three times its bytes
-// (the field as written, in a buffer that doubles, and its value again). A
-// folded line belongs to the field before it.
-type headerCost int
+// for each field headerFieldCost, for each line three times its bytes (the
+// field as written, in a buffer that doubles, and its value again), and for
+// each ";" of a field whose parameters are parsed what one parameter costs
+// (one inside a quoted value counts too: it only overcounts). A folded line
+// belongs to the field before it.
+type headerCost struct {
+	total int
+	// params says the field being read has its parameters parsed, and ext
+	// that the parameter being read already counted as an RFC 2231 one.
+	params, ext bool
+}
 
 // add counts a header line, without its line end, and says whether the
 // message is still within MaxHeaderCost.
 func (c *headerCost) add(content []byte) bool {
 	if len(content) > 0 && !plainSpace(content[0]) {
-		*c += headerFieldCost
+		c.total += headerFieldCost
+		c.params, c.ext = parameterised(content), false
 	}
-	*c += headerCost(3 * len(content))
-	return *c <= MaxHeaderCost
+	c.total += 3 * len(content)
+	if c.params {
+		for _, b := range content {
+			switch {
+			case b == ';':
+				c.total += headerParamCost
+				c.ext = false
+			case b == '*' && !c.ext:
+				c.total += headerExtParamCost
+				c.ext = true
+			}
+		}
+	}
+	return c.total <= MaxHeaderCost
+}
+
+// fieldNamed says whether the line that starts a field gives it this name,
+// in lower case, as go-message reads a name.
+func fieldNamed(content, name []byte) bool {
+	colon := bytes.IndexByte(content, ':')
+	return colon >= 0 && bytes.EqualFold(bytes.Trim(content[:colon], " \t"), name)
+}
+
+var (
+	contentTypeName        = []byte("content-type")
+	contentDispositionName = []byte("content-disposition")
+)
+
+// parameterised says whether the parameters of the field that starts with
+// this line are parsed.
+func parameterised(content []byte) bool {
+	return fieldNamed(content, contentTypeName) || fieldNamed(content, contentDispositionName)
 }
 
 // ErrMIMETooComplex says a message has more entities than MaxMIMEParts, a
@@ -124,11 +170,10 @@ func preflightMIME(raw []byte, seen func(boundary []byte)) (int, error) {
 			value := content
 			if content[0] != ' ' && content[0] != '\t' {
 				p = params{}
-				colon := bytes.IndexByte(content, ':')
-				if colon < 0 || !bytes.EqualFold(bytes.Trim(content[:colon], " \t"), []byte("content-type")) {
+				if !fieldNamed(content, contentTypeName) {
 					continue
 				}
-				p.on, value = true, content[colon+1:]
+				p.on, value = true, content[bytes.IndexByte(content, ':')+1:]
 			} else if !p.on {
 				continue
 			}
