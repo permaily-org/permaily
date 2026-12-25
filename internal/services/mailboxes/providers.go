@@ -391,12 +391,13 @@ func (c *ProviderClaim) Counts() ClaimCounts {
 	return n
 }
 
-// markStored makes an importing claim stored: the one way a claim becomes
-// stored from importing (the import's mark, Keep, a takeover finding the
-// person's delete), so a stored claim never holds a refusal's reason (the
-// fifth review of #310, S4).
+// markStored makes an importing claim stored (the import's mark, Keep, a
+// takeover finding the person's delete). Its refusal's reason goes when it
+// is written: inbox.SealSeen drops it from every stored claim, the person's
+// delete's included, and putClaim reads it back (the fifth review of #310,
+// S4).
 func (c *ProviderClaim) markStored(checkedIn string) {
-	c.State, c.ExcludedWhy, c.Refused, c.CheckedIn, c.ReconciledIn = ClaimStored, "", "", checkedIn, ""
+	c.State, c.ExcludedWhy, c.CheckedIn, c.ReconciledIn = ClaimStored, "", checkedIn, ""
 }
 
 // contentReason says why is a refusal for the message's bytes, which do

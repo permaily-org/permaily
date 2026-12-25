@@ -579,7 +579,8 @@ func (s *Service) nearExpiry(expires time.Time) error {
 	return nil
 }
 
-// putClaim writes c at version, with its expiry, and sets c.Version.
+// putClaim writes c at version, with its expiry, and sets c.Version and
+// c.Refused as written.
 func (s *Service) putClaim(ctx context.Context, b ProviderBox, c *ProviderClaim, version uint64, storedAt time.Time) error {
 	seen := seenOf(c, storedAt)
 	sealed, err := inbox.SealSeen(b.Box, c.Key, &seen)
@@ -590,7 +591,7 @@ func (s *Service) putClaim(ctx context.Context, b ProviderBox, c *ProviderClaim,
 	if err := s.cfg.Storage.PutEntry(ctx, e); err != nil {
 		return err
 	}
-	c.Version = e.Version
+	c.Version, c.Refused = e.Version, seen.Provider.Refused // the reason as sealed (S4)
 	return nil
 }
 

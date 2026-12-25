@@ -105,8 +105,16 @@ func OpenSeen(b Box, e *store.Entry) (*SeenEntry, error) {
 	return &s, nil
 }
 
-// SealSeen is the sealed value of a seen# entry of the box at key.
+// SealSeen is the sealed value of a seen# entry of the box at key. Every
+// write of a claim passes here, so here a stored claim loses a refusal's
+// reason, whichever path stored it (an import's mark, a Keep, a takeover of
+// a claim the person deleted, the person's delete itself): a content reason
+// is kept only until the copy is stored, and no later deleting or gone
+// brings it back (the fifth review of #310, S4). s is changed as sealed.
 func SealSeen(b Box, key string, s *SeenEntry) ([]byte, error) {
+	if s.State == SeenStored && s.Provider != nil {
+		s.Provider.Refused = ""
+	}
 	return sealJSON(b, s, PurposeSeen, key)
 }
 

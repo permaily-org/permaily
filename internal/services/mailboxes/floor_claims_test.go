@@ -3011,3 +3011,37 @@ func TestKeepClearsTheReason(t *testing.T) {
 		t.Fatalf("kept: %+v", st)
 	}
 }
+
+// S4 (the fifth review of #310): the person's delete of a message whose
+// claim a takeover holds importing, with too_large kept, over an earlier
+// writer's published copy, writes the claim stored and deleted without the
+// reason, and the takeover that finds it so answers it stored without it.
+func TestThePersonsDeleteClearsTheReason(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	imp := c.e.Importer()
+	o := gmailMsg("18e2")
+	cl, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Transit(ctx, b, cl, mailboxes.ClaimWrite{To: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil || fresh.Refused != mailboxes.ExcludedTooLarge {
+		t.Fatalf("taken over: %+v %v", fresh, err)
+	}
+	stop := c.failing(store.StepEntry, fresh.Key, errStopped)
+	err = imp.Import(ctx, b, fresh, mailboxes.ImportMessage{Raw: message("one"), Origin: mailboxes.OriginLive, CheckedIn: "n1"})
+	stop()
+	if !errors.Is(err, errStopped) {
+		t.Fatalf("the import stopped before its mark: %v", err)
+	}
+	if n, err := c.r.Delete(ctx, b.Box, []string{fresh.Message}); err != nil || n != 1 {
+		t.Fatalf("deleted %d: %v", n, err)
+	}
+	if st := c.claimState(t, o); st.State != mailboxes.ClaimStored || !st.Deleted || st.Refused != "" {
+		t.Fatalf("the person's delete: %+v", st)
+	}
+}
