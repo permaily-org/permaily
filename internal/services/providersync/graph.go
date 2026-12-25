@@ -836,6 +836,15 @@ func (st *step) graphTurns(live []*work) (bool, error) {
 		if !st.mayStart() {
 			break
 		}
+		if w.op == opImport && w.c == nil && !st.callsFit(2) {
+			// An import's claim is written only when its body and the
+			// parent after it fit: written and cut, it is a fresh claim
+			// that every attempt waits on until stale. The next step
+			// begins with this folder (the fifth review of #310, the slow
+			// lives).
+			st.cut = true
+			break
+		}
 		if err := st.open(w); errors.Is(err, errWait) {
 			w.waited = true
 		} else if err != nil {

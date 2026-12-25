@@ -107,6 +107,16 @@ func (st *step) alive() error { return st.ctx.Err() }
 // A step that says no has run out of time with work left (cut), and the
 // poll goes on with another step, within PollBudget and the lease: at a
 // pace of two calls a step a poll would otherwise do one step's work.
+// callsFit says n calls fit the step before StepCutoff at its pace, a
+// call never counted as more than CallTimeout.
+func (st *step) callsFit(n int) bool {
+	per := time.Duration(0)
+	if st.budget != nil {
+		per = min(st.budget.perCall(), providers.CallTimeout)
+	}
+	return st.alive() == nil && st.ctx.left()-StepCutoff >= time.Duration(n)*per
+}
+
 func (st *step) mayStart() bool {
 	per := time.Duration(0)
 	if st.budget != nil {
