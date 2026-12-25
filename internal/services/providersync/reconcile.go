@@ -128,6 +128,46 @@ func (st *step) oldEpochWaits(c *mailboxes.ProviderClaim) bool {
 // write; an IMAP folder's checks share one Evidence (a UID SEARCH of their
 // UIDs under the folder's UIDVALIDITY).
 func (st *step) decideBatch(ws []*work) error {
+	if st.kind == contracts.MailboxIMAP {
+		// A folder's checks at a time, their claims written just before
+		// the one Evidence that decides them: written all first, a slow
+		// step had no time left for any Evidence, and every claim was
+		// written checking again in every step (the fifth review of #310,
+		// the slow lives).
+		groups := map[string][]*work{}
+		var order []string
+		for _, w := range ws {
+			if _, ok := groups[w.o.Folder]; !ok {
+				order = append(order, w.o.Folder)
+			}
+			groups[w.o.Folder] = append(groups[w.o.Folder], w)
+		}
+		for _, folder := range order {
+			if !st.mayStart() {
+				return nil
+			}
+			var opened []*work
+			for _, w := range groups[folder] {
+				err := st.open(w)
+				if errors.Is(err, errWait) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if w.opened && !w.terminal {
+					opened = append(opened, w)
+				}
+			}
+			if len(opened) == 0 {
+				continue
+			}
+			if err := st.imapChecks(opened); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	var opened []*work
 	for _, w := range ws {
 		if !st.mayStart() {
