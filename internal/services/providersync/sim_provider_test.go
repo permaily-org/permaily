@@ -392,6 +392,14 @@ func (p *simProvider) graphFolderPurge(id string) {
 	purge(id)
 }
 
+// graphGone says a Graph folder is gone (purged) or was never made.
+func (p *simProvider) graphGone(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f := p.gfold[id]
+	return f == nil || f.gone
+}
+
 // graphExpire makes a folder's delta tokens unknown (syncStateNotFound).
 func (p *simProvider) graphExpire(id string) {
 	p.mu.Lock()

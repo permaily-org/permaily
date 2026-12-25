@@ -435,9 +435,12 @@ func (r *simRun) graphFolder(name string) string {
 	case "drafts":
 		return gDrafts
 	}
-	if id, ok := r.gnames[name]; ok {
+	if id, ok := r.gnames[name]; ok && !r.prov.graphGone(id) {
 		return id
 	}
+	// A name whose folder is gone is made again: Graph makes no folder
+	// under one that is gone (a message put in a nested place under a
+	// purged folder otherwise lived in a folder no ancestry reaches).
 	parent := ""
 	if i := strings.LastIndex(name, "/"); i >= 0 {
 		parent = r.graphFolder(name[:i])
