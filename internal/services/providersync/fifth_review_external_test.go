@@ -305,3 +305,32 @@ func TestAnEpochChangeEndsAnImportDatedAhead(t *testing.T) {
 		t.Fatalf("%d copies: the cost is that none is made", n)
 	}
 }
+
+// TestANewListingIsNeverAnsweredByAnOldOne: a Gmail resync's listing page,
+// kept while its units are pending, never answers a later resync's first
+// page, which lists what came since (the fifth review of #310: the kept
+// listing page reused across resyncs lost mail).
+func TestANewListingIsNeverAnsweredByAnOldOne(t *testing.T) {
+	w := newWorld(t, contracts.MailboxGmail)
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 2)
+	w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, -1))
+	w.fake.LosePosition(t)
+	failing := true
+	w.fake.Before = func(c providerstest.Call) error {
+		if c.Method == "raw" && failing {
+			return providers.ErrUnavailable
+		}
+		return nil
+	}
+	w.poll(a, id)
+	o := w.fake.Add(t, providerstest.Message(2), w.clock.Now().AddDate(0, 0, -1))
+	w.fake.LosePosition(t)
+	failing = false
+	w.settle(a, id, 8)
+	if !w.stored(a, id, o) {
+		t.Fatalf("a message listed only by the second resync was not copied: %+v; %v", w.claim(a, id, o), a.Counts())
+	}
+}

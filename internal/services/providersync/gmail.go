@@ -1,6 +1,7 @@
 package providersync
 
 import (
+	"fmt"
 	"errors"
 	"strconv"
 	"time"
@@ -256,9 +257,20 @@ func (st *step) gmailList(resync bool) (bool, error) {
 	// again every step (the fifth review of #310, the slow lives). Its ids
 	// only propose: each is admitted on its body's read.
 	pk := st.id() + "\x00gmail-" + scopeName
+	// The listing it belongs to: a resync's start, the backfill's bound;
+	// a new listing from its first page is never answered by an older
+	// one's kept page.
+	pos := from.PageToken
+	st.mu.Lock()
+	if resync {
+		pos += fmt.Sprintf("\x00%d\x00%s", st.sync.Resync.Baseline.HistoryID, st.sync.Resync.StartedAt)
+	} else {
+		pos += "\x00" + st.sync.Backfill.After.String()
+	}
+	st.mu.Unlock()
 	var page providers.Page
 	var err error
-	if kp, ok := st.e.keptPageOf(pk); ok && kp.round == resync && kp.link == from.PageToken {
+	if kp, ok := st.e.keptPageOf(pk); ok && kp.round == resync && kp.link == pos {
 		page = kp.page
 		st.e.count("page_kept")
 	} else {
@@ -274,7 +286,7 @@ func (st *step) gmailList(resync bool) (bool, error) {
 				n += len(u.Changes)
 			}
 			if n > 0 && n <= keptPageChanges {
-				st.e.keepPage(pk, keptPage{round: resync, link: from.PageToken, page: page, at: st.e.now()})
+				st.e.keepPage(pk, keptPage{round: resync, link: pos, page: page, at: st.e.now()})
 			} else {
 				st.e.dropPage(pk)
 			}
