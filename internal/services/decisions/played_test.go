@@ -347,8 +347,7 @@ func TestA37AttemptsThroughTheRealClient(t *testing.T) {
 	t.Run("at most Concurrent attempts open", func(t *testing.T) {
 		t.Parallel()
 		pl := newPlayed(t)
-		pl.tab.SetDelay(200 * time.Millisecond)
-		open := &openCount{rt: &http.Transport{
+		open := &openCount{hold: decide.Concurrent, full: make(chan struct{}), rt: &http.Transport{
 			DialContext:       pl.p.DialContext,
 			TLSClientConfig:   &tls.Config{RootCAs: pl.p.RootCAs(), MinVersion: tls.VersionTLS12},
 			ForceAttemptHTTP2: true,
@@ -369,9 +368,14 @@ func TestA37AttemptsThroughTheRealClient(t *testing.T) {
 	})
 }
 
-// openCount counts the requests open at once.
+// openCount counts the requests open at once. It holds every request until
+// hold of them are open together, and then a moment more, so that one past
+// them would be seen: how loaded the machine is changes nothing.
 type openCount struct {
 	rt         http.RoundTripper
+	hold       int
+	full       chan struct{}
+	once       sync.Once
 	mu         sync.Mutex
 	open, most int
 }
@@ -380,12 +384,21 @@ func (o *openCount) RoundTrip(r *http.Request) (*http.Response, error) {
 	o.mu.Lock()
 	o.open++
 	o.most = max(o.most, o.open)
+	held := o.open >= o.hold
 	o.mu.Unlock()
 	defer func() {
 		o.mu.Lock()
 		o.open--
 		o.mu.Unlock()
 	}()
+	if held {
+		o.once.Do(func() { time.AfterFunc(200*time.Millisecond, func() { close(o.full) }) })
+	}
+	select {
+	case <-o.full:
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
 	return o.rt.RoundTrip(r)
 }
 
