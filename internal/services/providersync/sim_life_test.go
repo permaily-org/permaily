@@ -916,15 +916,24 @@ func (r *simRun) probe() {
 		// stopped, so the backoff a streak from before them earns is no
 		// part of its bound (Gmail 3429: the first poll after the fleet
 		// came back failed on a held read, and the streak waited an hour).
+		healthy := false
 		for end := time.Now().Add(12 * time.Hour); time.Now().Before(end) && !r.oracle.stop(); {
 			sc, err := r.live()[0].eng.ScheduleOf(context.Background(), r.mailbox)
 			if err == nil && sc.Failures == 0 {
+				healthy = true
 				break
 			}
 			r.play(time.Now().Add(providersync.PollEvery))
 			if len(r.live()) == 0 {
 				return
 			}
+		}
+		if !healthy && !r.oracle.stop() {
+			// No poll succeeded in twelve hours of the faults that last:
+			// a finding, never a probe that waits in silence.
+			r.stats["probe_never_healthy"]++
+			r.oracle.fail("slow", "P3", "no poll succeeded in twelve hours after the faults stopped")
+			return
 		}
 	}
 	r.msgN = 100000

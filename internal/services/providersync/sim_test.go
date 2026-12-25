@@ -139,10 +139,14 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 				}
 				r.stats[fmt.Sprintf("settle_polls_%04d", polls)]++
 				if !time.Now().Before(end) {
-					// Out of room with writes in every hour: the hour after
-					// (quiet) says which, and only the known hourly rechecks
-					// pass, counted apart.
+					// Out of room: the hour after (quiet) says which writes
+					// kept it from a quiet hour, and a folder still owing
+					// its enumeration or its round is owed.
 					r.stats["settle_limit_reached"]++
+					if r.oracle.foldsOwe() {
+						r.stats["settle_folds_owed"]++
+						r.oracle.fail("owed", "P2", "a folder still owes its enumeration or its round at the settle limit")
+					}
 				}
 			} else {
 				r.play(time.Now().Add(r.script.Settle - 2*time.Hour))

@@ -531,3 +531,55 @@ func TestAnEnclaveBackAfterHoursWalksAgain(t *testing.T) {
 		})
 	}
 }
+
+// TestAnEnclaveBackOnAnOldWalkKeepsWhatTheOtherCopied: the other direction
+// of D30's stated cost (the orchestrator's check). While A is away for
+// twenty-five minutes, a folder is created and another moved out of junk,
+// and B copies a message from each; A comes back on its old walk, which
+// does not list the first and has the second excluded. Both copies stay,
+// and a new message in each is copied once A's next walk is done.
+func TestAnEnclaveBackOnAnOldWalkKeepsWhatTheOtherCopied(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	out := g.CreateFolder(g.WellKnownID("junkemail"), "out")
+	a := w.enclave()
+	b := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	w.clock.Advance(25 * time.Minute)
+	made := g.CreateFolder("inbox", "made")
+	if err := g.MoveFolder(out, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	g.Deliver(made, w.clock.Now(), providerstest.Message(1))
+	g.Deliver(out, w.clock.Now(), providerstest.Message(2))
+	for range 4 {
+		w.poll(b, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	if h := w.holds(id); !slices.Contains(h, 1) || !slices.Contains(h, 2) {
+		t.Fatalf("B did not copy both: %v", h)
+	}
+	w.poll(a, id)
+	if a.Counts()["walk_stale"] > 0 {
+		t.Fatal("A walked again: its old walk is not what this checks")
+	}
+	w.clock.Advance(providersync.PollEvery)
+	if h := w.holds(id); !slices.Contains(h, 1) || !slices.Contains(h, 2) {
+		t.Fatalf("A on its old walk removed what B copied: %v; %v", h, a.Counts())
+	}
+	g.Deliver(made, w.clock.Now(), providerstest.Message(3))
+	g.Deliver(out, w.clock.Now(), providerstest.Message(4))
+	for range 3 {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	h := w.holds(id)
+	for _, n := range []int{1, 2, 3, 4} {
+		if !slices.Contains(h, n) {
+			t.Fatalf("message %d not held after A's next walk: %v; %v", n, h, a.Counts())
+		}
+	}
+}
