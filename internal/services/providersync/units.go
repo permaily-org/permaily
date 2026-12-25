@@ -58,6 +58,7 @@ func (st *step) run() (bool, error) {
 	werr := st.end()
 	if werr != nil {
 		st.lostCounts()
+		st.ps.folds = nil
 	}
 	if werr != nil && err == nil && !errors.Is(werr, errSyncLost) {
 		err = werr

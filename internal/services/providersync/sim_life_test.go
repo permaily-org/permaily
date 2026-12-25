@@ -30,6 +30,9 @@ type simScript struct {
 	Unlabelled int
 	PassEvery  time.Duration
 	Faults     simFaultRates
+	// Slow is a life's lasting slowness, on from connecting to its end,
+	// the settle included (the fifth review of #310).
+	Slow simSlow
 	// FaultsFor is how long after connecting the faults are armed; Settle
 	// how long the world runs, faults off, after the last step.
 	FaultsFor time.Duration
@@ -48,6 +51,16 @@ type simFaultRates struct {
 	// ProvEpoch: an IMAP folder's UIDVALIDITY changes during an evidence
 	// call (the fourth review of #310).
 	StoreSlowRead, ProvEpoch int
+}
+
+// simSlow is what stays slow for a whole life: every provider call answers
+// in Pace (14 to 24 seconds, under CallTimeout); every store read in
+// StoreRead, and StoreBlock per mille of them never, until their deadline;
+// an IMAP server's enumeration pages hold at most Slice UIDs, so a reset's
+// enumeration takes many pages that an outage can cut apart.
+type simSlow struct {
+	Pace, StoreRead   time.Duration
+	StoreBlock, Slice int
 }
 
 // simStep is one change of the world.
@@ -118,6 +131,9 @@ func (sc *simScript) Go() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "&simScript{\n\tSeed: %d, Kind: %q, HistoryDays: %d, RetentionDays: %d, Unlabelled: %d, PassEvery: %s,\n", sc.Seed, sc.Kind, sc.HistoryDays, sc.RetentionDays, sc.Unlabelled, goDuration(sc.PassEvery))
 	fmt.Fprintf(&b, "\tFaults: %#v,\n", sc.Faults)
+	if sc.Slow != (simSlow{}) {
+		fmt.Fprintf(&b, "\tSlow: %#v,\n", sc.Slow)
+	}
 	fmt.Fprintf(&b, "\tFaultsFor: %s, Settle: %s,\n", goDuration(sc.FaultsFor), goDuration(sc.Settle))
 	b.WriteString("\tHistory: []simStep{\n")
 	for _, s := range sc.History {
@@ -147,7 +163,9 @@ func simPlaces(kind contracts.MailboxKind) (included, excluded []string) {
 	case contracts.MailboxGmail:
 		return []string{"inbox", "archive", "starred", "label", "important", "sentinbox"}, []string{"spam", "trash", "sent", "draft"}
 	case contracts.MailboxOutlook:
-		return []string{"inbox", "archive", "f1", "f2", "f1/sub"}, []string{"junk", "deleted", "sent", "drafts", "junk/sub"}
+		// Eight links below the root, MaxFolderDepth, under a folder of
+		// the person's and under junk (the fifth review of #310, S2).
+		return []string{"inbox", "archive", "f1", "f2", "f1/sub", "f1/a/b/c/d/e/f/g"}, []string{"junk", "deleted", "sent", "drafts", "junk/sub", "junk/s/t/u/v/w/x/y"}
 	}
 	return []string{"INBOX", "Archive", "F1", "F2", "F1/Sub"}, []string{"Junk", "Trash", "Sent", "Drafts", "Junk/Sub"}
 }
@@ -165,6 +183,15 @@ func generate(seed uint64, kind contracts.MailboxKind, size int) *simScript {
 			ProvThrottle: g.IntN(30), ProvFail: g.IntN(40), ProvSlow: g.IntN(30), ProvNever: g.IntN(8), ProvPage: g.IntN(60), ProvNone: g.IntN(60),
 			StoreSlowRead: g.IntN(60), ProvEpoch: g.IntN(40),
 		}
+	}
+	if g.IntN(5) == 0 {
+		// A slow life: Graph and IMAP answering in 14 to 24 seconds a
+		// call, the store's reads in seconds, some held to their deadline,
+		// to the end; its mail is copied within the settle all the same.
+		sc.Slow = simSlow{Pace: time.Duration(14+g.IntN(11)) * time.Second, StoreRead: time.Duration(1+g.IntN(5)) * time.Second, StoreBlock: g.IntN(6)}
+	}
+	if kind == contracts.MailboxIMAP && g.IntN(3) == 0 {
+		sc.Slow.Slice = 1 + g.IntN(3)
 	}
 	inc, exc := simPlaces(kind)
 	n := 0
@@ -279,6 +306,27 @@ func generate(seed uint64, kind contracts.MailboxKind, size int) *simScript {
 			if len(recent) > 4 {
 				recent = recent[1:]
 			}
+		}
+	}
+	if kind == contracts.MailboxIMAP && g.IntN(6) == 0 {
+		// An enumeration cut between pages for hours, with a date ahead
+		// (the fifth review of #310, S1): a message dated three days
+		// ahead is copied live, its folder's UIDVALIDITY changes, and the
+		// new epoch's enumeration, which refuses it while its date is
+		// ahead, is cut by an outage past that date.
+		at += time.Duration(1+g.IntN(30)) * time.Minute
+		n++
+		sc.Steps = append(sc.Steps, simStep{At: at, Op: "add", N: n, S: inc[0], D: dFuture})
+		for range 2 + g.IntN(6) {
+			n++
+			sc.Steps = append(sc.Steps, simStep{At: at, Op: "add", N: n, S: inc[0], D: dNow})
+		}
+		at += time.Duration(10+g.IntN(30)) * time.Minute
+		sc.Steps = append(sc.Steps, simStep{At: at, Op: "lose", S: inc[0]})
+		at += time.Duration(1+g.IntN(20)) * time.Minute
+		sc.Steps = append(sc.Steps, simStep{At: at, Op: "outage", D: 3*24*60 + g.IntN(24*60)})
+		if sc.Slow.Slice == 0 {
+			sc.Slow.Slice = 1 + g.IntN(2)
 		}
 	}
 	if g.IntN(12) == 0 {

@@ -159,6 +159,8 @@ type simStatusAt struct {
 type simProvider struct {
 	kind  contracts.MailboxKind
 	sched *simSched
+	// slice bounds an IMAP enumeration's page, the server's own (simSlow).
+	slice int
 
 	mu       sync.Mutex
 	seq      uint64
@@ -658,7 +660,9 @@ func (p *simProvider) refresh(seq uint64) {
 // graphClass walks a folder's ancestry: excluded under an excluded
 // well-known folder, unknown when a parent is missing, included at the root.
 func (p *simProvider) graphClass(id string) providers.Class {
-	for range providers.MaxFolderDepth + 1 {
+	// A top folder's parent is "" here, the root: MaxFolderDepth links
+	// are as many folders, the engine's bound.
+	for range providers.MaxFolderDepth {
 		f, ok := p.gfold[id]
 		if !ok || f.gone {
 			return providers.ClassUnknown
@@ -845,7 +849,7 @@ func (s *simGraphSource) Listing(_ context.Context, w *providers.FolderWalk) (pr
 // simWalkClass places a folder as the walk read the tree: excluded below
 // a well-known folder, included below the root, unknown otherwise.
 func simWalkClass(found map[string]providers.Folder, id string) providers.Class {
-	for range providers.MaxFolderDepth + 1 {
+	for range providers.MaxFolderDepth {
 		f, ok := found[id]
 		if !ok {
 			return providers.ClassUnknown
@@ -1245,6 +1249,9 @@ func (p *simProvider) imapSlice(name string, from providers.Position, below uint
 	head := providers.Position{UIDValidity: f.validity, UIDNext: f.next, ModSeq: p.seq}
 	if first >= end {
 		return providers.Page{Done: true, Head: head, Next: providers.Position{UIDValidity: f.validity, UIDNext: first}}, nil
+	}
+	if !live && p.slice > 0 {
+		limit = min(limit, p.slice)
 	}
 	last := min(first+uint32(limit)-1, end-1) //nolint:gosec // G115: limit is 1 to IMAPSlice
 	u := providers.Unit{ID: fmt.Sprintf("%d:%d:%d", f.validity, first, last)}

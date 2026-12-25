@@ -75,6 +75,12 @@ type step struct {
 
 // foldEntry is a folder's cursor as read, and the version it is at (0: not
 // there yet).
+// foldText is a fold# entry's plain text at a version (nil: none there).
+type foldText struct {
+	plain   []byte
+	version uint64
+}
+
 type foldEntry struct {
 	key     string
 	c       *FolderCursor
@@ -228,20 +234,29 @@ func (st *step) readFold(h string) (*foldEntry, error) {
 	}
 	key := foldKey(h)
 	f := &foldEntry{key: key}
-	ent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), key)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-	case err != nil:
-		return nil, err
-	default:
-		f.version = ent.Version
-		if plain, err := envelope.OpenText(st.box.Box.Key, ent.Value, st.aad(PurposeFold, key)); err == nil {
-			if c, err := UnmarshalFold(plain); err == nil {
-				f.c = c
-			}
+	if t, ok := st.ps.folds[h]; ok {
+		// Read or written by an earlier step of this poll.
+		f.version = t.version
+		if t.plain != nil {
+			f.c, _ = UnmarshalFold(t.plain)
 		}
-		if f.c == nil {
-			st.e.count("fold_unreadable")
+	} else {
+		ent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), key)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			return nil, err
+		default:
+			f.version = ent.Version
+			if plain, err := envelope.OpenText(st.box.Box.Key, ent.Value, st.aad(PurposeFold, key)); err == nil {
+				if c, err := UnmarshalFold(plain); err == nil {
+					f.c = c
+					st.ps.keepFold(h, foldText{plain: plain, version: ent.Version})
+				}
+			}
+			if f.c == nil {
+				st.e.count("fold_unreadable")
+			}
 		}
 	}
 	if st.folds == nil {
@@ -288,11 +303,32 @@ func (st *step) writeFold(f *foldEntry) error {
 		return err
 	}
 	ent := &store.Entry{Partition: st.partition(), Key: f.key, Value: sealed, Version: f.version, UpdatedAt: st.e.now()}
+	h := strings.TrimPrefix(f.key, foldKey(""))
 	if err := st.e.cfg.Entries.PutEntry(st.ctx, ent); err != nil {
+		st.ps.forgetFold(h)
 		return err
 	}
 	f.version, f.dirty = ent.Version, false
+	st.ps.keepFold(h, foldText{plain: plain, version: ent.Version})
 	return nil
+}
+
+// keepFold keeps a fold# entry for the poll's later steps.
+func (ps *pollState) keepFold(h string, t foldText) {
+	if ps == nil {
+		return
+	}
+	if ps.folds == nil {
+		ps.folds = map[string]foldText{}
+	}
+	ps.folds[h] = t
+}
+
+// forgetFold drops one, after a write that failed or a delete.
+func (ps *pollState) forgetFold(h string) {
+	if ps != nil {
+		delete(ps.folds, h)
+	}
 }
 
 // deleteFold deletes a folder's cursor as read.
@@ -308,6 +344,7 @@ func (st *step) deleteFold(f *foldEntry) error {
 	if err != nil {
 		return err
 	}
+	st.ps.forgetFold(strings.TrimPrefix(f.key, foldKey("")))
 	if ent.Version != f.version {
 		return store.ErrConflict
 	}

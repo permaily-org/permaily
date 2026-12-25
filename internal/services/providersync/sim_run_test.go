@@ -141,6 +141,7 @@ func newSimRun(t *testing.T, sc *simScript) *simRun {
 		r.cfg.OutlookOpen, r.cfg.MicrosoftClientID = true, "00000000-0000-0000-0000-000000000000"
 	}
 	r.prov = newSimProvider(sc.Kind, sched)
+	r.prov.slice = sc.Slow.Slice
 	r.prov.unlabelled = sc.Unlabelled
 	r.tokens = &simTokens{p: r.prov}
 	r.oracle = newSimOracle(r)
@@ -298,7 +299,19 @@ func (r *simRun) fate(w *simWaiter) simFate {
 	switch w.what {
 	case "store":
 		lat := time.Duration(1+r.rng.IntN(20)) * time.Millisecond
-		if !r.faultsOn || strings.HasPrefix(w.desc, "record") || strings.Contains(w.desc, " system ") {
+		if strings.HasPrefix(w.desc, "record") || strings.Contains(w.desc, " system ") {
+			return simFate{delay: lat}
+		}
+		if slow := r.script.Slow; !w.write && slow.StoreRead > 0 {
+			// A slow life's reads, to its end: slow, and some held to
+			// their deadline.
+			if roll(slow.StoreBlock) {
+				r.stats["store_blocked"]++
+				return simFate{never: true}
+			}
+			lat = slow.StoreRead
+		}
+		if !r.faultsOn {
 			return simFate{delay: lat}
 		}
 		switch {
@@ -323,6 +336,10 @@ func (r *simRun) fate(w *simWaiter) simFate {
 		return simFate{}
 	case "provider", "token":
 		lat := time.Duration(50+r.rng.IntN(700)) * time.Millisecond
+		if w.what == "provider" && r.script.Slow.Pace > 0 {
+			// A slow life's provider, to its end.
+			lat = r.script.Slow.Pace
+		}
 		if !r.faultsOn {
 			return simFate{delay: lat}
 		}

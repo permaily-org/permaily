@@ -100,13 +100,32 @@ var simMutants = []simMutant{
 	{"r1-wrong-epoch", "R1: an old epoch's copy goes on another epoch's finished enumeration", []simEdit{
 		{"effects.go", "if observed != 0 && fe.c != nil && fe.c.UIDValidity == observed && fe.c.Reset && fe.c.BackfillDone {", "if fe.c != nil && fe.c.UIDValidity > c.Occurrence.UIDValidity && fe.c.Reset && fe.c.BackfillDone {"},
 	}},
-	{"r2-kept-place-refuses", "R2: a place kept between steps refuses", []simEdit{
-		{"reconcile.go", "if kept && kp.class == providers.ClassIncluded && st.e.now().Sub(kp.at) < KeepFor {", "if kept && st.e.now().Sub(kp.at) < KeepFor {"},
-		{"reconcile.go", "if class == providers.ClassIncluded {\n\t\tkeepIn(st.e, &st.e.keptPlaces", "if true {\n\t\tkeepIn(st.e, &st.e.keptPlaces"},
+	{"s2-kept-link-refuses", "S2: a link kept from before the unit began refuses, or passes over additions", []simEdit{
+		{"reconcile.go", "if missing == \"\" && (class == providers.ClassIncluded || oldest.IsZero() || !oldest.Before(since)) {", "if missing == \"\" {"},
+	}},
+	{"s2-removal-on-kept-links", "S2: a published copy's watcher handed off on links kept from other steps", []simEdit{
+		{"reconcile.go", "return st.ancestry(w, folder, since, true)", "return st.ancestry(w, folder, time.Time{}, false)"},
 	}},
 	{"r4-walk-takes-the-step", "R4: the walk of the claims reads until the deadline", []simEdit{
-		{"counts.go", "if st.e.now().Sub(began) >= TallyShare || st.ctx.left() < StepCutoff+TallyShare {", "if false && (st.e.now().Sub(began) >= TallyShare || st.ctx.left() < StepCutoff+TallyShare) {"},
+		{"counts.go", "ctx, cancel := withDeadline(st.ctx, st.e.clock, st.e.now().Add(TallyShare))", "ctx, cancel := context.WithCancel(st.ctx)"},
+		{"counts.go", "|| st.ctx.left() < StepCutoff+TallyShare {", "{"},
 		{"counts.go", "\tTallyPages = 20\n", "\tTallyPages = 2000\n"},
+	}},
+	{"s3-walk-read-holds-the-step", "S3: a walk's read that waits or fails holds the step, step after step", []simEdit{
+		{"counts.go", "ctx, cancel := withDeadline(st.ctx, st.e.clock, st.e.now().Add(TallyShare))", "ctx, cancel := context.WithCancel(st.ctx)"},
+		{"counts.go", "resting && st.e.now().Sub(rest) < PollEvery", "resting && st.e.now().Sub(rest) < 0"},
+	}},
+	{"s1-judged-when-decided", "S1: an old epoch judged by the time of the decision, not when its enumeration began", []simEdit{
+		{"effects.go", "c.Date.After(fe.c.EnumBegan.Add(-clockSkew))", "c.Date.After(st.e.now())"},
+	}},
+	{"s4-stored-keeps-refusal", "S4: a claim stored keeps its refusal's reason", []simEdit{
+		{"../../inbox/deliver.go", "\tif s.State == SeenStored && s.Provider != nil {\n\t\ts.Provider.Refused = \"\"\n\t}\n", ""},
+	}},
+	{"pace-overruns", "a call started that does not fit the step at its pace", []simEdit{
+		{"step.go", "if st.alive() != nil || st.ctx.left()-StepCutoff < per {", "if st.alive() != nil || st.ctx.left() < StepCutoff {"},
+	}},
+	{"cut-ends-poll", "a step cut by time ends its poll", []simEdit{
+		{"units.go", "return (more || st.cut) && st.syncOK, nil", "return more && st.syncOK, nil"},
 	}},
 	{"r6-takeover-drops-reason", "R6: a takeover clears the content reason", []simEdit{
 		{"../mailboxes/provider_service.go", "c.Replaced, c.Refused = replaced, reason", "c.Replaced, c.Refused = replaced, reason[:0]"},

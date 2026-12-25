@@ -311,7 +311,15 @@ func (st *step) markGoneFolders() error {
 // lost the write that started it (G4): a fold# naming a reset whose
 // reconciliation is not the one running, and not done, starts it again;
 // once one completes, the folders it paid are cleared (reconciledResets).
+// It reads every folder's fold#, once a poll, not once a step: at a slow
+// store a step's time would go to these reads and none to the provider
+// (the fifth review of #310, S3); a debt found a poll later is paid a poll
+// later, and nothing waits on it.
 func (st *step) owedResets() error {
+	if st.ps.debtsRead {
+		return nil
+	}
+	st.ps.debtsRead = true
 	running, began := st.running()
 	var owed, debts []string
 	for _, f := range st.cursored() {

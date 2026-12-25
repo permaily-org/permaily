@@ -45,9 +45,18 @@ type pollState struct {
 	list     *providers.FolderList
 	foldKeys map[string]bool
 	// settled are the folders this poll left nothing to do (F10);
-	// walkShared says the poll gave the refresh walk its share (H2).
+	// walkShared says the poll gave the refresh walk its share (H2);
+	// debtsRead that it read its folders' reset debts (owedResets).
 	settled    map[string]bool
 	walkShared bool
+	debtsRead  bool
+	// folds are the fold# entries as this poll last read or wrote them,
+	// their plain text at their version: a later step of the poll reads
+	// them here, not from the store (the lease makes the poll their one
+	// writer, and every write is at the version read, so a stale one only
+	// fails a write, after which the poll reads them again). A step that
+	// fails forgets them.
+	folds map[string]foldText
 	// keptFirst says the poll took a kept page's folder first (H7).
 	keptFirst bool
 }
@@ -136,6 +145,7 @@ func (e *Engine) recoverStep(ps *pollState, more *bool) {
 	if p := recover(); p != nil {
 		e.panicked()
 		ps.fail(errPanicked)
+		ps.folds = nil
 		*more = false
 	}
 }
@@ -494,6 +504,7 @@ func (e *Engine) dropToken(mailbox string) {
 // from.
 func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, sched *Schedule, err error) {
 	ps := st.ps
+	ps.folds = nil
 	if st.ctx != nil && st.ctx.Err() != nil && !errors.Is(err, errPanicked) {
 		// The step's own deadline passed while a call was under way (an
 		// adapter may answer it as its own cancellation): the step ran out

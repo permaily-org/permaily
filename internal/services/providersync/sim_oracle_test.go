@@ -37,7 +37,9 @@ import (
 //   - person-holds: a copy the person deleted never comes back while its
 //     claim lives (choice 11), the late item of choice 41 named;
 //   - held-twice: no occurrence has two copies;
-//   - terminal-readable: no copy is readable under a claim gone or excluded.
+//   - terminal-readable: no copy is readable under a claim gone or excluded;
+//   - refusal-back: a claim stored never counts a refusal again, by any
+//     later write (the fifth review of #310, S4).
 //
 // After the faults stop and the life settles: what the person holds is
 // exactly what the provider holds within the admission rules (the record's
@@ -60,6 +62,9 @@ type simClaimView struct {
 	// refused: a content reason (too large, too complex) one of its writes
 	// committed, which no write but a stored copy may take away (R6).
 	refused string
+	// stored: a write of it marked a copy stored since it was last
+	// importing; a refusal it took away never comes back (S4).
+	stored bool
 }
 
 type simItemView struct {
@@ -245,7 +250,19 @@ func (o *simOracle) claimWritten(op simOp) {
 	}
 	v.prevSeq, v.lastSeq, v.prevState = v.lastSeq, o.seq, v.state
 	v.state, v.deleted, v.message, v.version = c.State, c.Deleted, c.Message, c.Version
-	switch n := c.Counts(); {
+	n := c.Counts()
+	switch {
+	case c.State == mailboxes.ClaimImporting:
+		v.stored = false
+	case c.State == mailboxes.ClaimStored:
+		v.stored = true
+	case v.stored && n.TooLarge+n.TooComplex > 0:
+		// The fifth review of #310, S4: a claim stored loses its reason,
+		// whichever path stored it, and no later deleting or gone brings
+		// it back.
+		o.fail("refusal-back", "P3", "%s's claim was stored and counts a refusal again (%s)", o.name(v.occ), c.State)
+	}
+	switch {
 	case n.TooLarge > 0:
 		v.refused = mailboxes.ExcludedTooLarge
 	case n.TooComplex > 0:
