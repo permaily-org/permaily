@@ -1,6 +1,7 @@
 package providersync
 
 import (
+	"fmt"
 	"context"
 	"errors"
 	"time"
@@ -101,16 +102,6 @@ func (st *step) reconcile() (bool, error) {
 	}
 	st.mu.Unlock()
 	return !walked && !stopped, nil
-}
-
-// oldEpochOf says o is an occurrence of an IMAP epoch its folder's cursor
-// no longer has.
-func (st *step) oldEpochOf(o providers.Occurrence) bool {
-	if o.Kind != contracts.MailboxIMAP {
-		return false
-	}
-	fe, err := st.readFold(st.folderHMAC(o.Folder))
-	return err == nil && fe.c != nil && fe.c.UIDValidity != o.UIDValidity
 }
 
 // oldEpochWaits says c is an old IMAP epoch's copy whose included folder's
@@ -224,12 +215,13 @@ func (st *step) imapChecks(ws []*work) error {
 	groups := map[string][]*work{}
 	var order []string
 	for _, w := range ws {
-		if w.op == opImport && st.oldEpochOf(w.o) {
-			// An import of an old epoch's occurrence, taken over stale: its
-			// body cannot be read under a UIDVALIDITY the folder no longer
-			// has, so its folder's Evidence decides it, as an old epoch's
-			// copy is decided (oldEpoch, commit), never a read that fails
-			// or does not fit (found by the slow lives).
+		if w.op == opImport && w.c != nil && w.c.Acquired == mailboxes.AcquiredStale && !st.keptPresent(w.o) {
+			// An import taken over stale: its folder's one Evidence says
+			// first whether its message is still there (an old epoch's
+			// occurrence never is), so a body is read only for one that
+			// is, and a gone one ends on that Evidence, never on a read
+			// that fails and then an Evidence that no longer fits the step
+			// (found by the slow lives).
 			if _, ok := groups[w.o.Folder]; !ok {
 				order = append(order, w.o.Folder)
 			}
@@ -281,7 +273,20 @@ func (st *step) imapChecks(ws []*work) error {
 			if evs[i].Occurrence != w.o {
 				return providers.ErrInvalid
 			}
-			err := st.commit(w, evs[i])
+			var err error
+			switch {
+			case w.op == opImport && st.gone(evs[i]):
+				err = st.notFoundAtImport(w, &evs[i])
+			case w.op == opImport && st.mayStart():
+				err = st.finish(w)
+			case w.op == opImport:
+				// There, and no call left for its body: the next attempt
+				// reads the body first (a kept value that only admits).
+				st.keepPresent(w.o)
+				continue
+			default:
+				err = st.commit(w, evs[i])
+			}
 			if errors.Is(err, errWait) {
 				continue
 			}
@@ -581,4 +586,31 @@ func (st *step) ancestry(w *work, folder string, since time.Time, strict bool) (
 		keepIn(st.e, &st.e.keptLinks, st.id()+"\x00"+missing, keptPlace{value: p, at: st.e.now()})
 	}
 	return providers.ClassUnknown, false, nil
+}
+
+// keepPresent keeps, within KeepFor, that an IMAP occurrence a stale import
+// waits on was there at its folder's Evidence, so the next attempt reads its
+// body first: at a slow pace the Evidence and the body did not fit one step.
+// It only admits: the body's read decides.
+func (st *step) keepPresent(o providers.Occurrence) {
+	keepIn(st.e, &st.e.keptParents, st.id()+"\x00present\x00"+simplePresentKey(o), keptPlace{at: st.e.now()})
+}
+
+// keptPresent says keepPresent kept o within KeepFor.
+func (st *step) keptPresent(o providers.Occurrence) bool {
+	st.e.mu.Lock()
+	defer st.e.mu.Unlock()
+	kp, ok := st.e.keptParents[st.id()+"\x00present\x00"+simplePresentKey(o)]
+	return ok && st.e.now().Sub(kp.at) < KeepFor
+}
+
+// forgetPresent forgets what keepPresent kept of o.
+func (st *step) forgetPresent(o providers.Occurrence) {
+	st.e.mu.Lock()
+	defer st.e.mu.Unlock()
+	delete(st.e.keptParents, st.id()+"\x00present\x00"+simplePresentKey(o))
+}
+
+func simplePresentKey(o providers.Occurrence) string {
+	return fmt.Sprintf("%s\x00%d\x00%d", o.Folder, o.UIDValidity, o.UID)
 }

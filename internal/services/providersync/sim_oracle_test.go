@@ -270,8 +270,16 @@ func (o *simOracle) claimWritten(op simOp) {
 		v.stored = false
 	case c.State == mailboxes.ClaimStored:
 		v.stored = true
-		if oc := o.r.prov.occOf(v.occ); oc != nil {
-			o.heldN[oc.n] = true
+		// A claim turning stored holds its copy: its item is there at that
+		// moment, or the engine marked a copy it does not have.
+		if v.prevState == mailboxes.ClaimImporting && !c.Deleted && c.Message != "" && time.Now().Before(c.ExpiresAt) {
+			if o.itemThere(c.Message) {
+				if oc := o.r.prov.occOf(v.occ); oc != nil {
+					o.heldN[oc.n] = true
+				}
+			} else {
+				o.fail("stored-without-copy", "P1", "%s's claim was written stored with no copy (%s)", o.name(v.occ), op.actor)
+			}
 		}
 	case v.stored && n.TooLarge+n.TooComplex > 0:
 		// The fifth review of #310, S4: a claim stored loses its reason,

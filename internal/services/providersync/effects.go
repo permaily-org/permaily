@@ -338,6 +338,12 @@ func (st *step) notFoundAtImport(w *work, ev *providers.Evidence) error {
 		return st.reject(w, mailboxes.ClaimGone, "")
 	}
 	if ev == nil {
+		if !st.mayStart() {
+			// No call left for the Evidence a gone body needs: it waits,
+			// and the next attempt asks that Evidence first.
+			st.forgetPresent(w.o)
+			return errWait
+		}
 		e, err := st.evidence(w, providers.Scope{Kind: st.kind, Folder: st.scopeFolder(w.o)}, w.o)
 		if err != nil {
 			return err
@@ -930,18 +936,6 @@ func (st *step) commit(w *work, ev providers.Evidence) error {
 		fate, err := st.oldEpoch(c, ev.UIDValidity)
 		if err != nil {
 			return err
-		}
-		if c.State == mailboxes.ClaimImporting {
-			// An old epoch's import taken over stale (imapChecks): gone
-			// as an old epoch's copy would go; kept, it ends as a refused
-			// import (a copy an earlier writer published kept, stored);
-			// waiting, it stays importing for a later check.
-			switch fate {
-			case fateWait:
-				return errWait
-			case fateKeep:
-				return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
-			}
 		}
 		if fate != fateDelete {
 			// Back stored with the proofs it had: retained (G2), or left
