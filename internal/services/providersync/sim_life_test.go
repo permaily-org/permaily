@@ -312,7 +312,7 @@ func generate(seed uint64, kind contracts.MailboxKind, size int) *simScript {
 			}
 		}
 	}
-	if kind == contracts.MailboxIMAP && g.IntN(6) == 0 {
+	if kind == contracts.MailboxIMAP && g.IntN(3) == 0 {
 		// An enumeration cut between pages for hours, with a date ahead
 		// (the fifth review of #310, S1): a message dated three days
 		// ahead is copied live, its folder's UIDVALIDITY changes, and the
@@ -331,6 +331,11 @@ func generate(seed uint64, kind contracts.MailboxKind, size int) *simScript {
 		sc.Steps = append(sc.Steps, simStep{At: at, Op: "outage", D: 3*24*60 + g.IntN(24*60)})
 		if sc.Slow.Slice == 0 {
 			sc.Slow.Slice = 1 + g.IntN(2)
+		}
+		if sc.Slow.Pace == 0 {
+			// Slow, so its pages take steps an outage can fall between.
+			sc.Slow.Pace = time.Duration(14+g.IntN(11)) * time.Second
+			sc.Settle = 24 * time.Hour
 		}
 	}
 	if g.IntN(12) == 0 {

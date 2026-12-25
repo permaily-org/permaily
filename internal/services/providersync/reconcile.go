@@ -168,8 +168,10 @@ func (st *step) imapChecks(ws []*work) error {
 		for i, w := range g {
 			occs[i] = w.o
 		}
-		if err := st.alive(); err != nil {
-			return err
+		if !st.mayStart() {
+			// No call fits: these checks wait, their claims taken over
+			// once stale (an Evidence begun would outrun the step, D17).
+			return st.alive()
 		}
 		evs, err := st.src.Evidence(st.ctx, providers.Scope{Kind: st.kind, Folder: folder}, occs)
 		if err != nil {

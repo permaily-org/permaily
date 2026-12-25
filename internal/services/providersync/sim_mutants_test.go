@@ -101,7 +101,7 @@ var simMutants = []simMutant{
 		{"effects.go", "if observed != 0 && fe.c != nil && fe.c.UIDValidity == observed && fe.c.Reset && fe.c.BackfillDone {", "if fe.c != nil && fe.c.UIDValidity > c.Occurrence.UIDValidity && fe.c.Reset && fe.c.BackfillDone {"},
 	}},
 	{"s2-kept-link-refuses", "S2: a link kept from before the unit began refuses, or passes over additions", []simEdit{
-		{"reconcile.go", "if missing == \"\" && (class == providers.ClassIncluded || oldest.IsZero() || !oldest.Before(since)) {", "if missing == \"\" {"},
+		{"reconcile.go", "if missing == \"\" && (class == providers.ClassIncluded || oldest.IsZero() || !oldest.Before(since)) {", "if missing == \"\" && (class == providers.ClassIncluded || oldest.IsZero() || true) {"},
 	}},
 	{"s2-removal-on-kept-links", "S2: a published copy's watcher handed off on links kept from other steps", []simEdit{
 		{"reconcile.go", "return st.ancestry(w, folder, since, true)", "return st.ancestry(w, folder, time.Time{}, false)"},
@@ -122,7 +122,7 @@ var simMutants = []simMutant{
 		{"../../inbox/deliver.go", "\tif s.State == SeenStored && s.Provider != nil {\n\t\ts.Provider.Refused = \"\"\n\t}\n", ""},
 	}},
 	{"pace-overruns", "a call started that does not fit the step at its pace", []simEdit{
-		{"step.go", "if st.alive() != nil || st.ctx.left()-StepCutoff < per {", "if st.alive() != nil || st.ctx.left() < StepCutoff {"},
+		{"step.go", "if st.alive() != nil || st.ctx.left()-StepCutoff < per {", "if st.alive() != nil || st.ctx.left() < StepCutoff+0*per {"},
 	}},
 	{"cut-ends-poll", "a step cut by time ends its poll", []simEdit{
 		{"units.go", "return (more || st.cut) && st.syncOK, nil", "return more && st.syncOK, nil"},
