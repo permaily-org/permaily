@@ -498,6 +498,14 @@ func (st *step) graphRoundsDone() (bool, error) {
 // deltas, a folder whose pending unit's page this enclave kept: at the pace
 // of a slow Graph, its import has the step's whole time (H7).
 func (st *step) keptFirst() (done, effected bool, err error) {
+	if h := st.ps.first; h != "" {
+		st.ps.first = ""
+		for _, f := range st.cursored() {
+			if f.Folder == h {
+				return st.graphFolder(f)
+			}
+		}
+	}
 	if st.ps.keptFirst {
 		return true, false, nil
 	}
@@ -645,6 +653,13 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		}
 		if !res.done && fe.c.Unit != nil {
 			st.e.notePageUnit(pk, fe.c.Unit.Nonce)
+		}
+		if !res.done && res.waiting && st.cut {
+			// An import deferred for the step's time: the poll's next step
+			// begins with it, the step's whole time its own (H7; the
+			// fifth review of #310, the slow lives).
+			st.ps.first = f.Folder
+			return false, true, nil
 		}
 		if !res.done && res.waiting {
 			// Another worker's younger claim: this folder waits for a

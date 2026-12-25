@@ -53,6 +53,9 @@ type pollState struct {
 	// reconcileShared: the poll gave an owed reconciliation its turn
 	// before the folders' rotation.
 	reconcileShared bool
+	// first is the Graph folder whose import a step deferred for its
+	// time: the next step begins with it.
+	first string
 	// liveRead are the IMAP folders whose live this poll read to its end
 	// ("" for Gmail's history).
 	liveRead map[string]bool

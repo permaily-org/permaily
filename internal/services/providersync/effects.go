@@ -414,6 +414,7 @@ func (st *step) placeFirst(w *work, per time.Duration) error {
 		}
 		if !fits(1) {
 			st.e.count("import_deferred")
+			st.cut = true
 			return errWait
 		}
 		ev, err := st.evidence(w, providers.Scope{Kind: st.kind, Folder: st.scopeFolder(w.o)}, w.o)
@@ -425,6 +426,7 @@ func (st *step) placeFirst(w *work, per time.Duration) error {
 		}
 		if ev.Fact != providers.FactPresent {
 			st.e.count("import_deferred")
+			st.cut = true
 			return errWait
 		}
 		parent = ev.Parent
@@ -436,6 +438,7 @@ func (st *step) placeFirst(w *work, per time.Duration) error {
 	}
 	if !settled || !fits(2) {
 		st.e.count("import_deferred")
+		st.cut = true
 		return errWait
 	}
 	return nil
