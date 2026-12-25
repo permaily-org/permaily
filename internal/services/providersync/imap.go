@@ -29,6 +29,16 @@ func (e *Engine) imapLimit(key string) int {
 // backfill and, at most hourly, its presence; then a reconciliation. One
 // unit with effects at most.
 func (st *step) runIMAP() (bool, error) {
+	if !st.ps.reconcileShared && st.mayStart() {
+		// The reconciliation's share, once a poll, first: at a slow pace
+		// the listing and the folders' turns take every call of a poll,
+		// and one owed would never end (the fifth review of #310, the slow
+		// lives). Its checks need no listing.
+		st.ps.reconcileShared = true
+		if _, err := st.reconcile(); err != nil {
+			return false, err
+		}
+	}
 	if err := st.discover(false); err != nil {
 		return false, err
 	}
@@ -52,16 +62,6 @@ func (st *step) runIMAP() (bool, error) {
 	// backlog included, so no folder's backlog holds the others (F10); a
 	// folder is settled for this poll once a visit leaves it nothing to do
 	// (or waiting), and a poll settles at most FoldersPerPoll of them.
-	if !st.ps.reconcileShared && st.mayStart() {
-		// The reconciliation's share, once a poll, before the rotation:
-		// at a slow pace the folders' turns take every step of a poll, and
-		// one owed would never end (the fifth review of #310, the slow
-		// lives).
-		st.ps.reconcileShared = true
-		if _, err := st.reconcile(); err != nil {
-			return false, err
-		}
-	}
 	if err := st.imapEnumerated(); err != nil {
 		return false, err
 	}
