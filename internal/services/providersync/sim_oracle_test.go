@@ -928,6 +928,47 @@ func (o *simOracle) syncView() (contracts.MailboxSync, *providersync.SyncState) 
 	return contracts.MailboxSync{TooLarge: s.TooLarge, TooComplex: s.TooComplex, PartialFolders: s.PartialFolders, CaughtUp: s.CaughtUp, Imported: contracts.MailboxImported{Stored: s.Import.Stored, Bounded: s.Import.StoppedWhy != ""}}, s
 }
 
+// foldsOwe says an included folder's cursor still owes work the oracle's
+// expectations do not see: an IMAP enumeration not done, a Graph round
+// pending. A slow life settles only once none does (a new epoch copying
+// again what its old copies held was cut short as settled: IMAP 3927).
+func (o *simOracle) foldsOwe() bool {
+	b := o.readBox()
+	if b == nil {
+		return false
+	}
+	_, s := o.syncView()
+	if s == nil {
+		return false
+	}
+	included := map[string]bool{}
+	for _, f := range s.Folders {
+		included[f.Folder] = f.Included
+	}
+	part := inbox.Partition(o.r.mailbox)
+	ents, err := o.r.st.Memory.ListEntries(context.Background(), part, mailboxes.KeyFold, "", 1000)
+	if err != nil {
+		return false
+	}
+	for _, ent := range ents {
+		if !included[strings.TrimPrefix(ent.Key, mailboxes.KeyFold)] {
+			continue
+		}
+		plain, err := envelope.OpenText(b.Box.Key, ent.Value, envelope.AAD(providersync.PurposeFold, o.r.mailbox, ent.Key))
+		if err != nil {
+			continue
+		}
+		c, err := providersync.UnmarshalFold(plain)
+		if err != nil {
+			continue
+		}
+		if c.Name != "" && !c.BackfillDone || c.FolderID != "" && (c.Backfill != "" || c.Unit != nil) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkCounts: what the person is shown of messages not copied is what the
 // claims count (ADR 0042, "After the third review of #310": the claims are
 // the counts' one durable truth, "Too large": "the claim counts it"): each

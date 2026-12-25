@@ -133,7 +133,7 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 						w, quietSince = r.oracle.writes, time.Now()
 						continue
 					}
-					if time.Since(quietSince) >= time.Hour && r.oracle.wouldSettle() {
+					if time.Since(quietSince) >= time.Hour && r.oracle.wouldSettle() && !r.oracle.foldsOwe() {
 						break
 					}
 				}

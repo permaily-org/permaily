@@ -910,6 +910,23 @@ func (r *simRun) probe() {
 	if r.mailbox == "" || r.oracle.ended() || len(r.live()) == 0 {
 		return
 	}
+	if r.script.Slow.Pace > 0 {
+		// A slow life's faults last (store reads held to their deadline):
+		// the probe begins once a poll has succeeded since the faults
+		// stopped, so the backoff a streak from before them earns is no
+		// part of its bound (Gmail 3429: the first poll after the fleet
+		// came back failed on a held read, and the streak waited an hour).
+		for end := time.Now().Add(12 * time.Hour); time.Now().Before(end) && !r.oracle.stop(); {
+			sc, err := r.live()[0].eng.ScheduleOf(context.Background(), r.mailbox)
+			if err == nil && sc.Failures == 0 {
+				break
+			}
+			r.play(time.Now().Add(providersync.PollEvery))
+			if len(r.live()) == 0 {
+				return
+			}
+		}
+	}
 	r.msgN = 100000
 	s := simStep{Op: "add", N: r.msgN, S: map[contracts.MailboxKind]string{contracts.MailboxGmail: "inbox", contracts.MailboxOutlook: "inbox", contracts.MailboxIMAP: "INBOX"}[r.script.Kind]}
 	r.apply(s)
