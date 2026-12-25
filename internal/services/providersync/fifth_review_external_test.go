@@ -273,3 +273,35 @@ func TestACutWithoutALostPositionKeepsAnAdditionToldLive(t *testing.T) {
 		})
 	}
 }
+
+// TestAnEpochChangeEndsAnImportDatedAhead pins IMAP's named cost (the
+// fifth review of #310, for the owner): an import claimed live and cut
+// before its body, then the folder's UIDVALIDITY changes, the message
+// dated three days ahead. The old occurrence's import ends with no call;
+// the new epoch's listing refuses the new occurrence for its date; nothing
+// ties the two without comparing content, so no copy is made, and none is
+// deleted.
+func TestAnEpochChangeEndsAnImportDatedAhead(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, 3))
+	failed := false
+	w.fake.Before = func(c providerstest.Call) error {
+		if c.Method == "raw" && !failed {
+			failed = true
+			return providers.ErrUnavailable
+		}
+		return nil
+	}
+	w.poll(a, id)
+	if c := w.claim(a, id, o); !failed || c == nil || c.State != mailboxes.ClaimImporting {
+		t.Fatalf("the import was not cut before its body: %+v", c)
+	}
+	w.fake.Revalidate("INBOX")
+	w.settle(a, id, 12)
+	if c := w.claim(a, id, o); c == nil || c.State == mailboxes.ClaimImporting || c.State == mailboxes.ClaimStored {
+		t.Fatalf("the old occurrence's import: %+v", c)
+	}
+	if n := len(w.messages(id)); n != 0 {
+		t.Fatalf("%d copies: the cost is that none is made", n)
+	}
+}

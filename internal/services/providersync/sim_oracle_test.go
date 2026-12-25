@@ -751,8 +751,22 @@ func (o *simOracle) admission(oc *simOcc, view contracts.MailboxSync) (simExpect
 
 func (o *simOracle) admissionByDate(oc *simOcc, view contracts.MailboxSync) (simExpect, string) {
 	sc := o.r.script
+	if o.heldN[oc.n] && time.Now().After(oc.arrived.AddDate(0, 0, o.retentionMin()).Add(-24*time.Hour)) {
+		// A copy of it was held and its retention has ended, or nearly
+		// (a slow life's settle may run for weeks): nothing more is owed.
+		// One never held is still owed: its retention is no excuse.
+		return expEither, "retention_ended"
+	}
 	if oc.servedLive {
 		return expMust, "told as live"
+	}
+	if oc.date.After(oc.arrived.Add(mailboxes.ClockSkew)) && !oc.listedNotAhead && !o.heldN[oc.n] && o.otherClaimed(oc) {
+		// IMAP's epoch change (the fifth review of #310, a named cost for
+		// the owner): an import of the message's old occurrence, claimed
+		// and cut before its body, ends with its epoch; the new epoch's
+		// listing refused the new occurrence for its date, and nothing
+		// ties the two without comparing content. Counted apart.
+		return expEither, "imap_epoch_import_lost"
 	}
 	if oc.date.After(oc.arrived.Add(mailboxes.ClockSkew)) && !oc.listedNotAhead && !o.heldN[oc.n] {
 		// Listed while its date was in the future: not admitted then, if
@@ -942,6 +956,11 @@ func (o *simOracle) checkCounts(view contracts.MailboxSync, s *providersync.Sync
 		if oc == nil || oc.status != stIncluded {
 			continue
 		}
+		if time.Now().After(oc.arrived.Add(mailboxes.SeenFor - 24*time.Hour)) {
+			// Its claim, which counts it, has ended with its life (a slow
+			// life's settle may run for weeks).
+			continue
+		}
 		if exp, _ := o.admission(oc, view); exp == expMust {
 			metComplex++
 		}
@@ -1115,4 +1134,20 @@ func (o *simOracle) syncWritten() {
 			oc.servedLive, oc.lost = false, true
 		}
 	}
+}
+
+// otherClaimed says another IMAP occurrence of oc's message had a claim.
+func (o *simOracle) otherClaimed(oc *simOcc) bool {
+	if o.r.script.Kind != contracts.MailboxIMAP {
+		return false
+	}
+	p := o.r.prov
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, other := range p.occ {
+		if other != oc && other.n == oc.n && o.byOcc[k] != nil {
+			return true
+		}
+	}
+	return false
 }
