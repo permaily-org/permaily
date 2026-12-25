@@ -38,6 +38,10 @@ const staleDays = 2
 // canaryFresh is how long /status uses the state it read.
 const canaryFresh = time.Minute
 
+// canaryRead bounds one read of the state, which does not end with the
+// request that asked for it.
+const canaryRead = 10 * time.Second
+
 // errCanaryFailed is a run that did not complete.
 var errCanaryFailed = errors.New("decisions: the canary's check did not complete")
 
@@ -156,6 +160,8 @@ func (s *Service) canaryDays() (checked, change string) {
 // /status says to everyone until the next read, so it ends within canaryRead
 // and not with ctx.
 func (s *Service) readCanary(ctx context.Context, makeIt bool) (*canaryDoc, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), canaryRead)
+	defer cancel()
 	name := s.canaryName()
 	now := s.now()
 	doc, err := changeRecord(ctx, s, name, purposeCanary, func(d *canaryDoc, found bool) bool {

@@ -839,3 +839,22 @@ func TestA20AnOldAlarmSentLateDoesNotShowALaterStaleEpisode(t *testing.T) {
 		t.Fatalf("the later episode's alarm is in the record: %+v", st)
 	}
 }
+
+// The read of the canary's state is the enclave's: a caller who leaves
+// meanwhile does not change what /status says to the others.
+func TestACallerWhoLeavesDoesNotMakeTheCanaryUnreadable(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+	e := w.keyed()
+	answersAsMeasured(e, nil)
+	if err := e.RunCanary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.advance(canaryFresh)
+	gone, leave := context.WithCancel(ctx)
+	leave()
+	e.canaryStatus(gone)
+	if st := e.Status(ctx).Canary; st.State != attestation.CanarySame {
+		t.Fatalf("after a caller who left: %+v", st)
+	}
+}
