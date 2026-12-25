@@ -213,32 +213,39 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 		st.e.mu.Unlock()
 		keepIn(st.e, &st.e.historyTurns, k, !historyFirst)
 	}
-	if f.Included {
-		if !st.ps.liveRead[f.Folder] && !historyFirst {
-			// Once read to its end, a folder's live is not read again in
-			// the poll, so a later turn's call goes to its backfill: at a
-			// slow server's pace a step has room for its session and one
-			// call more (the fifth review of #310, the slow lives).
-			done, effected, err := st.imapLive(fe)
-			if err != nil || effected || !done {
-				return done, effected, err
-			}
+	live := func() (done, effected bool, err error) {
+		// Once read to its end, a folder's live is not read again in the
+		// poll, so a later turn's call goes to its backfill: at a slow
+		// server's pace a step has room for its session and one call more
+		// (the fifth review of #310, the slow lives).
+		if !f.Included || st.ps.liveRead[f.Folder] {
+			return true, false, nil
+		}
+		done, effected, err = st.imapLive(fe)
+		if err == nil && done && !effected {
 			if st.ps.liveRead == nil {
 				st.ps.liveRead = map[string]bool{}
 			}
 			st.ps.liveRead[f.Folder] = true
 		}
-		if !fe.c.BackfillDone {
-			done, effected, err := st.imapBackfill(fe)
-			if err != nil || effected || !done {
-				return done, effected, err
-			}
+		return done, effected, err
+	}
+	if !historyFirst {
+		if done, effected, err := live(); err != nil || effected || !done {
+			return done, effected, err
+		}
+	}
+	if f.Included && !fe.c.BackfillDone {
+		if done, effected, err := st.imapBackfill(fe); err != nil || effected || !done {
+			return done, effected, err
 		}
 	}
 	if presenceDue {
-		return st.imapPresence(fe)
+		if done, effected, err := st.imapPresence(fe); err != nil || effected || !done {
+			return done, effected, err
+		}
 	}
-	return true, false, nil
+	return live()
 }
 
 // imapLive reads a folder's new UIDs from its cursor a slice at a time;
