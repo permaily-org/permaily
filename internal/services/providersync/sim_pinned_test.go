@@ -306,6 +306,34 @@ var simPinned = []struct {
 		name: "a slow IMAP mailbox checks its folders' presence", defect: "D21", want: "",
 		script: generate(146, contracts.MailboxIMAP, 24),
 	},
+	{
+		// D26: a slow life whose enclaves had all crashed settled thirty
+		// days with none running; one started after copied what it owed
+		// past its retention (the simulation's fault: it now starts one
+		// before the probe).
+		name: "a slow life settles with an engine running", defect: "D26", want: "",
+		script: generate(434, contracts.MailboxOutlook, 30),
+	},
+	{
+		// D27: a slow IMAP import taken over stale whose message was gone
+		// read its body first, and the Evidence a gone body needs never fit
+		// after it: the claim was written every step for a month.
+		name: "a slow IMAP stale import of a gone message ends", defect: "D27", want: "",
+		script: generate(1316, contracts.MailboxIMAP, 30),
+	},
+	{
+		// D28: a slow Gmail import taken over stale, its message deleted:
+		// the body's 404 asked the Evidence again, which never fit, and
+		// the probe waited behind it.
+		name: "a slow Gmail stale import's 404 ends it", defect: "D28", want: "",
+		script: generate(1890, contracts.MailboxGmail, 30),
+	},
+	{
+		// D29: the hourly pass's looks at copies kept away deep, read
+		// before the turns, took a step from a live import.
+		name: "the hourly looks leave live work its turns", defect: "D29", want: "",
+		script: generate(1303, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
