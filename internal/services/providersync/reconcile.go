@@ -103,6 +103,16 @@ func (st *step) reconcile() (bool, error) {
 	return !walked && !stopped, nil
 }
 
+// oldEpochEnumerated says o is an occurrence of an old IMAP epoch whose
+// folder's new epoch, made by a reset, has finished its enumeration.
+func (st *step) oldEpochEnumerated(o providers.Occurrence) bool {
+	if o.Kind != contracts.MailboxIMAP {
+		return false
+	}
+	fe, err := st.readFold(st.folderHMAC(o.Folder))
+	return err == nil && fe.c != nil && fe.c.UIDValidity != o.UIDValidity && fe.c.Reset && fe.c.BackfillDone
+}
+
 // oldEpochWaits says c is an old IMAP epoch's copy whose included folder's
 // new epoch, made by a reset, has not finished its enumeration.
 func (st *step) oldEpochWaits(c *mailboxes.ProviderClaim) bool {
@@ -214,7 +224,26 @@ func (st *step) imapChecks(ws []*work) error {
 	groups := map[string][]*work{}
 	var order []string
 	for _, w := range ws {
+		if w.op == opImport && st.oldEpochEnumerated(w.o) {
+			// An import of an old epoch's occurrence, taken over stale:
+			// its body cannot be read under a UIDVALIDITY the folder no
+			// longer has, and the new epoch's enumeration, done, copies the
+			// message under its own claim. It ends with no call, as any
+			// refused import (a copy an earlier writer published is kept,
+			// then decided as an old epoch's copy is).
+			if err := st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace); err != nil && !errors.Is(err, errWait) {
+				return err
+			}
+			continue
+		}
 		if w.op == opImport {
+			if !st.mayStart() {
+				// Its body's read does not fit: it waits, its claim taken
+				// over once stale (begun, it outran the step every time,
+				// and the folder's checks never had their evidence; found
+				// by the slow lives).
+				continue
+			}
 			err := st.finish(w)
 			if errors.Is(err, errWait) {
 				continue
