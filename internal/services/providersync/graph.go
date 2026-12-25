@@ -678,10 +678,10 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		if !res.done && fe.c.Unit != nil {
 			st.e.notePageUnit(pk, fe.c.Unit.Nonce)
 		}
-		if !res.done && res.waiting && st.cut {
-			// An import deferred for the step's time: the poll's next step
-			// begins with it, the step's whole time its own (H7; the
-			// fifth review of #310, the slow lives).
+		if !res.done && st.cut {
+			// A unit the step's time cut, or an import it deferred: the
+			// poll's next step begins with it, the step's whole time its
+			// own (H7; the fifth review of #310, the slow lives).
 			st.ps.first = f.Folder
 			return false, true, nil
 		}

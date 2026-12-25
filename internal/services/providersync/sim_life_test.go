@@ -1010,14 +1010,20 @@ func (r *simRun) settleLimit() time.Duration {
 }
 
 // slowProbe is how long a slow life's probe may take: a rotation of the
-// folders' live reads and its own import, over a poll's room.
+// folders' live reads, the history still to read before it (a round of its
+// folder lists every message: counted for every message the life holds, at
+// three calls each), and its own import, over a poll's room.
 func (r *simRun) slowProbe() time.Duration {
 	r.prov.mu.Lock()
 	folders := len(r.prov.gfold) + len(r.prov.ifold)
+	msgs := len(r.prov.msgs)
+	for _, f := range r.prov.ifold {
+		msgs += len(f.msgs)
+	}
 	r.prov.mu.Unlock()
 	room, perPoll := r.slowRoom(folders)
 	room = max(room, 1)
-	polls := (folders + 3 + room - 1) / room
+	polls := (folders + 3*msgs + 3 + room - 1) / room
 	if r.script.Kind == contracts.MailboxGmail {
 		polls = (3 + perPoll - 1) / perPoll
 	}
