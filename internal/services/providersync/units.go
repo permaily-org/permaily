@@ -221,6 +221,7 @@ func (st *step) beginReconcile(now time.Time, restart []string, all bool) {
 		s.Phase = PhaseResyncing
 	}
 	s.Reconcile = &Reconcile{StartedAt: now, Nonce: random(16)}
+	st.begun = true
 	s.Unit = nil
 	s.CaughtUp = true
 	for i := range s.Folders {

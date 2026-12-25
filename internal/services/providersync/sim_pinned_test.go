@@ -334,6 +334,21 @@ var simPinned = []struct {
 		name: "the hourly looks leave live work its turns", defect: "D29", want: "",
 		script: generate(1303, contracts.MailboxOutlook, 30),
 	},
+	{
+		// D31: a slow Graph reconciliation wrote every claim of its batch
+		// checking, then had time for two or three Evidences: the rest
+		// stayed checking, each taken over and written again once stale,
+		// and the inbox's message waited a day.
+		name: "a slow reconciliation writes only the checks that fit", defect: "D31", want: "",
+		script: generate(611, contracts.MailboxOutlook, 30),
+	},
+	{
+		// D32: a reset's debt and a folder's absence each restarted the
+		// reconciliation the other had begun in the same step, every poll,
+		// for a month; none ever ended.
+		name: "a reset's debt and a gone folder share one reconciliation", defect: "D32", want: "",
+		script: generate(458, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {

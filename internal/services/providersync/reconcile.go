@@ -171,7 +171,12 @@ func (st *step) decideBatch(ws []*work) error {
 	}
 	var opened []*work
 	for _, w := range ws {
-		if !st.mayStart() {
+		if !st.callsFit(len(opened) + 1) {
+			// Each claim written checking is owed its Evidence in this
+			// step: written beyond what fits, a slow step left them
+			// checking, each taken over and written again once stale
+			// (found by the slow lives, Outlook 611).
+			st.cut = true
 			break
 		}
 		err := st.open(w)

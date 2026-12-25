@@ -314,6 +314,15 @@ func (st *step) markGoneFolders() error {
 			// it: the fold# names it.
 			fe.c.GoneIn = running
 			fe.dirty = true
+		case !isListed && st.caps.NotFoundIsEvidence && running != "" && st.begun && (fe.c.Role != roleGone || fe.c.GoneIn != running):
+			// A reconciliation this step began (a reset's debt) checks
+			// every claim after this read: it pays the mark, which is not
+			// started again (found by the slow lives, Outlook 458: each
+			// restarted the other's every poll, and none ever ended).
+			fe.c.Role, fe.c.GoneIn, fe.c.OwedAt = roleGone, running, st.e.now()
+			if err := st.writeFold(fe); err != nil {
+				return err
+			}
 		case !isListed && st.caps.NotFoundIsEvidence && (fe.c.Role != roleGone || fe.c.GoneIn != running):
 			fe.c.Role, fe.c.GoneIn, fe.c.OwedAt = roleGone, nonce, st.e.now()
 			if err := st.writeFold(fe); err != nil {
