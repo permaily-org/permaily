@@ -795,8 +795,15 @@ func (o *simOracle) keptPlaceAdmitted(oc *simOcc, c mailboxes.ProviderClaim) boo
 	if m == nil {
 		return false
 	}
-	f := p.gfold[m.parent]
-	return f != nil && !f.leftIncluded.IsZero() && c.ReceivedAt.Before(f.leftIncluded.Add(providersync.KeepFor+providersync.PollEvery))
+	// Any folder it was in when copied: a copy admitted on a kept place
+	// stays when its message moves on to a place that is no evidence.
+	for _, id := range m.places {
+		f := p.gfold[id]
+		if f != nil && !f.leftIncluded.IsZero() && c.ReceivedAt.Before(f.leftIncluded.Add(providersync.KeepFor+providersync.PollEvery)) {
+			return true
+		}
+	}
+	return false
 }
 
 // importOutlived: the enclaves were down long enough for the history

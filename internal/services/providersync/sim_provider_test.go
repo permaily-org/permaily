@@ -70,6 +70,8 @@ type simMsg struct {
 	date    time.Time
 	labels  []string
 	parent  string
+	// places are the Graph folders it has been in, in turn.
+	places []string
 	history uint64
 	deleted bool
 	// large: its body is past MaxMessageBytes (never held in memory);
@@ -291,7 +293,7 @@ func (p *simProvider) graphAdd(nm simNewMsg, folder string) string {
 	p.next++
 	id := fmt.Sprintf("AAMkImmutable%06d", p.next)
 	m := p.newMsg(nm)
-	m.id, m.parent = id, folder
+	m.id, m.parent, m.places = id, folder, []string{folder}
 	p.msgs[id] = m
 	p.graphEvent(folder, id, false)
 	p.track(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: id}, m)
@@ -316,6 +318,7 @@ func (p *simProvider) graphMove(id, folder string) {
 	}
 	p.graphEvent(m.parent, id, true)
 	m.parent = folder
+	m.places = append(m.places, folder)
 	p.graphEvent(folder, id, false)
 	// What a folder's delta told before the move binds nothing now: the
 	// new folder tells it again, live from its delta or listed by its
