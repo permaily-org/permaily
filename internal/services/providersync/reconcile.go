@@ -339,6 +339,13 @@ const (
 // progress and the last done.
 type graphWalks struct {
 	cur, last *providers.FolderWalk
+	// at: the last step of this enclave that used them. Walks an enclave
+	// has not used within KeepFor are forgotten: another enclave polled
+	// the mailbox meanwhile, and a listing hours old would decide its
+	// folders (found by the simulation, Outlook 991: an enclave back after
+	// seven hours took its old walk for the listing and reset folders the
+	// other had already passed).
+	at time.Time
 }
 
 // walkFolders is a Graph step's discovery when it spans steps (the review
@@ -361,6 +368,12 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 		gw = &graphWalks{}
 		st.e.walks[id] = gw
 	}
+	if now := st.e.now(); !gw.at.IsZero() && now.Sub(gw.at) > KeepFor {
+		st.e.walkBytes -= walkBytesOf(gw)
+		gw.cur, gw.last = nil, nil
+		st.e.counts["walk_stale"]++
+	}
+	gw.at = st.e.now()
 	cur, last := gw.cur, gw.last
 	before := walkBytesOf(gw)
 	st.e.mu.Unlock()
