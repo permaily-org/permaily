@@ -62,6 +62,9 @@ func (st *step) runIMAP() (bool, error) {
 			return false, err
 		}
 	}
+	if err := st.imapEnumerated(); err != nil {
+		return false, err
+	}
 	most := min(FoldersPerPoll, len(st.sync.Folders))
 	if st.ps.settled == nil {
 		st.ps.settled = map[string]bool{}
@@ -108,7 +111,9 @@ func (st *step) runIMAP() (bool, error) {
 }
 
 // imapEnumerated ends the resync, and the phase, once every included
-// folder's enumeration is done.
+// folder's enumeration is done. Every step looks, before its rotation too:
+// at a slow server's pace the rotation takes every step of every poll and
+// would never reach its end (the fifth review of #310, the slow lives).
 func (st *step) imapEnumerated() error {
 	done, err := st.imapBackfillsDone()
 	if err != nil {
