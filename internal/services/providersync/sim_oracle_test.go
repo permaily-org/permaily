@@ -97,7 +97,9 @@ type simOracle struct {
 
 	claims map[string]*simClaimView
 	byOcc  map[string]*simClaimView
-	items  map[string]*simItemView
+	// heldN are the messages a copy of was ever held.
+	heldN map[int]bool
+	items map[string]*simItemView
 
 	findings []simFinding
 	seen     map[string]bool
@@ -111,7 +113,7 @@ type simOracle struct {
 }
 
 func newSimOracle(r *simRun) *simOracle {
-	return &simOracle{r: r, claims: map[string]*simClaimView{}, byOcc: map[string]*simClaimView{}, items: map[string]*simItemView{}, seen: map[string]bool{}, gaps: map[string]int{}, personErrs: map[string]int{}}
+	return &simOracle{r: r, claims: map[string]*simClaimView{}, byOcc: map[string]*simClaimView{}, heldN: map[int]bool{}, items: map[string]*simItemView{}, seen: map[string]bool{}, gaps: map[string]int{}, personErrs: map[string]int{}}
 }
 
 func (o *simOracle) fail(rule, grade, format string, args ...any) {
@@ -186,6 +188,8 @@ func (o *simOracle) observe() {
 		switch {
 		case op.step == store.StepEntry && strings.HasPrefix(op.key, mailboxes.KeyProviderSeen):
 			o.claimWritten(op)
+		case op.step == store.StepEntry && op.key == mailboxes.KeySync:
+			o.syncWritten()
 		case op.step == store.StepItem && strings.HasPrefix(op.key, "msg#"):
 			o.itemPut(op)
 		case op.step == store.StepDeleteItem && strings.HasPrefix(op.key, "msg#"):
@@ -407,6 +411,9 @@ func (o *simOracle) itemPut(op simOp) {
 		}
 	}
 	it.visible, it.putAt = true, time.Now()
+	if oc := o.r.prov.occOf(it.occ); oc != nil {
+		o.heldN[oc.n] = true
+	}
 	if v := o.byOcc[it.occ]; v != nil {
 		if v.deleted {
 			o.gap("choice41_late_item")
@@ -742,8 +749,10 @@ func (o *simOracle) admissionByDate(oc *simOcc, view contracts.MailboxSync) (sim
 	if oc.servedLive {
 		return expMust, "told as live"
 	}
-	if oc.date.After(oc.arrived.Add(mailboxes.ClockSkew)) {
-		// Listed while its date was in the future: not admitted then.
+	if oc.date.After(oc.arrived.Add(mailboxes.ClockSkew)) && !oc.listedNotAhead && !o.heldN[oc.n] {
+		// Listed while its date was in the future: not admitted then, if
+		// every listing since refused it so and no copy of it was ever
+		// held (the gap never covers the loss of a copy, S1).
 		return expEither, "future_date_when_listed"
 	}
 	box := o.readBox()
@@ -1078,4 +1087,27 @@ func (o *simOracle) wouldSettle() bool {
 	clean := len(o.findings) == len(findings)
 	o.findings, o.seen, o.gaps = findings, seen, gaps
 	return clean
+}
+
+// syncWritten notes a lost checkpoint: a sync write that asks every scope to
+// reset (Rebuild) or begins a resync drops what the live stream told of an
+// occurrence no claim held then (choice 36, the owner's ruling on Outlook
+// 3134): its position is lost before anything of it was written.
+func (o *simOracle) syncWritten() {
+	_, s := o.syncView()
+	if s == nil || !(s.Rebuild || s.Resync != nil) {
+		return
+	}
+	claimed := map[string]bool{}
+	for _, c := range o.allClaims() {
+		claimed[simOccKey(c.Occurrence)] = true
+	}
+	p := o.r.prov
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, oc := range p.occ {
+		if oc.servedLive && !claimed[k] {
+			oc.servedLive, oc.lost = false, true
+		}
+	}
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
 )
 
 // The simulation's provider: one mailbox at Gmail, Graph or an IMAP host,
@@ -141,11 +142,14 @@ type simOcc struct {
 	unanswered bool
 	// lost: the provider lost the position of its scope after it entered
 	// (a reset): what it said before no longer reaches the engine.
-	lost       bool
-	date       time.Time
-	large      bool
-	complex    bool
-	unreadable int
+	// listedNotAhead: a listing (not live) served it while its date was
+	// not ahead: that listing was bound to admit it.
+	listedNotAhead bool
+	lost           bool
+	date           time.Time
+	large          bool
+	complex        bool
+	unreadable     int
 	// status is its status now; everIncluded whether it ever was included.
 	status       simStatus
 	everIncluded bool
@@ -1136,6 +1140,9 @@ func (p *simProvider) countKey(o providers.Occurrence, _ *simMsg) string {
 // served notes that o was told to the engine; live as a live change.
 func (p *simProvider) served(o providers.Occurrence, live bool) {
 	if !live {
+		if oc := p.occ[simOccKey(o)]; oc != nil && !oc.date.After(time.Now().Add(mailboxes.ClockSkew)) {
+			oc.listedNotAhead = true
+		}
 		return
 	}
 	if oc := p.occ[simOccKey(o)]; oc != nil && oc.status == stIncluded {
