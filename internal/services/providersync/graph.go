@@ -98,8 +98,10 @@ func (st *step) runGraph() (bool, error) {
 			return false, err
 		}
 	}
-	if !st.ps.walkShared {
-		// Discovery's share, once a poll, before the deltas: a wide
+	if !st.ps.walkShared && st.mayStart() {
+		// Discovery's share, once a poll, before the deltas, taken by a
+		// step a call fits in (a share taken with no time left was lost to
+		// the poll, and a new folder never found at a slow pace): a wide
 		// mailbox's deltas would otherwise leave the refresh walk nothing,
 		// and a new folder would never be found (the third review, H2).
 		st.ps.walkShared = true
@@ -329,6 +331,21 @@ func (st *step) markGoneFolders() error {
 		return st.writeSync()
 	}
 	return nil
+}
+
+// retireFolder marks a Graph folder whose own read found it gone, and
+// starts the reconciliation that retires it (markGoneFolders' mark).
+func (st *step) retireFolder(fe *foldEntry) error {
+	nonce := random(16)
+	fe.c.Role, fe.c.GoneIn, fe.c.OwedAt = roleGone, nonce, st.e.now()
+	if err := st.writeFold(fe); err != nil {
+		return err
+	}
+	st.mu.Lock()
+	st.beginReconcile(st.e.now(), nil, false)
+	st.sync.Reconcile.Nonce = nonce
+	st.mu.Unlock()
+	return st.writeSync()
 }
 
 // owedResets pays the reconciliation a Graph folder's reset owes when a cut
@@ -642,6 +659,13 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		// or a continuation that does not bind: that folder resyncs.
 		return false, true, st.graphReset(fe, f)
 	case errors.Is(err, providers.ErrNotFound):
+		if st.caps.NotFoundIsEvidence && fe.c.Role != roleGone {
+			// Its own absence: retired as discovery retires a folder it
+			// reads gone (G1), its reconciliation begun, instead of read
+			// again every poll until a complete listing catches up (found
+			// by the slow lives: a purged folder took a call a poll).
+			return true, true, st.retireFolder(fe)
+		}
 		return true, false, nil
 	case err != nil:
 		return false, false, err

@@ -1,6 +1,7 @@
 package providersync
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -160,7 +161,14 @@ func (st *step) acquire(w *work) error {
 		if w.adm.live {
 			origin = mailboxes.OriginLive
 		}
-		c, err := imp.ClaimAs(st.ctx, st.box, w.o, origin, w.adm.date)
+		var ctx context.Context = st.ctx
+		if v, ok := st.ps.endedClaim(w.o); ok {
+			ctx = mailboxes.EndedAt(st.ctx, v)
+		}
+		c, err := imp.ClaimAs(ctx, st.box, w.o, origin, w.adm.date)
+		if err == nil {
+			st.wrote(w.o, c.Version)
+		}
 		switch {
 		case errors.Is(err, inbox.ErrClaimed):
 			return errWait
@@ -230,11 +238,23 @@ func (st *step) checking(w *work) error {
 		}
 		return st.refused(w, err)
 	}
+	st.wrote(w.o, c.Version)
 	st.mu.Lock()
 	st.effects++
 	st.mu.Unlock()
 	w.opened, w.openedAt = true, st.e.now()
 	return nil
+}
+
+// wrote records the version of a claim this step wrote importing or
+// checking, for its poll's later steps (endedClaim).
+func (st *step) wrote(o providers.Occurrence, version uint64) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.mine == nil {
+		st.mine = map[providers.Occurrence]uint64{}
+	}
+	st.mine[o] = version
 }
 
 // finish does w's reads and its terminal write, its claim opened.

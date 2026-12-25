@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -53,6 +54,9 @@ type pollState struct {
 	// reconcileShared: the poll gave an owed reconciliation its turn
 	// before the folders' rotation.
 	reconcileShared bool
+	// endedClaims are the claims earlier steps of this poll wrote last, at
+	// their version, those steps ended (step.mine).
+	endedClaims map[providers.Occurrence]uint64
 	// first is the Graph folder whose import a step deferred for its
 	// time: the next step begins with it.
 	first string
@@ -369,6 +373,7 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 	defer st.budget.keepPace()
 	st.src = src
 	more, err = st.run()
+	ps.endStep(st)
 	if err != nil {
 		e.stepFailed(ctx, st, g, sched, err)
 		return ps.takeAgain()
@@ -609,4 +614,29 @@ func ReauthNotice(account, mailbox string, kind contracts.MailboxKind, breakID, 
 		Key:   notices.ReauthKey(account, mailbox, breakID),
 		Facts: notices.Facts{Provider: kind, Mailbox: mailbox, Break: breakID, Reason: reason},
 	}
+}
+
+// endStep keeps what a step that ended wrote of claims for its poll's later
+// steps: every goroutine of the step has returned, so none of its writes is
+// in flight.
+func (ps *pollState) endStep(st *step) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.mine) == 0 {
+		return
+	}
+	if ps.endedClaims == nil {
+		ps.endedClaims = map[providers.Occurrence]uint64{}
+	}
+	maps.Copy(ps.endedClaims, st.mine)
+}
+
+// endedClaim is the version an earlier, ended step of this poll wrote o's
+// claim at.
+func (ps *pollState) endedClaim(o providers.Occurrence) (uint64, bool) {
+	if ps == nil {
+		return 0, false
+	}
+	v, ok := ps.endedClaims[o]
+	return v, ok
 }

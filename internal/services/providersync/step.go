@@ -40,7 +40,11 @@ type step struct {
 	syncVer uint64
 	syncOK  bool
 	// cut says mayStart said no: the step's time ran out with work left.
-	cut   bool
+	cut bool
+	// mine are the claims this step wrote importing or checking, at the
+	// version of its last such write: once it ends, its poll's later
+	// steps take them over without waiting (mailboxes.EndedAt).
+	mine  map[providers.Occurrence]uint64
 	dirty bool
 	// counted says the step moved a count (tally): one its end write
 	// must keep, or a walk is owed (lostCounts).
