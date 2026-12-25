@@ -270,6 +270,9 @@ func (o *simOracle) claimWritten(op simOp) {
 		v.stored = false
 	case c.State == mailboxes.ClaimStored:
 		v.stored = true
+		if oc := o.r.prov.occOf(v.occ); oc != nil {
+			o.heldN[oc.n] = true
+		}
 	case v.stored && n.TooLarge+n.TooComplex > 0:
 		// The fifth review of #310, S4: a claim stored loses its reason,
 		// whichever path stored it, and no later deleting or gone brings
