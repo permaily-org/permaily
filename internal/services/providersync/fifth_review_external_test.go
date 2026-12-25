@@ -488,38 +488,44 @@ func TestARaw404IsTheEvidencesOwnAnswer(t *testing.T) {
 }
 
 // TestAnEnclaveBackAfterHoursWalksAgain: an enclave's walk of a Graph
-// mailbox's folders is its listing only while it keeps polling the
-// mailbox; back after two hours, while another enclave polled and passed a
-// folder's move under junk, it walks again rather than taking its old walk
-// for the listing, which reset that folder and reconciled every claim
-// again (found by the simulation, Outlook 991, whose quiet hour broke).
+// mailbox's folders is its listing only while no other enclave has written
+// the mailbox's sync entry since its last step, and never past KeepFor:
+// back after five minutes or two hours, while another enclave polled and
+// passed a folder's move under junk, it walks again rather than taking its
+// old walk for the listing, which reset that folder and reconciled every
+// claim again (found by the simulation, Outlook 991, whose quiet hour
+// broke; the orchestrator's check of a gap under KeepFor).
 func TestAnEnclaveBackAfterHoursWalksAgain(t *testing.T) {
-	w := realWorld(t, contracts.MailboxOutlook)
-	w.history = 0
-	g := w.real.gr
-	f := g.CreateFolder("inbox", "mine")
-	a := w.enclave()
-	b := w.enclave()
-	w.fill()
-	id := w.connect(a)
-	w.settle(a, id, 4)
-	w.clock.Advance(2 * time.Hour)
-	if err := g.MoveFolder(f, g.WellKnownID("junkemail")); err != nil {
-		t.Fatal(err)
-	}
-	for range 4 {
-		w.poll(b, id)
-		w.clock.Advance(providersync.PollEvery)
-	}
-	g.Deliver(f, w.clock.Now(), providerstest.Message(2))
-	for range 2 {
-		w.poll(a, id)
-		w.clock.Advance(providersync.PollEvery)
-	}
-	if slices.Contains(w.holds(id), 2) {
-		t.Fatal("copied from a folder moved under junk")
-	}
-	if c := a.Counts(); c["reset"] > 0 || c["reconciled"] > 0 {
-		t.Fatalf("an enclave back after hours took its old walk for the listing: %v", c)
+	for _, gap := range []time.Duration{5 * time.Minute, 25 * time.Minute, 2 * time.Hour} {
+		t.Run(gap.String(), func(t *testing.T) {
+			w := realWorld(t, contracts.MailboxOutlook)
+			w.history = 0
+			g := w.real.gr
+			f := g.CreateFolder("inbox", "mine")
+			a := w.enclave()
+			b := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 4)
+			w.clock.Advance(gap)
+			if err := g.MoveFolder(f, g.WellKnownID("junkemail")); err != nil {
+				t.Fatal(err)
+			}
+			for range 4 {
+				w.poll(b, id)
+				w.clock.Advance(providersync.PollEvery)
+			}
+			g.Deliver(f, w.clock.Now(), providerstest.Message(2))
+			for range 2 {
+				w.poll(a, id)
+				w.clock.Advance(providersync.PollEvery)
+			}
+			if slices.Contains(w.holds(id), 2) {
+				t.Fatal("copied from a folder moved under junk")
+			}
+			if c := a.Counts(); c["reset"] > 0 || c["reconciled"] > 0 {
+				t.Fatalf("an enclave back took its old walk for the listing: %v", c)
+			}
+		})
 	}
 }

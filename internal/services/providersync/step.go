@@ -227,6 +227,12 @@ func (st *step) writeSync() error {
 		return err
 	}
 	st.syncVer, st.dirty = ent.Version, false
+	st.e.mu.Lock()
+	if gw := st.e.walks[st.id()]; gw != nil {
+		// Its own write: the walks stay this enclave's listing (D30).
+		gw.ver = ent.Version
+	}
+	st.e.mu.Unlock()
 	return nil
 }
 

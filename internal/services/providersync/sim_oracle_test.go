@@ -1118,7 +1118,7 @@ func (o *simOracle) wouldSettle() bool {
 // 3134): its position is lost before anything of it was written.
 func (o *simOracle) syncWritten() {
 	_, s := o.syncView()
-	if s == nil || !(s.Rebuild || s.Resync != nil) {
+	if s == nil || !s.Rebuild && s.Resync == nil {
 		return
 	}
 	claimed := map[string]bool{}
