@@ -1,9 +1,9 @@
 package providersync
 
 import (
-	"fmt"
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"

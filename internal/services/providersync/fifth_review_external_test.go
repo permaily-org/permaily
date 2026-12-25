@@ -398,32 +398,91 @@ func TestAStaleImportAtTheSlowPace(t *testing.T) {
 
 // TestACopyKeptAwayUnchangedIsWrittenNothing: a Graph copy kept away (its
 // message moved under junk, excluded with no evidence) is looked at by
-// every hourly pass and written nothing while it stays there; deleted for
-// good, the next pass's check deletes it. The pass wrote its claim
+// every hourly pass and written nothing while it stays there; once its
+// message leaves (deleted for good, or moved into junk itself, which is
+// evidence), the next pass's check deletes it. The pass wrote its claim
 // checking and back stored every hour for ever (the fifth review of #310,
 // the owner's ruling on lives that never had a quiet hour).
 func TestACopyKeptAwayUnchangedIsWrittenNothing(t *testing.T) {
-	w, a, _, id := graphWorld(t)
-	x := w.fake.AddFolder(providerstest.GraphJunk, "")
-	w.settle(a, id, 3)
-	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
-	w.settle(a, id, 2)
-	w.fake.Move(o, x)
-	w.settle(a, id, 3)
-	if len(w.away(id)) != 1 || !w.stored(a, id, o) {
-		t.Fatalf("not kept away: %d away# entries", len(w.away(id)))
+	for _, leaves := range []string{"deleted", "into junk"} {
+		t.Run(leaves, func(t *testing.T) {
+			w, a, _, id := graphWorld(t)
+			x := w.fake.AddFolder(providerstest.GraphJunk, "")
+			w.settle(a, id, 3)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+			w.settle(a, id, 2)
+			w.fake.Move(o, x)
+			w.settle(a, id, 3)
+			if len(w.away(id)) != 1 || !w.stored(a, id, o) {
+				t.Fatalf("not kept away: %d away# entries", len(w.away(id)))
+			}
+			w.passHour(a, id)
+			v := w.claim(a, id, o).Version
+			for range 24 {
+				w.passHour(a, id)
+			}
+			if c := w.claim(a, id, o); c.Version != v || len(w.away(id)) != 1 {
+				t.Fatalf("a day of hourly passes over an unchanged copy wrote its claim %d times", c.Version-v)
+			}
+			switch leaves {
+			case "deleted":
+				w.fake.Delete(t, o)
+			case "into junk":
+				w.fake.Move(o, providerstest.GraphJunk)
+			}
+			w.passHour(a, id)
+			if w.stored(a, id, o) || len(w.messages(id)) != 0 || len(w.away(id)) != 0 {
+				t.Fatalf("its message gone after a quiet look, not acted on at the next pass: stored %v, %d copies, %d away# entries", w.stored(a, id, o), len(w.messages(id)), len(w.away(id)))
+			}
+		})
 	}
-	w.passHour(a, id)
-	v := w.claim(a, id, o).Version
-	for range 24 {
-		w.passHour(a, id)
-	}
-	if c := w.claim(a, id, o); c.Version != v || len(w.away(id)) != 1 {
-		t.Fatalf("a day of hourly passes over an unchanged copy wrote its claim %d times", c.Version-v)
-	}
-	w.fake.Delete(t, o)
-	w.passHour(a, id)
-	if w.stored(a, id, o) || len(w.away(id)) != 0 {
-		t.Fatalf("deleted for good, not mirrored: stored %v, %d away# entries", w.stored(a, id, o), len(w.away(id)))
+}
+
+// TestARaw404IsTheEvidencesOwnAnswer: a stale import over a copy its
+// earlier writer published, whose body's read answers not found, ends as
+// its Evidence's same answer would: a Gmail 404 and, where it is evidence,
+// a Graph ErrorItemNotFound delete the published copy (accepted evidence,
+// F1), asked of the provider once; a Graph 404 that is no evidence deletes
+// nothing (T207's rule). The fifth review of #310: asking the Evidence
+// again after the body never fit a slow step.
+func TestARaw404IsTheEvidencesOwnAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		kind     contracts.MailboxKind
+		evidence bool
+	}{
+		{"gmail", contracts.MailboxGmail, true},
+		{"outlook, not found is evidence", contracts.MailboxOutlook, true},
+		{"outlook, not found is no evidence", contracts.MailboxOutlook, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, a, id, o := publishedThenStale(t, c.kind)
+			if c.kind == contracts.MailboxOutlook {
+				w.fake.SetCapabilities(providers.Capabilities{NotFoundIsEvidence: c.evidence, WellKnownIsEvidence: true})
+			}
+			asked := 0
+			w.hooks.set(func(h *hooks) {
+				h.raw = func(providers.Source, ctxT, providers.Occurrence, []byte) (providers.Fetched, error) {
+					return providers.Fetched{}, providers.ErrNotFound
+				}
+				h.evidence = func(src providers.Source, ctx ctxT, s providers.Scope, os []providers.Occurrence) ([]providers.Evidence, error) {
+					asked++
+					out := make([]providers.Evidence, len(os))
+					for i, x := range os {
+						out[i] = providers.Evidence{Occurrence: x, Fact: providers.FactNotFound, Proof: providers.ProofNotFound}
+					}
+					return out, nil
+				}
+			})
+			w.poll(a, id)
+			switch {
+			case c.evidence && (w.stored(a, id, o) || len(w.messages(id)) != 0):
+				t.Fatalf("claim %+v, %d copies: the 404 did not end the import", w.claim(a, id, o), len(w.messages(id)))
+			case c.evidence && c.kind == contracts.MailboxGmail && asked != 0:
+				t.Fatalf("the Evidence was asked %d times after the body's 404", asked)
+			case !c.evidence && len(w.messages(id)) != 1:
+				t.Fatalf("claim %+v: a 404 that is no evidence deleted a published copy", w.claim(a, id, o))
+			}
+		})
 	}
 }

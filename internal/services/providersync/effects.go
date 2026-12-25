@@ -98,6 +98,10 @@ type work struct {
 	// before its checking write (awayLook): its handoff is decided on the
 	// links read since then, in this step.
 	lookedAt time.Time
+	// look: the hourly pass's look at the copy of the away# entry awayKey,
+	// nothing written (awayLook).
+	look    bool
+	awayKey string
 }
 
 // source is the Source w's reads go through.
@@ -248,6 +252,9 @@ func (st *step) finish(w *work) error {
 	}
 	if w.op == opImport {
 		return st.fetch(w)
+	}
+	if w.look {
+		return st.awayLook(w)
 	}
 	return st.decide(w)
 }

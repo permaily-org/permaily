@@ -92,10 +92,10 @@ type simOracle struct {
 	dry bool
 	// writes counts the writes of claims and copies seen.
 	writes int
-	r   *simRun
-	mb  *mailboxes.Service
-	box *mailboxes.ProviderBox
-	seq uint64
+	r      *simRun
+	mb     *mailboxes.Service
+	box    *mailboxes.ProviderBox
+	seq    uint64
 
 	claims map[string]*simClaimView
 	byOcc  map[string]*simClaimView

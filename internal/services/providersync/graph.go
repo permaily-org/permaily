@@ -997,20 +997,10 @@ func (st *step) openAway(a *awayItem) error {
 		return nil
 	}
 	if c.State == mailboxes.ClaimStored && !st.awayCheckKept(a.key) {
-		switch look, err := st.awayLook(a.w, c, a.key); {
-		case err != nil:
-			return err
-		case look == lookQuiet:
-			a.done = true
-			return nil
-		case look == lookLater:
-			// Its check does not fit this step: the next begins with it,
-			// with no look first.
-			st.keepAwayCheck(a.key)
-			return errWait
-		case look == lookNone:
-			return errWait
-		}
+		// Looked at first, in the pass's turns, nothing written (awayLook).
+		a.w.c, a.w.look, a.w.awayKey = c, true, a.key
+		a.w.opened = true
+		return nil
 	}
 	st.forgetAwayCheck(a.key)
 	err = st.open(a.w)
@@ -1020,71 +1010,50 @@ func (st *step) openAway(a *awayItem) error {
 	return err
 }
 
-// What the hourly pass's look at a copy kept away leaves to do.
-const (
-	lookQuiet = iota // nothing more this hour
-	lookCheck        // its check, now
-	lookLater        // its check, first thing in the next step
-	lookNone         // no look: no call fits
-)
-
-// awayLook looks at a copy kept away before any write: the entry read, then
-// the message's evidence. One still there whose folder this step reads
-// included and live with a completed round has its watcher handed off, the
-// entry deleted at the version read once the step's end write succeeds
-// (L1, O1), as its check would; one still there otherwise needs nothing
-// written this hour, which is what its check would conclude, its writes
-// aside (the fifth review of #310: a copy whose handoff never fit a slow
-// step after its checking write, or whose folders a reset left not live,
-// was written checking and back stored every hour for ever). One proved
-// gone is checked as before, its checking write then the evidence read
-// after it deciding, so a look never ends a copy; a check that would not
-// fit after the look is the next step's first.
-func (st *step) awayLook(w *work, c *mailboxes.ProviderClaim, key string) (int, error) {
-	if !st.mayStart() {
-		return lookNone, st.alive()
-	}
-	ent, a, err := st.readAway(key)
+// awayLook looks at a copy kept away before any write, in the pass's turns:
+// the entry read, then the message's evidence. One still there whose folder
+// this step reads included and live with a completed round has its watcher
+// handed off, the entry deleted at the version read once the step's end
+// write succeeds (L1, O1), as its check would; one still there otherwise
+// needs nothing written this hour, which is what its check would conclude,
+// its writes aside (the fifth review of #310: a copy whose handoff never
+// fit a slow step after its checking write, or whose folders a reset left
+// not live, was written checking and back stored every hour for ever).
+// One proved gone, or whose entry changed, is checked by the next step as
+// before, its checking write then the evidence read after it deciding: a
+// look never ends a copy.
+func (st *step) awayLook(w *work) error {
+	ent, a, err := st.readAway(w.awayKey)
 	if err != nil {
-		return lookQuiet, err
+		return err
 	}
-	if ent == nil || a == nil || a.Message != c.Message {
-		// An entry gone, unreadable or naming another copy: its check.
-		return lookCheck, nil
+	if ent == nil || a == nil || a.Message != w.c.Message {
+		st.keepAwayCheck(w.awayKey)
+		return errWait
 	}
 	w.lookedAt = st.e.now()
 	ev, err := st.evidence(w, providers.Scope{Kind: st.kind, Folder: st.scopeFolder(w.o)}, w.o)
 	if err != nil {
-		return lookQuiet, err
+		return err
 	}
 	if st.gone(ev) {
-		if !st.callsFit(1) {
-			return lookLater, nil
+		st.keepAwayCheck(w.awayKey)
+		return errWait
+	}
+	if ev.Fact == providers.FactPresent {
+		handoff, err := st.liveFolder(w, ev.Parent)
+		if err != nil {
+			return err
 		}
-		return lookCheck, nil
-	}
-	if ev.Fact != providers.FactPresent {
-		// No fact: its check keeps the watcher too.
-		return lookQuiet, nil
-	}
-	st.mu.Lock()
-	listed := st.list != nil
-	st.mu.Unlock()
-	if !listed && st.mayStart() {
-		if err := st.listFolders(); err != nil {
-			return lookQuiet, err
+		if handoff {
+			st.mu.Lock()
+			st.handoffs = append(st.handoffs, ent)
+			st.mu.Unlock()
 		}
 	}
-	handoff, err := st.liveFolder(w, ev.Parent)
-	if err != nil {
-		return lookQuiet, err
-	}
-	if handoff {
-		st.mu.Lock()
-		st.handoffs = append(st.handoffs, ent)
-		st.mu.Unlock()
-	}
-	return lookQuiet, nil
+	// No fact keeps the watcher too, as its check would.
+	w.terminal = true
+	return nil
 }
 
 // keepAwayCheck keeps, within KeepFor, that an away# entry's look found its

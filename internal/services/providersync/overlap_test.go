@@ -151,16 +151,17 @@ func TestT179TheOverlap(t *testing.T) {
 	}
 }
 
-// T192 (L1), with its variants: A's away look at a copy kept in X (under
-// junk, never a cursor) is paused after its sync read and its read of the
-// entry, with included folder F live; F's delta position is lost and B's
-// reset clears F's live, then B's reconciliation checks the copy still in
-// X and writes its entry again; the message moves to F; A goes on: it
-// reads the parent F and may hand off the watcher on its stale sync read;
-// A's end write then conflicts, or is cut, or lands with its answer lost:
-// in each the entry stays. The provider deletes the message for good before
-// F's new round: the next pass reads ErrorItemNotFound and deletes the copy
-// and then its entry.
+// T192 (L1), with its variants: a copy kept in X (under junk, never a
+// cursor) whose message moves to F, included and live with its round
+// complete; A's hourly pass looks, hands its watcher off (no write: the
+// pass's checking write no longer comes before a handoff) and is paused at
+// its step's end write. Until
+// that write has succeeded nothing of the handoff is done. Meanwhile the
+// message is back in X, F's delta position is lost, B's reset clears F's
+// live and B's reconciliation keeps the copy away, and the message moves
+// to F again; A's end write then conflicts, or is cut, or lands with its
+// answer lost: in each the entry stays. The provider deletes the message for good before F's new
+// round: the next pass deletes the copy and then its entry.
 func TestT192TheStaleLive(t *testing.T) {
 	for _, end := range []string{"conflicts", "cut", "lost after it was sent"} {
 		t.Run(end, func(t *testing.T) {
@@ -175,39 +176,31 @@ func TestT192TheStaleLive(t *testing.T) {
 			if len(w.away(id)) != 1 || !w.stored(a, id, o) {
 				t.Fatalf("%d away# entries", len(w.away(id)))
 			}
-			// A's pass, paused at its look's evidence, the entry read (a
-			// look writes nothing before it hands off a watcher or checks
-			// a copy proved gone).
+			w.fake.Move(o, f)
 			w.clock.Advance(providersync.AwayEvery)
-			reached, release := make(chan struct{}), make(chan struct{})
-			var paused atomic.Bool
-			paused.Store(true)
-			w.fake.Before = func(c providerstest.Call) error {
-				if c.Method == "evidence" && paused.CompareAndSwap(true, false) {
-					close(reached)
-					<-release
-				}
-				return nil
-			}
+			sync := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync})
 			done := pollIn(a, id)
-			<-reached
-			// F's position lost: B's reset and its reconciliation.
+			sync.Wait(t)
+			if len(w.away(id)) != 1 {
+				t.Fatal("the watcher was handed off before the step's end write")
+			}
+			// The message back in X, F's position lost: B's reset and
+			// its reconciliation, which keeps the copy away; then the
+			// message is in F again.
+			w.fake.Move(o, x)
 			w.fake.ExpireFolder(f)
 			w.poll(b, id)
 			w.settle(b, id, 2)
 			w.fake.Move(o, f)
-			// A goes on; its end write is answered as the variant says.
 			switch end {
+			case "conflicts":
+				sync.Release()
 			case "cut":
-				sync := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync})
-				go func() { sync.Wait(t); sync.Fail(providersynctest.ErrCut) }()
+				sync.Fail(providersynctest.ErrCut)
 			case "lost after it was sent":
-				sync := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync})
-				go func() { sync.Wait(t); sync.Ambiguous(providersynctest.ErrCut) }()
+				sync.Ambiguous(providersynctest.ErrCut)
 			}
-			close(release)
 			<-done
-			w.fake.Before = nil
 			if len(w.away(id)) != 1 || !w.stored(a, id, o) {
 				t.Fatalf("after A: %d away# entries, stored %v", len(w.away(id)), w.stored(a, id, o))
 			}
@@ -220,6 +213,39 @@ func TestT192TheStaleLive(t *testing.T) {
 				t.Fatalf("not mirrored: stored %v, %d away# entries", w.stored(a, id, o), len(w.away(id)))
 			}
 		})
+	}
+}
+
+// K1: a handoff deletes the away# entry at the version it read, so one
+// written again after that read stays: a look hands off a copy's watcher
+// and, before its step's end write, the entry is written again (another
+// writer's fresh generation); the end write succeeds, and the entry stays.
+func TestAHandoffDeletesTheEntryItRead(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	x := w.fake.AddFolder(providerstest.GraphJunk, "")
+	f := w.fake.AddFolder("", "")
+	w.settle(a, id, 3)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	w.fake.Move(o, x)
+	w.settle(a, id, 3)
+	w.fake.Move(o, f)
+	w.clock.Advance(providersync.AwayEvery)
+	sync := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync})
+	done := pollIn(a, id)
+	sync.Wait(t)
+	ents := w.away(id)
+	if len(ents) != 1 {
+		t.Fatalf("%d away# entries at the end write", len(ents))
+	}
+	again := ents[0]
+	if err := w.st.Memory.PutEntry(bg, &again); err != nil {
+		t.Fatal(err)
+	}
+	sync.Release()
+	<-done
+	if got := w.away(id); len(got) != 1 || got[0].Version != again.Version {
+		t.Fatalf("the entry written after the look's read was deleted: %v", got)
 	}
 }
 

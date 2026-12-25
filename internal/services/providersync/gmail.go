@@ -1,8 +1,8 @@
 package providersync
 
 import (
-	"fmt"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
