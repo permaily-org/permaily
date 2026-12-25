@@ -92,8 +92,13 @@ func (st *step) runIMAP() (bool, error) {
 			return false, err
 		}
 		if st.cut && !done {
-			// The step's time ended in the visit: the folder's turn comes
-			// again in the poll's next step, not settled.
+			// The step's time ended in the visit: the next step, of this
+			// poll or the next, begins with this folder, its slice kept
+			// (Graph's keptFirst for IMAP: at a slow server's pace a unit
+			// cut in one step waited for the rotation to come round).
+			st.mu.Lock()
+			st.sync.NextFolder = at
+			st.mu.Unlock()
 			return true, nil
 		}
 		if done || !effected {
