@@ -571,6 +571,15 @@ func (st *step) fetch(w *work) error {
 	got, err := st.source(w).Raw(st.ctx, w.o, *bp)
 	st.budget.importMode(false)
 	switch {
+	case errors.Is(err, providers.ErrNotFound) && st.kind != contracts.MailboxIMAP:
+		// A Gmail 404, a Graph ErrorItemNotFound: the very answer its
+		// Evidence would give, read now, after the claim's write, so asked
+		// no second time (that second call never fit a slow step, and the
+		// claim was taken over every poll: the fifth review of #310, the
+		// slow lives). An IMAP UID absent from its FETCH proves nothing:
+		// its folder's search does.
+		ev := providers.Evidence{Occurrence: w.o, Fact: providers.FactNotFound, Proof: providers.ProofNotFound}
+		return st.notFoundAtImport(w, &ev)
 	case errors.Is(err, providers.ErrNotFound):
 		return st.notFoundAtImport(w, nil)
 	case errors.Is(err, providers.ErrTooLarge):
