@@ -64,17 +64,8 @@ func (r *simResult) unknown() []simFinding {
 
 // simKnown names the defect a finding is a symptom of, when it is one the
 // record lists and has not fixed yet, so the run reports it as known.
-func simKnown(slow bool, f simFinding) string {
-	// D1 to D23 are fixed, each pinned with want "". Open after the fifth
-	// review of #310: a slow life (every provider call 14 to 24 seconds,
-	// to its end) may end a day's settle with a reconciliation or a check
-	// still owed, an old epoch's copy not yet replaced, a deletion not yet
-	// mirrored or a probe later than its bound: progress, not safety, in a
-	// mailbox two or three calls a step can barely keep up with. A slow
-	// life's safety rules (P1) stay findings.
-	if slow && f.Grade != "P1" && (f.Rule == "owed" || f.Rule == "kept" || f.Rule == "slow" || f.Rule == "not-quiet") {
-		return "slow-progress"
-	}
+func simKnown(bool, simFinding) string {
+	// None: D1 to D24 are fixed, each pinned with want "".
 	return ""
 }
 
