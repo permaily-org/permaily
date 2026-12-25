@@ -47,6 +47,9 @@ type step struct {
 	counted bool
 	// folds are the fold# entries this step read, by the folder's HMAC.
 	folds map[string]*foldEntry
+	// listStale: this step's listing is a walk another writer has
+	// outdated (graphWalks): folders are read, none added or retired.
+	listStale bool
 	// begun: this step began a reconciliation, which checks every claim
 	// after this step's reads: one more owed now is paid by it.
 	begun bool

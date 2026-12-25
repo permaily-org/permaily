@@ -349,6 +349,19 @@ var simPinned = []struct {
 		name: "a reset's debt and a gone folder share one reconciliation", defect: "D32", want: "",
 		script: generate(458, contracts.MailboxOutlook, 30),
 	},
+	{
+		// D30: an enclave whose walk the other had outdated forgot it and
+		// gave its first step to a whole walk; the inbox's message waited
+		// a poll. It now reads on that walk while it walks again.
+		name: "an enclave back reads on its outdated walk while it walks again", defect: "D30", want: "",
+		script: generate(1869, contracts.MailboxOutlook, 30),
+	},
+	{
+		// D30: an enclave back after seven hours took its old walk for the
+		// listing, reset a folder and reconciled every claim again.
+		name: "an enclave back changes no folder on its outdated walk", defect: "D30", want: "",
+		script: generate(991, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {

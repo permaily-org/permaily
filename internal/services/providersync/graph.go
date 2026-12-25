@@ -182,6 +182,22 @@ func (st *step) graphReconcile() (bool, error) {
 // round, folders gone marked and reconciled). It answers done when it
 // wrote and the step should end.
 func (st *step) graphFolders() (bool, error) {
+	if st.listStale {
+		// A walk another enclave has outdated: the folders the sync entry
+		// names are read, none is added, reincluded or retired on it until
+		// this enclave's next walk is done (D30). A lost checkpoint is no
+		// listing's: it resets as ever.
+		st.mu.Lock()
+		lost := false
+		for _, f := range st.sync.Folders {
+			lost = lost || f.Cursor && !st.ps.foldKeys[f.Folder]
+		}
+		st.mu.Unlock()
+		if lost {
+			return true, st.graphLost()
+		}
+		return false, nil
+	}
 	toBaseline, lost, err := st.reconcileFolders()
 	if err != nil {
 		return false, err
