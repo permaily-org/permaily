@@ -263,3 +263,20 @@ func TestAFoldReadHoldsNoLock(t *testing.T) {
 		t.Fatal("a fold# read held the step's lock while it waited on the store")
 	}
 }
+
+// TestARewindOnceInARow: a folder whose visit is cut begins the next step
+// once, not twice in a row, so a folder cut every time holds no one; a
+// visit not cut forgets it (the fifth review of #310).
+func TestARewindOnceInARow(t *testing.T) {
+	e := &Engine{}
+	if !e.rewind("m", "a") || e.rewind("m", "a") || !e.rewind("m", "a") {
+		t.Fatal("a folder cut every time began the rotation twice in a row")
+	}
+	if !e.rewind("m", "b") {
+		t.Fatal("another folder cut did not begin it")
+	}
+	e.rewind("m", "")
+	if !e.rewind("m", "b") {
+		t.Fatal("a visit not cut did not forget the last folder")
+	}
+}

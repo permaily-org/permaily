@@ -958,7 +958,6 @@ func (r *simRun) probe() {
 	r.oracle.fail("slow", "P3", "a message that arrived on a healthy mailbox two hours after the faults stopped was not copied within %s", bound)
 }
 
-
 // The work and room of a slow life (the fifth review of #310): its time
 // rules are judged once the engine owes nothing, or at a limit computed from
 // the life, never at a constant.
@@ -997,14 +996,14 @@ func (r *simRun) settleLimit() time.Duration {
 	claims := len(r.oracle.allClaims())
 	room, _ := r.slowRoom(folders)
 	if room < 1 {
-		r.stats["slow_no_room"]++
+		r.oracle.gap("slow_no_room")
 		return slowNoRoom
 	}
 	work := 3*msgs + claims + 2*folders
 	polls := (work + room - 1) / room
 	limit := time.Duration(polls*slowMargin)*providersync.PollEvery + 6*time.Hour
 	if limit > slowNoRoom {
-		r.stats["slow_no_room"]++
+		r.oracle.gap("slow_no_room")
 		return slowNoRoom
 	}
 	return limit

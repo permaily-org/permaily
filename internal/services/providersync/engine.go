@@ -140,7 +140,10 @@ type Engine struct {
 	// backfill before their live: a folder with history to read gives it
 	// every other visit, across polls.
 	historyTurns map[string]bool
-	work         sync.WaitGroup
+	// rewound is the IMAP folder each mailbox's rotation began again with
+	// last, a visit of it cut (rewind).
+	rewound map[string]string
+	work    sync.WaitGroup
 }
 
 // heldToken is an access token held in memory, never written anywhere.
@@ -613,6 +616,7 @@ func (e *Engine) forget(mailbox string) {
 			delete(e.personDone, k)
 		}
 	}
+	delete(e.rewound, mailbox)
 	for _, m := range []map[string]bool{e.resetsOwed, e.historyTurns} {
 		for k := range m {
 			if strings.HasPrefix(k, mailbox+"\x00") {

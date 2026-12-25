@@ -64,14 +64,14 @@ func (s simStatus) String() string {
 }
 
 type simMsg struct {
-	n       int
-	id      string
-	raw     []byte
-	date    time.Time
-	labels  []string
-	parent  string
+	n      int
+	id     string
+	raw    []byte
+	date   time.Time
+	labels []string
+	parent string
 	// places are the Graph folders it has been in, in turn.
-	places []string
+	places  []string
 	history uint64
 	deleted bool
 	// large: its body is past MaxMessageBytes (never held in memory);

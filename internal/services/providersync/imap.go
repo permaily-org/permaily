@@ -95,12 +95,16 @@ func (st *step) runIMAP() (bool, error) {
 			// The step's time ended in the visit: the next step, of this
 			// poll or the next, begins with this folder, its slice kept
 			// (Graph's keptFirst for IMAP: at a slow server's pace a unit
-			// cut in one step waited for the rotation to come round).
-			st.mu.Lock()
-			st.sync.NextFolder = at
-			st.mu.Unlock()
+			// cut in one step waited for the rotation to come round), but
+			// once in a row only, so a folder cut every time holds no one.
+			if st.e.rewind(st.id(), f.Folder) {
+				st.mu.Lock()
+				st.sync.NextFolder = at
+				st.mu.Unlock()
+			}
 			return true, nil
 		}
+		st.e.rewind(st.id(), "")
 		if done || !effected {
 			st.ps.settled[f.Folder] = true
 		}
@@ -745,4 +749,25 @@ func (st *step) imapBackfillsDone() (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// rewind says the rotation may begin again with folder, a visit of it cut:
+// not twice in a row for the same folder. An empty folder, a visit not cut,
+// forgets the last.
+func (e *Engine) rewind(mailbox, folder string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.rewound == nil {
+		e.rewound = map[string]string{}
+	}
+	if folder == "" {
+		delete(e.rewound, mailbox)
+		return false
+	}
+	if e.rewound[mailbox] == folder {
+		delete(e.rewound, mailbox)
+		return false
+	}
+	e.rewound[mailbox] = folder
+	return true
 }

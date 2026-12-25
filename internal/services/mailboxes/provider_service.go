@@ -661,9 +661,7 @@ func (s importer) ClaimAs(ctx context.Context, b ProviderBox, o providers.Occurr
 			return c, nil
 		}
 		now := s.now()
-		// Stale, or written last by a step of the caller's own that has
-		// ended since (EndedAt): no writer of it is in flight either way.
-		stale := now.Sub(c.ClaimedAt) >= ClaimStale || endedAt(ctx) == c.Version && c.Version != 0
+		stale := now.Sub(c.ClaimedAt) >= ClaimStale
 		var storedAt time.Time
 		switch c.State {
 		case ClaimStored:
@@ -1119,17 +1117,3 @@ func (s importer) FinishIn(ctx context.Context, b ProviderBox, c *ProviderClaim,
 type SyncViewer interface {
 	SyncView(ctx context.Context, b inbox.Box, kind contracts.MailboxKind) (contracts.MailboxState, contracts.MailboxSync, error)
 }
-
-type endedKey struct{}
-
-// EndedAt is ctx for a Claim of a claim the caller's own step wrote last, at
-// version, that step ended since: its writer is gone, so the claim is taken
-// over as a stale one is, not waited on for ClaimStale (the fifth review of
-// #310: at a slow provider's pace a step left claims importing that every
-// later step of its poll waited on). A version written since by anyone is
-// another writer's, waited on as before.
-func EndedAt(ctx context.Context, version uint64) context.Context {
-	return context.WithValue(ctx, endedKey{}, version)
-}
-
-func endedAt(ctx context.Context) uint64 { v, _ := ctx.Value(endedKey{}).(uint64); return v }
