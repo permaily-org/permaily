@@ -931,6 +931,18 @@ func (st *step) commit(w *work, ev providers.Evidence) error {
 		if err != nil {
 			return err
 		}
+		if c.State == mailboxes.ClaimImporting {
+			// An old epoch's import taken over stale (imapChecks): gone
+			// as an old epoch's copy would go; kept, it ends as a refused
+			// import (a copy an earlier writer published kept, stored);
+			// waiting, it stays importing for a later check.
+			switch fate {
+			case fateWait:
+				return errWait
+			case fateKeep:
+				return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+			}
+		}
 		if fate != fateDelete {
 			// Back stored with the proofs it had: retained (G2), or left
 			// for a later check, never held in checking meanwhile.
