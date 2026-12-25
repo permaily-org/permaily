@@ -80,7 +80,9 @@ func (p *PolicyReader) Run(ctx context.Context) {
 }
 
 // Status returns the key policy and grant count, at most policyTTL old, with
-// the history since this enclave started.
+// the history since this enclave started. A reading is everyone's: its answer
+// is kept for the next callers and a failure becomes a gap of the history, so
+// it ends within p.timeout and not with the ctx of the one who asked.
 func (p *PolicyReader) Status(ctx context.Context) (attestation.KMSStatus, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

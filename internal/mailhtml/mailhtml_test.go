@@ -727,6 +727,22 @@ func TestCharset20(t *testing.T) {
 	}
 }
 
+// The charset is read at its own place in what the message says, whatever
+// bytes come before it.
+func TestACharsetAfterBytesWhoseLowerCaseHasAnotherLength(t *testing.T) {
+	for _, before := range []string{strings.Repeat("\xff", 20), strings.Repeat("\u023a", 20), strings.Repeat("\u0130", 20), "charset" + strings.Repeat("\xff", 20)} {
+		for _, name := range []string{"charset", "ChArSeT"} {
+			if got := charsetInContent(before + name + "=windows-1251"); got != "windows-1251" {
+				t.Errorf("after %q: %q", before, got)
+			}
+		}
+		page := `<meta http-equiv="content-type" content="` + before + `charset=windows-1251"><p>` + "\xcf</p>"
+		if out, status := DecodeCharset([]byte(page), ""); status != "" || !strings.HasSuffix(string(out), "<p>\u041f</p>") {
+			t.Errorf("a page whose <meta> starts with %q: %q %q", before, out, status)
+		}
+	}
+}
+
 // Item 16: 1,000 and 1,001 links; a URL of 4,096 and 4,097 bytes.
 func TestLinks16(t *testing.T) {
 	var b strings.Builder

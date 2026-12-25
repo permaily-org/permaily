@@ -241,8 +241,9 @@ func (r *Root) Run(ctx context.Context) {
 	}
 }
 
-// ready makes sure the root secret is loaded. A failure is remembered for a
-// few seconds so callers that retry do not flood KMS.
+// ready makes sure the root secret is loaded. A failure of KMS is remembered
+// for a few seconds so callers that retry do not flood it; a caller who left
+// says nothing of KMS, and is not remembered.
 func (r *Root) ready(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

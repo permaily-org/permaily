@@ -152,7 +152,9 @@ func (s *Service) canaryDays() (checked, change string) {
 }
 
 // readCanary reads the state, and makes it when make is set and no
-// enclave of this baseline has.
+// enclave of this baseline has. What it finds, a failure included, is what
+// /status says to everyone until the next read, so it ends within canaryRead
+// and not with ctx.
 func (s *Service) readCanary(ctx context.Context, makeIt bool) (*canaryDoc, error) {
 	name := s.canaryName()
 	now := s.now()
