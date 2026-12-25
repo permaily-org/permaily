@@ -416,23 +416,10 @@ func (st *step) linkOf(folder string) (keptPlace, bool) {
 	return l, ok && st.e.now().Sub(l.at) < KeepFor
 }
 
-// callFits says another provider call fits in the step before StepCutoff,
-// at the pace its calls take.
-func (st *step) callFits() bool {
-	if st.alive() != nil {
-		return false
-	}
-	per := time.Duration(0)
-	if st.budget != nil {
-		per = st.budget.perCall()
-	}
-	return st.ctx.left()-StepCutoff >= per
-}
-
 // ancestry follows folder's links up to an excluded well-known folder of
 // this step's lookups (excluded) or the root (included); a folder gone, a
 // chain past MaxFolderDepth or the root itself is unknown. Links missing,
-// or too old for the answer they give, are read now while a call fits.
+// or too old for the answer they give, are read now while a call may start.
 func (st *step) ancestry(w *work, folder string, since time.Time, strict bool) (providers.Class, bool, error) {
 	fw, ok := st.source(w).(interface {
 		Parent(ctx context.Context, id string) (string, error)
@@ -482,7 +469,7 @@ func (st *step) ancestry(w *work, folder string, since time.Time, strict bool) (
 				return class, true, nil
 			}
 		}
-		if !st.callFits() {
+		if !st.mayStart() {
 			st.e.count("place_unsettled")
 			return providers.ClassUnknown, false, nil
 		}

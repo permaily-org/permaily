@@ -2,6 +2,8 @@ package providersync_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -84,4 +86,55 @@ func TestFifthReviewSlowGraphNestedFolderNeverCopies(t *testing.T) {
 		t.Fatalf("supported nested folder never copies at 14 seconds per call: %v",
 			a.Counts())
 	}
+}
+
+// TestADeepFolderAtTheSlowestPace: at 24 seconds a call, a folder eight
+// links below the root under the inbox is copied, one as deep under junk
+// is never, and the inbox goes on being copied meanwhile, each within a
+// bounded number of polls (the fifth review of #310, S2): the links read in
+// one step are kept for the next, so the walk moves at any pace.
+func TestADeepFolderAtTheSlowestPace(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	in, junk := "inbox", g.WellKnownID("junkemail")
+	for i := 2; i <= providers.MaxFolderDepth; i++ {
+		in = g.CreateFolder(in, fmt.Sprintf("in%d", i))
+		junk = g.CreateFolder(junk, fmt.Sprintf("junk%d", i))
+	}
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	g.Deliver(in, w.clock.Now(), providerstest.Message(1))
+	g.Deliver(junk, w.clock.Now(), providerstest.Message(2))
+	g.OnRequest(func(graphtest.Request) { w.clock.Advance(24 * time.Second) })
+	next, deepAt := 3, -1
+	for i := 0; i < 60; i++ {
+		if i%6 == 0 && next < 10 {
+			g.Deliver("inbox", w.clock.Now(), providerstest.Message(next))
+			next++
+		}
+		w.poll(a, id)
+		if sc, err := a.ScheduleOf(bg, id); err == nil && sc.NextDue.After(w.clock.Now()) {
+			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+		}
+		held := w.holds(id)
+		if slices.Contains(held, 2) {
+			t.Fatalf("poll %d: a message eight links under junk was copied: %v", i, held)
+		}
+		if deepAt < 0 && slices.Contains(held, 1) {
+			deepAt = i
+		}
+	}
+	held := w.holds(id)
+	if deepAt < 0 {
+		t.Fatalf("a folder eight links under the inbox never copied at 24 seconds a call: %v, %v", held, a.Counts())
+	}
+	for n := 3; n < next; n++ {
+		if !slices.Contains(held, n) {
+			t.Fatalf("the inbox stopped while a deep folder was placed: %v lacks %d, %v", held, n, a.Counts())
+		}
+	}
+	t.Logf("deep folder copied at poll %d; counts %v", deepAt, a.Counts())
 }

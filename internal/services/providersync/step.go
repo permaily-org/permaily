@@ -1,6 +1,8 @@
 package providersync
 
 import (
+	"time"
+
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -37,7 +39,9 @@ type step struct {
 	sync    *SyncState
 	syncVer uint64
 	syncOK  bool
-	dirty   bool
+	// cut says mayStart said no: the step's time ran out with work left.
+	cut   bool
+	dirty bool
 	// counted says the step moved a count (tally): one its end write
 	// must keep, or a walk is owed (lostCounts).
 	counted bool
@@ -88,8 +92,26 @@ var errSyncLost = errors.New("providersync: the sync state changed under the ste
 // StepCutoff is left.
 func (st *step) alive() error { return st.ctx.Err() }
 
-// mayStart says whether a new effect may start: StepCutoff left at least.
-func (st *step) mayStart() bool { return st.alive() == nil && st.ctx.left() >= StepCutoff }
+// mayStart says whether a new effect, or another provider call, may start:
+// it fits in the step before StepCutoff at the pace this mailbox's calls
+// take, never taken as more than CallTimeout, so a step always has room for
+// one. A call started with less would outrun the step's deadline and lose
+// all of its work, step after step, at a sustained latency past StepCutoff
+// (the fifth review of #310, the simulation's slow lives).
+// A step that says no has run out of time with work left (cut), and the
+// poll goes on with another step, within PollBudget and the lease: at a
+// pace of two calls a step a poll would otherwise do one step's work.
+func (st *step) mayStart() bool {
+	per := time.Duration(0)
+	if st.budget != nil {
+		per = min(st.budget.perCall(), providers.CallTimeout)
+	}
+	if st.alive() != nil || st.ctx.left()-StepCutoff < per {
+		st.cut = true
+		return false
+	}
+	return true
+}
 
 func (st *step) id() string { return st.box.Box.MailboxID }
 

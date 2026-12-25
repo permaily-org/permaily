@@ -75,11 +75,8 @@ func (st *step) runGraph() (bool, error) {
 	}
 	if st.ps.list == nil {
 		// The first step of a poll discovers before it reads.
-		if err := st.listFolders(); errors.Is(err, errDiscovering) {
-			// The walk goes on in the next step (F11).
-			return true, nil
-		} else if err != nil {
-			return false, err
+		if err := st.listFolders(); err != nil {
+			return false, err // errDiscovering: the walk goes on in the next step (F11)
 		}
 		st.ps.list = st.list
 		if done, err := st.graphFolders(); err != nil || done {

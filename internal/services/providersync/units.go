@@ -49,6 +49,12 @@ func (st *step) run() (bool, error) {
 	default:
 		more, err = st.runGraph()
 	}
+	if errors.Is(err, errDiscovering) {
+		// A walk of the folders not done yet, or no time left in the step
+		// for the listing, wherever a step asked for it: no failure, the
+		// next step goes on (F11).
+		more, err = true, nil
+	}
 	werr := st.end()
 	if werr != nil {
 		st.lostCounts()
@@ -59,7 +65,7 @@ func (st *step) run() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return more && st.syncOK, nil
+	return (more || st.cut) && st.syncOK, nil
 }
 
 // end is the step's end writes: each changed fold# entry, then the sync
