@@ -333,21 +333,6 @@ func (st *step) markGoneFolders() error {
 	return nil
 }
 
-// retireFolder marks a Graph folder whose own read found it gone, and
-// starts the reconciliation that retires it (markGoneFolders' mark).
-func (st *step) retireFolder(fe *foldEntry) error {
-	nonce := random(16)
-	fe.c.Role, fe.c.GoneIn, fe.c.OwedAt = roleGone, nonce, st.e.now()
-	if err := st.writeFold(fe); err != nil {
-		return err
-	}
-	st.mu.Lock()
-	st.beginReconcile(st.e.now(), nil, false)
-	st.sync.Reconcile.Nonce = nonce
-	st.mu.Unlock()
-	return st.writeSync()
-}
-
 // owedResets pays the reconciliation a Graph folder's reset owes when a cut
 // lost the write that started it (G4): a fold# naming a reset whose
 // reconciliation is not the one running, and not done, starts it again;
@@ -659,13 +644,6 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		// or a continuation that does not bind: that folder resyncs.
 		return false, true, st.graphReset(fe, f)
 	case errors.Is(err, providers.ErrNotFound):
-		if st.caps.NotFoundIsEvidence && fe.c.Role != roleGone {
-			// Its own absence: retired as discovery retires a folder it
-			// reads gone (G1), its reconciliation begun, instead of read
-			// again every poll until a complete listing catches up (found
-			// by the slow lives: a purged folder took a call a poll).
-			return true, true, st.retireFolder(fe)
-		}
 		return true, false, nil
 	case err != nil:
 		return false, false, err
