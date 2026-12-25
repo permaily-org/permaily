@@ -678,26 +678,6 @@ func (p *simProvider) graphClass(id string) providers.Class {
 	return providers.ClassUnknown
 }
 
-// graphDepthOf is how many links a Graph message's folder is below the
-// root (a top folder 1), 0 when it is not a Graph message's.
-func (p *simProvider) graphDepthOf(id string) int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	m := p.msgs[id]
-	if m == nil || p.kind != contracts.MailboxOutlook {
-		return 0
-	}
-	d := 0
-	for f := m.parent; f != "" && d <= providers.MaxFolderDepth; d++ {
-		g, ok := p.gfold[f]
-		if !ok {
-			break
-		}
-		f = g.parent
-	}
-	return d
-}
-
 // imapClass is RFC 6154's precedence over the folder and its ancestors.
 func (p *simProvider) imapClass(name string) providers.Class {
 	parts := strings.Split(name, "/")

@@ -1016,12 +1016,12 @@ func (o *simOracle) quiet(ops []simOp) {
 			if oc := o.r.prov.occOf(c.occ); oc != nil && oc.status == stOther {
 				continue
 			}
-			if oc := o.r.prov.occOf(c.occ); oc != nil && o.r.script.Slow.Pace > 0 && o.r.prov.graphDepthOf(oc.o.ID) > 1 {
+			if o.r.script.Slow.Pace > 0 && o.r.script.Kind == contracts.MailboxOutlook && c.state == mailboxes.ClaimStored {
 				// Known (the fifth review's ruling, S2): a watcher's
 				// handoff reads the folder's ancestry after its claim's
 				// checking write, in the same step; at a slow life's pace
-				// a folder below a top one does not fit, so the copy stays
-				// watched and is checked again every hour.
+				// those reads may not fit, so the copy stays watched and
+				// is checked again every hour, its claim back stored.
 				o.gap("slow_handoff_rechecked")
 				continue
 			}
