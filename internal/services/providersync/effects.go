@@ -836,6 +836,12 @@ func (st *step) oldEpoch(c *mailboxes.ProviderClaim, observed uint32) (int, erro
 	// during the check, the fourth review of #310, R1), an enumeration
 	// under way (H1).
 	if observed != 0 && fe.c != nil && fe.c.UIDValidity == observed && fe.c.Reset && fe.c.BackfillDone {
+		if fe.c.EnumeratedAt.IsZero() || c.Date.After(fe.c.EnumeratedAt.Add(clockSkew)) {
+			// Dated past the enumeration's own time, it was refused then,
+			// and no copy will come: the old one is kept (found by the
+			// simulation: a message dated ahead lost its only copy).
+			return fateKeep, nil
+		}
 		return fateDelete, nil
 	}
 	return fateWait, nil
@@ -928,7 +934,7 @@ func (st *step) commit(w *work, ev providers.Evidence) error {
 			return err
 		}
 		wrote = ent
-		handoff, err = st.liveFolder(ev.Parent)
+		handoff, err = st.liveFolder(w, ev.Parent)
 		if err != nil {
 			return err
 		}
@@ -961,13 +967,19 @@ func (st *step) dropAway(w *work) error {
 	return st.deleteAway(ent)
 }
 
-// liveFolder says whether a Graph folder is one this step's listing
-// includes, this step's sync read showed live, and whose fold#, read by
+// liveFolder says whether a Graph folder is one whose place this step read
+// is included, this step's sync read showed live, and whose fold#, read by
 // this step after its sync read, holds a completed round for that folder
 // (L1, O1). A fold# pending, missing or inconsistent keeps the entry.
-func (st *step) liveFolder(folder string) (bool, error) {
-	if folder == "" || st.classOf(folder) != providers.ClassIncluded {
+func (st *step) liveFolder(w *work, folder string) (bool, error) {
+	if folder == "" {
 		return false, nil
+	}
+	// The handoff removes the copy's watcher: decided on the folder's
+	// place read in this step, never a kept one or the walk's listing
+	// (R2's rule; found by the simulation once Graph's walk was played).
+	if c, err := st.readPlace(w, folder); err != nil || c != providers.ClassIncluded {
+		return false, err
 	}
 	h := st.folderHMAC(folder)
 	st.mu.Lock()

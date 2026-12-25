@@ -90,6 +90,11 @@ type simGFolder struct {
 	events            []simGEvent
 	minSeq            uint64
 	gone              bool
+	// included says the folder's place is included now; leftIncluded
+	// when it last stopped being (its place kept by an enclave may admit
+	// for KeepFor after: the fourth review of #310, R2's rule).
+	included     bool
+	leftIncluded time.Time
 }
 
 type simGEvent struct {
@@ -188,6 +193,8 @@ type simProvider struct {
 	// seamErrors are breaches of the Source's rules by its caller.
 	seamErrors []string
 	requests   int
+	// changed: the provider changed the world during a call (ProvEpoch).
+	changed bool
 }
 
 func newSimProvider(kind contracts.MailboxKind, sched *simSched) *simProvider {
@@ -625,6 +632,13 @@ func (p *simProvider) statusOf(o providers.Occurrence) simStatus {
 func (p *simProvider) refresh(seq uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	for id, f := range p.gfold {
+		in := p.graphClass(id) == providers.ClassIncluded
+		if f.included && !in {
+			f.leftIncluded = time.Now()
+		}
+		f.included = in
+	}
 	for _, k := range p.occOrder {
 		oc := p.occ[k]
 		st := p.statusOf(oc.o)
@@ -740,7 +754,131 @@ func (a simAdapter) Open(ctx context.Context, c providers.Credential, b provider
 		}
 	}
 	s.stop = context.AfterFunc(ctx, func() { _ = s.Close() })
+	if p.kind == contracts.MailboxOutlook {
+		// Graph's adapter discovers by a walk over steps and reads a
+		// folder's parent on its own (providers.FolderWalker): the path
+		// the engine takes in the enclave (the fourth review of #310).
+		return &simGraphSource{s}, nil
+	}
 	return s, nil
+}
+
+// gRoot is the mailbox's root folder (msgfolderroot), the parent of the
+// person's top folders and the well-known ones.
+const gRoot = "AQMkRoot"
+
+// simGraphSource is Graph's source: the walk of its folders, a listing
+// request a step (breadth first, then the well-known lookups), its listing
+// a snapshot as the walk read it, and a folder's parent read now.
+type simGraphSource struct{ *simSource }
+
+// simWalk is a walk's own state: the folders still to list, what it found.
+type simWalk struct {
+	queue []string
+	found map[string]providers.Folder
+}
+
+func (s *simGraphSource) Walk(ctx context.Context, w *providers.FolderWalk, max int) error {
+	st, _ := w.State.(*simWalk)
+	if st == nil {
+		st = &simWalk{queue: []string{gRoot}, found: map[string]providers.Folder{}}
+		w.State = st
+	}
+	for sent := 0; sent < max && !w.Done; sent++ {
+		desc, cost := "walk lookups", len(providers.GraphExcludedWellKnown)
+		if len(st.queue) > 0 {
+			desc, cost = "walk "+st.queue[0], 1
+		}
+		done, err := s.begin(ctx, cost, desc)
+		if err != nil {
+			return err
+		}
+		p := s.p
+		p.mu.Lock()
+		if len(st.queue) > 0 {
+			under := st.queue[0]
+			st.queue = st.queue[1:]
+			for _, id := range sortedMapKeys(p.gfold) {
+				f := p.gfold[id]
+				parent := f.parent
+				if parent == "" {
+					parent = gRoot
+				}
+				if f.gone || parent != under {
+					continue
+				}
+				st.found[id] = providers.Folder{ID: id, Parent: parent, Top: parent == gRoot}
+				st.queue = append(st.queue, id)
+			}
+		} else {
+			// The well-known lookups, the walk's last requests: their ids
+			// never change.
+			for id, f := range st.found {
+				if g := p.gfold[id]; g != nil && g.wellKnown != "" {
+					f.WellKnown = g.wellKnown
+					st.found[id] = f
+				}
+			}
+			w.Done, w.Complete = true, true
+		}
+		w.Requests++
+		w.Folders = len(st.found)
+		p.mu.Unlock()
+		done()
+	}
+	return nil
+}
+
+func (s *simGraphSource) Listing(_ context.Context, w *providers.FolderWalk) (providers.FolderList, error) {
+	st, _ := w.State.(*simWalk)
+	if st == nil || !w.Done {
+		return providers.FolderList{}, providers.ErrInvalid
+	}
+	l := providers.FolderList{Complete: w.Complete}
+	for _, id := range sortedMapKeys(st.found) {
+		f := st.found[id]
+		f.Class = simWalkClass(st.found, id)
+		l.Folders = append(l.Folders, f)
+	}
+	return l, nil
+}
+
+// simWalkClass places a folder as the walk read the tree: excluded below
+// a well-known folder, included below the root, unknown otherwise.
+func simWalkClass(found map[string]providers.Folder, id string) providers.Class {
+	for range providers.MaxFolderDepth + 1 {
+		f, ok := found[id]
+		if !ok {
+			return providers.ClassUnknown
+		}
+		if f.WellKnown != "" {
+			return providers.ClassExcluded
+		}
+		if f.Parent == gRoot {
+			return providers.ClassIncluded
+		}
+		id = f.Parent
+	}
+	return providers.ClassUnknown
+}
+
+func (s *simGraphSource) Parent(ctx context.Context, id string) (string, error) {
+	done, err := s.begin(ctx, 1, "parent "+id)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	p := s.p
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f, ok := p.gfold[id]
+	if !ok || f.gone {
+		return "", providers.ErrNotFound
+	}
+	if f.parent == "" {
+		return gRoot, nil
+	}
+	return f.parent, nil
 }
 
 type simSource struct {
@@ -1211,6 +1349,12 @@ func (s *simSource) Evidence(ctx context.Context, sc providers.Scope, os []provi
 	}
 	defer done()
 	p := s.p
+	if fate.epoch && p.kind == contracts.MailboxIMAP {
+		p.imapRevalidate(sc.Folder)
+		p.mu.Lock()
+		p.changed = true
+		p.mu.Unlock()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := make([]providers.Evidence, 0, len(os))
@@ -1245,11 +1389,13 @@ func (s *simSource) Evidence(ctx context.Context, sc providers.Scope, os []provi
 				e.Fact, e.Class = providers.FactPresent, p.imapClass(o.Folder)
 			}
 		}
+		if oc := p.occ[simOccKey(o)]; oc != nil {
+			// A later answer with a fact ends the excuse an unanswered
+			// check gave (the fourth review of #310).
+			oc.unanswered = fate.none || e.Fact == providers.FactNone
+		}
 		if fate.none {
 			e = providers.Evidence{Occurrence: o}
-			if oc := p.occ[simOccKey(o)]; oc != nil {
-				oc.unanswered = true
-			}
 		}
 		out = append(out, e)
 	}
@@ -1354,4 +1500,30 @@ func (k *simTokens) Refresh(ctx context.Context, _ providers.Refresh, b provider
 	tok := k.p.accessToken()
 	k.p.mu.Unlock()
 	return providers.Refreshed{AccessToken: providers.NewSecret(tok), ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+// takeChanged says, once, that the provider changed the world itself.
+func (p *simProvider) takeChanged() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c := p.changed
+	p.changed = false
+	return c
+}
+
+// successor is the occurrence an old IMAP epoch's message has now in the
+// same folder (a greater UIDVALIDITY, still included), or nil.
+func (p *simProvider) successor(oc *simOcc) *simOcc {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if oc.o.Kind != contracts.MailboxIMAP {
+		return nil
+	}
+	for _, k := range p.occOrder {
+		x := p.occ[k]
+		if x != oc && x.n == oc.n && x.o.Folder == oc.o.Folder && x.o.UIDValidity > oc.o.UIDValidity && x.status == stIncluded {
+			return x
+		}
+	}
+	return nil
 }

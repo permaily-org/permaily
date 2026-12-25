@@ -34,6 +34,10 @@ const (
 	ResultFor  = 24 * time.Hour
 )
 
+// tallyPage is the walk's page: TallyPage, smaller in tests that need
+// walks of many pages.
+var tallyPage = TallyPage
+
 // tallying is the step's importer: every claim write it makes moves the
 // running estimate by what that claim's contribution changed, once the
 // write is made (a write refused changes nothing of the claim).
@@ -202,7 +206,7 @@ func (st *step) walkTally() error {
 		st.mu.Lock()
 		after := s.Tally.After
 		st.mu.Unlock()
-		page, err := st.e.cfg.Importer.List(st.ctx, st.box, "", after, TallyPage)
+		page, err := st.e.cfg.Importer.List(st.ctx, st.box, "", after, tallyPage)
 		if err != nil {
 			return err
 		}
@@ -213,7 +217,7 @@ func (st *step) walkTally() error {
 			t.After = page[i].Key
 		}
 		st.dirty = true
-		done := len(page) < TallyPage
+		done := len(page) < tallyPage
 		if done {
 			w := t.counts()
 			s.Tally, s.TalliedAt = nil, st.e.now()

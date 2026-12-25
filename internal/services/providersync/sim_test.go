@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/services/providersync"
 )
 
 // The simulation (docs/testing.md, "The simulation"): seeded lives of whole
@@ -79,6 +80,9 @@ func (r *simResult) firstRule() string {
 func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 	t.Helper()
 	cryptotest.SetGlobalRandom(t, sc.Seed)
+	// A life holds tens of claims: walked a claim a page, a walk spans
+	// steps as a large mailbox's does (R4).
+	t.Cleanup(providersync.SetTallyPage(1))
 	res := &simResult{kind: sc.Kind}
 	synctest.Test(t, func(t *testing.T) {
 		r := newSimRun(t, sc.clone())

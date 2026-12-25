@@ -374,6 +374,23 @@ func (st *step) refreshWalk() error {
 // (included); a folder gone, a chain past MaxFolderDepth or the root itself
 // is unknown. Once a step a folder; with a whole listing, classOf.
 func (st *step) placeOf(w *work, folder string) (providers.Class, error) {
+	// A folder's place this enclave read in an earlier step, within
+	// KeepFor: the first half of the ancestry, which the parent read
+	// after the body completes (H7). Only a place that admits is kept, so
+	// a kept place never refuses: an exclusion, and a removal, is always
+	// read in the step that writes it (the fourth review of #310, R2).
+	st.e.mu.Lock()
+	kp, kept := st.e.keptPlaces[st.id()+"\x00"+folder]
+	st.e.mu.Unlock()
+	if kept && kp.class == providers.ClassIncluded && st.e.now().Sub(kp.at) < KeepFor {
+		return kp.class, nil
+	}
+	return st.readPlace(w, folder)
+}
+
+// readPlace is a folder's place read in this step: its ancestry, each
+// parent read now, up to a well-known folder or the root.
+func (st *step) readPlace(w *work, folder string) (providers.Class, error) {
 	fw, ok := st.source(w).(interface {
 		Parent(ctx context.Context, id string) (string, error)
 	})
@@ -387,21 +404,7 @@ func (st *step) placeOf(w *work, folder string) (providers.Class, error) {
 	if known {
 		return c, nil
 	}
-	// A folder's place this enclave read in an earlier step, within
-	// KeepFor: the first half of the ancestry, which the parent read
-	// after the body completes (H7). Only a place that admits is kept, so
-	// a kept place never refuses: an exclusion is always read in the step
-	// that writes it (the fourth review of #310, R2).
 	pk := st.id() + "\x00" + folder
-	st.e.mu.Lock()
-	kp, kept := st.e.keptPlaces[pk]
-	st.e.mu.Unlock()
-	if kept && kp.class == providers.ClassIncluded && st.e.now().Sub(kp.at) < KeepFor {
-		st.mu.Lock()
-		st.places[folder] = kp.class
-		st.mu.Unlock()
-		return kp.class, nil
-	}
 	root := list.Root()
 	class := providers.ClassUnknown
 	cur := folder

@@ -57,6 +57,9 @@ type simClaimView struct {
 	prevState        mailboxes.ClaimState
 	// justified: its deleting write was justified by the window.
 	justified bool
+	// refused: a content reason (too large, too complex) one of its writes
+	// committed, which no write but a stored copy may take away (R6).
+	refused string
 }
 
 type simItemView struct {
@@ -242,6 +245,14 @@ func (o *simOracle) claimWritten(op simOp) {
 	}
 	v.prevSeq, v.lastSeq, v.prevState = v.lastSeq, o.seq, v.state
 	v.state, v.deleted, v.message, v.version = c.State, c.Deleted, c.Message, c.Version
+	switch n := c.Counts(); {
+	case n.TooLarge > 0:
+		v.refused = mailboxes.ExcludedTooLarge
+	case n.TooComplex > 0:
+		v.refused = mailboxes.ExcludedTooComplex
+	case c.State == mailboxes.ClaimStored:
+		v.refused = ""
+	}
 	if o.r.sched.keep {
 		o.r.sched.record = append(o.r.sched.record, fmt.Sprintf("  claim of %s by %s: %s%s (deleted %v, kept %v, acquired %s, date %s)", o.name(v.occ), op.actor, c.State, strings.TrimSuffix(" "+c.ExcludedWhy+c.Refused, " "), c.Deleted, c.Kept, c.Acquired, c.Date.UTC().Format(time.RFC3339)))
 	}
@@ -267,6 +278,7 @@ func (o *simOracle) claimWritten(op simOp) {
 		}
 		if o.evidenceSince(v.occ, v.prevSeq) {
 			v.justified = true
+			o.checkNewEpochFirst(v)
 			return
 		}
 		if it := o.items[v.message]; it != nil && it.visible && o.itemThere(v.message) {
@@ -282,6 +294,29 @@ func (o *simOracle) claimWritten(op simOp) {
 			o.fail("terminal-readable", "P2", "the claim of %s is %s while its copy is readable", o.name(v.occ), v.state)
 		}
 	}
+}
+
+// checkNewEpochFirst: an old IMAP epoch's copy goes only once the new
+// epoch holds the message's copy, or the message is gone (ADR 0042, G2:
+// "a message still there is copied again before its old copy goes").
+func (o *simOracle) checkNewEpochFirst(v *simClaimView) {
+	oc := o.r.prov.occOf(v.occ)
+	if oc == nil || oc.status != stGoneEpoch || o.refusedByDate(oc.date) {
+		return
+	}
+	if it := o.items[v.message]; it == nil || !it.visible || !o.itemThere(v.message) {
+		// No readable copy goes: a stale import's staged parts.
+		return
+	}
+	next := o.r.prov.successor(oc)
+	if next == nil {
+		return
+	}
+	// Stored, or checked over its stored copy at this moment.
+	if nv := o.byOcc[next.key]; nv != nil && !nv.deleted && (nv.state == mailboxes.ClaimStored || nv.state == mailboxes.ClaimChecking) {
+		return
+	}
+	o.fail("old-epoch-first", "P1", "the old epoch's copy of %s committed deleting while the message is still there and its new epoch holds no copy", o.name(v.occ))
 }
 
 // evidenceSince says whether the provider's truth said occ gone, or in a
@@ -640,6 +675,9 @@ func (o *simOracle) expect(oc *simOcc, c mailboxes.ProviderClaim, view contracts
 		if oc.everIncluded {
 			return expEither, "kept_away_place_no_evidence"
 		}
+		if o.keptPlaceAdmitted(oc, c) {
+			return expEither, "kept_place_admitted"
+		}
 		return expMustNot, "it was never in an included place"
 	}
 	if oc.large {
@@ -666,15 +704,21 @@ func (o *simOracle) expect(oc *simOcc, c mailboxes.ProviderClaim, view contracts
 // admission is what the admission rule says of an occurrence the engine
 // may read: bound to admit it, free to, or bound not to.
 func (o *simOracle) admission(oc *simOcc, view contracts.MailboxSync) (simExpect, string) {
+	exp, why := o.admissionByDate(oc, view)
+	if exp == expMustNot && oc.everLive {
+		// Told as live in an included place before a move to another: a
+		// copy made then stays, the move no evidence ("Deletions"). It
+		// only excuses a copy that is there, never a missing one the date
+		// alone requires (the fourth review of #310).
+		return expEither, "live_before_a_move"
+	}
+	return exp, why
+}
+
+func (o *simOracle) admissionByDate(oc *simOcc, view contracts.MailboxSync) (simExpect, string) {
 	sc := o.r.script
 	if oc.servedLive {
 		return expMust, "told as live"
-	}
-	if oc.everLive {
-		// Told as live in an included place before a move to another: a
-		// copy made then stays, the move no evidence ("Deletions"); one
-		// not made is the new place's to decide by its date.
-		return expEither, "live_before_a_move"
 	}
 	if oc.date.After(oc.arrived.Add(mailboxes.ClockSkew)) {
 		// Listed while its date was in the future: not admitted then.
@@ -716,6 +760,26 @@ func (o *simOracle) admission(oc *simOcc, view contracts.MailboxSync) (simExpect
 		return expEither, "retention_changed_window"
 	}
 	return expMustNot, "dated outside the window, never live"
+}
+
+// keptPlaceAdmitted: a Graph copy made while its folder's place, kept by
+// an enclave from when it was included, could still admit (KeepFor after
+// the folder left an included place: anything kept may only admit, R2's
+// rule; with no evidence to remove it after, as a copy moved into a junk
+// subfolder, choice 48).
+func (o *simOracle) keptPlaceAdmitted(oc *simOcc, c mailboxes.ProviderClaim) bool {
+	if o.r.script.Kind != contracts.MailboxOutlook || c.Key == "" {
+		return false
+	}
+	p := o.r.prov
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m := p.msgs[oc.o.ID]
+	if m == nil {
+		return false
+	}
+	f := p.gfold[m.parent]
+	return f != nil && !f.leftIncluded.IsZero() && c.ReceivedAt.Before(f.leftIncluded.Add(providersync.KeepFor+providersync.PollEvery))
 }
 
 // importOutlived: the enclaves were down long enough for the history
@@ -807,6 +871,13 @@ func (o *simOracle) checkCounts(view contracts.MailboxSync, s *providersync.Sync
 	for _, c := range o.allClaims() {
 		n := c.Counts()
 		large, cplx = large+n.TooLarge, cplx+n.TooComplex
+		// A refusal already committed stays counted while its claim is
+		// terminal and holds no copy (the lower bound, R6).
+		v := o.claims[c.Key]
+		terminal := c.State == mailboxes.ClaimExcluded || c.State == mailboxes.ClaimDeleting || c.State == mailboxes.ClaimGone
+		if v != nil && v.refused != "" && terminal && !c.Deleted && n.TooLarge+n.TooComplex == 0 {
+			o.fail("counts", "P3", "%s's claim was refused %s and no longer counts it (%s)", o.name(v.occ), v.refused, c.State)
+		}
 	}
 	p := o.r.prov
 	p.mu.Lock()

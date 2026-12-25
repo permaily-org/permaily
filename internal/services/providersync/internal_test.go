@@ -1110,10 +1110,21 @@ func TestOldEpoch(t *testing.T) {
 	}
 	cached, err := st.readFold(h)
 	must(t, err)
-	cached.c.BackfillDone = true
+	cached.c.BackfillDone, cached.c.EnumeratedAt = true, now
 	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateDelete {
 		t.Errorf("enumeration done: %d", fate)
 	}
+	// Dated past the enumeration's time (ahead of it then): refused by it,
+	// so kept; and a cursor that does not say when it finished keeps too.
+	cached.c.EnumeratedAt = now.AddDate(0, 0, -3)
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateKeep {
+		t.Errorf("dated after its enumeration: %d", fate)
+	}
+	cached.c.EnumeratedAt = time.Time{}
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateKeep {
+		t.Errorf("enumeration time unknown: %d", fate)
+	}
+	cached.c.EnumeratedAt = now
 	// R1: the epoch the evidence observed must be the one enumerated: none
 	// observed, or the server moved again during the check, waits.
 	for _, observed := range []uint32{0, 11} {

@@ -194,3 +194,11 @@ func (e *Engine) Prune() { e.pruneIdle(e.now()) }
 func (e *Engine) KeepParent(mailbox, id, parent string) {
 	keepIn(e, &e.keptParents, mailbox+"\x00"+id, keptPlace{value: parent, at: e.now()})
 }
+
+// SetTallyPage sets the walk's page size (tests only): the simulation's
+// lives hold few claims, and walk them a claim a page.
+func SetTallyPage(n int) (restore func()) {
+	old := tallyPage
+	tallyPage = n
+	return func() { tallyPage = old }
+}

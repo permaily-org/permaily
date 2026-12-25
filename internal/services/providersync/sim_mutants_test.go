@@ -97,6 +97,23 @@ var simMutants = []simMutant{
 	{"stale-deleting-unfinished", "H2: a stale deleting claim taken over and not finished", []simEdit{
 		{"effects.go", "if err := imp.Finish(st.ctx, st.box, c); err != nil {\n\t\t\t\treturn err\n\t\t\t}\n\t\t\tif w.op != opImport {", "if w.op != opImport {"},
 	}},
+	{"r1-wrong-epoch", "R1: an old epoch's copy goes on another epoch's finished enumeration", []simEdit{
+		{"effects.go", "if observed != 0 && fe.c != nil && fe.c.UIDValidity == observed && fe.c.Reset && fe.c.BackfillDone {", "if fe.c != nil && fe.c.UIDValidity > c.Occurrence.UIDValidity && fe.c.Reset && fe.c.BackfillDone {"},
+	}},
+	{"r2-kept-place-refuses", "R2: a place kept between steps refuses", []simEdit{
+		{"reconcile.go", "if kept && kp.class == providers.ClassIncluded && st.e.now().Sub(kp.at) < KeepFor {", "if kept && st.e.now().Sub(kp.at) < KeepFor {"},
+		{"reconcile.go", "if class == providers.ClassIncluded {\n\t\tkeepIn(st.e, &st.e.keptPlaces", "if true {\n\t\tkeepIn(st.e, &st.e.keptPlaces"},
+	}},
+	{"r4-walk-takes-the-step", "R4: the walk of the claims reads until the deadline", []simEdit{
+		{"counts.go", "if st.e.now().Sub(began) >= TallyShare || st.ctx.left() < StepCutoff+TallyShare {", "if false && (st.e.now().Sub(began) >= TallyShare || st.ctx.left() < StepCutoff+TallyShare) {"},
+		{"counts.go", "\tTallyPages = 20\n", "\tTallyPages = 2000\n"},
+	}},
+	{"r6-takeover-drops-reason", "R6: a takeover clears the content reason", []simEdit{
+		{"../mailboxes/provider_service.go", "c.Replaced, c.Refused = replaced, reason", "c.Replaced, c.Refused = replaced, reason[:0]"},
+	}},
+	{"r8-restart-owes-nothing", "R8: a round restarted or behind sync owes no reconciliation", []simEdit{
+		{"graph.go", "if err == nil && (again || behind) && !fe.c.RoundOwed {", "if false && err == nil && (again || behind) && !fe.c.RoundOwed {"},
+	}},
 	{"deleting-not-finished", "the order: a deletion committed and its copy left", []simEdit{
 		{"effects.go", "\t\tif err := imp.FinishIn(st.ctx, st.box, c, checked, reconciled); err != nil {\n\t\t\treturn err\n\t\t}\n\t\tst.e.count(\"deleted\")", "\t\t_, _ = checked, reconciled\n\t\tst.e.count(\"deleted\")"},
 	}},

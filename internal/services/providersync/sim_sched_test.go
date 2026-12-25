@@ -64,6 +64,9 @@ type simFate struct {
 	delay time.Duration
 	// never holds the call until its context ends.
 	never bool
+	// epoch changes the IMAP folder's UIDVALIDITY while the evidence call
+	// runs, before it answers.
+	epoch bool
 	// none answers a provider's evidence with no fact (a Graph 403 or
 	// another 404, an IMAP search completed without its result).
 	none bool

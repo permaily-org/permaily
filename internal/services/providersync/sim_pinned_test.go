@@ -150,6 +150,23 @@ var simPinned = []struct {
 		name: "a cursor baselined by a lost checkpoint's resync is a reset's", defect: "D12", want: "",
 		script: generate(2912, contracts.MailboxIMAP, 30),
 	},
+	{
+		// D13 (the fourth review's round): a copy kept away under junk was
+		// handed off, its watcher dropped, on the walk's stale listing of
+		// its folder; the folder purged later, the copy of a message gone
+		// stayed. A handoff is decided on the place read in its step.
+		name: "a kept-away copy's watcher is dropped only on a place read now", defect: "D13", want: "",
+		script: generate(1471, contracts.MailboxOutlook, 30),
+	},
+	{
+		// D14 (the fourth review's round): a message dated ahead was
+		// refused by its new epoch's enumeration while its date was still
+		// ahead; days later the old epoch's copy was judged by today's
+		// clock and deleted, its only copy. oldEpoch judges as the
+		// enumeration did (EnumeratedAt).
+		name: "an old epoch's copy the enumeration refused as dated ahead is kept", defect: "D14", want: "",
+		script: generate(503, contracts.MailboxIMAP, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {

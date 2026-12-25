@@ -311,6 +311,9 @@ func (r *simRun) fate(w *simWaiter) simFate {
 		case w.write && roll(f.StoreLost) && (strings.Contains(w.desc, " mailbox#") || strings.Contains(w.desc, " providers#")):
 			r.stats["store_lost"]++
 			return simFate{lost: true, delay: lat}
+		case !w.write && roll(f.StoreSlowRead):
+			r.stats["store_slow_read"]++
+			return simFate{delay: time.Duration(1+r.rng.IntN(12)) * time.Second}
 		case roll(f.StoreSlow):
 			r.stats["store_slow"]++
 			return simFate{delay: time.Duration(1+r.rng.IntN(70)) * time.Second}
@@ -340,9 +343,22 @@ func (r *simRun) fate(w *simWaiter) simFate {
 			// Gmail's evidence is labels or a 404, never no fact.
 			r.stats["prov_none"]++
 			return simFate{none: true, delay: lat}
+		case w.what == "provider" && strings.HasPrefix(w.desc, "evidence") && r.script.Kind == contracts.MailboxIMAP && roll(f.ProvEpoch):
+			r.stats["prov_epoch"]++
+			return simFate{epoch: true, delay: lat}
 		case roll(f.ProvSlow):
+			// Half near the call's timeout; one past it is the adapter's
+			// timeout at providers.CallTimeout (R3).
+			d := time.Duration(2+r.rng.IntN(23)) * time.Second
+			if r.rng.IntN(2) == 0 {
+				d = providers.CallTimeout - 5*time.Second + time.Duration(r.rng.IntN(10_000))*time.Millisecond
+			}
+			if d >= providers.CallTimeout {
+				r.stats["prov_timeout"]++
+				return simFate{err: providers.ErrTimeout, delay: providers.CallTimeout}
+			}
 			r.stats["prov_slow"]++
-			return simFate{delay: time.Duration(2+r.rng.IntN(70)) * time.Second}
+			return simFate{delay: d}
 		}
 		return simFate{delay: lat}
 	}
@@ -356,6 +372,10 @@ func (r *simRun) play(until time.Time) {
 	for {
 		ws := r.sched.quiet()
 		r.oracle.observe()
+		if r.prov.takeChanged() {
+			// A change the provider made during a call (ProvEpoch).
+			r.oracle.afterWorld()
+		}
 		if r.oracle.stop() {
 			return
 		}

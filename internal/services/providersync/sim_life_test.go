@@ -44,6 +44,10 @@ type simScript struct {
 type simFaultRates struct {
 	StoreFail, StoreLost, StoreSlow, StoreNever                     int
 	ProvThrottle, ProvFail, ProvSlow, ProvNever, ProvPage, ProvNone int
+	// StoreSlowRead: a read answers in seconds (a claim walk's pages);
+	// ProvEpoch: an IMAP folder's UIDVALIDITY changes during an evidence
+	// call (the fourth review of #310).
+	StoreSlowRead, ProvEpoch int
 }
 
 // simStep is one change of the world.
@@ -159,6 +163,7 @@ func generate(seed uint64, kind contracts.MailboxKind, size int) *simScript {
 		sc.Faults = simFaultRates{
 			StoreFail: g.IntN(40), StoreLost: g.IntN(40), StoreSlow: g.IntN(20), StoreNever: g.IntN(8),
 			ProvThrottle: g.IntN(30), ProvFail: g.IntN(40), ProvSlow: g.IntN(30), ProvNever: g.IntN(8), ProvPage: g.IntN(60), ProvNone: g.IntN(60),
+			StoreSlowRead: g.IntN(60), ProvEpoch: g.IntN(40),
 		}
 	}
 	inc, exc := simPlaces(kind)

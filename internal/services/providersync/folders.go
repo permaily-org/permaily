@@ -202,10 +202,14 @@ func (st *step) firstCursor(f providers.Folder) (*FolderCursor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &FolderCursor{
+	c := &FolderCursor{
 		V: 1, Name: f.ID, UIDValidity: base.UIDValidity, BaselineUIDNext: base.UIDNext, UIDNext: base.UIDNext,
 		HighestModSeq: base.ModSeq, BackfillDone: base.UIDNext <= 1,
-	}, nil
+	}
+	if c.BackfillDone {
+		c.EnumeratedAt = st.e.now()
+	}
+	return c, nil
 }
 
 // cursored is the folders of sync.folders with a cursor, in their order.
