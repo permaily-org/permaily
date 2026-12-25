@@ -49,6 +49,14 @@ func (st *step) reconcile() (bool, error) {
 			// nothing more, until its retention or the person's delete.
 		case c.State == mailboxes.ClaimStored && c.ReconciledIn == nonce:
 			// Checked by this reconciliation already, unchanged since.
+		case st.oldEpochWaits(c):
+			// An old IMAP epoch's copy whose new epoch's enumeration is not
+			// done: its decision waits on that (oldEpoch), so it is not
+			// opened and checked again in every step meanwhile, which at a
+			// slow server's pace took the calls the enumeration needed (the
+			// fifth review of #310, the slow lives). The position stops
+			// before it.
+			owed[c.Occurrence] = true
 		default:
 			ws = append(ws, &work{o: c.Occurrence, op: opCheck, pass: passReconcile, nonce: nonce, since: r.StartedAt})
 		}
@@ -93,6 +101,25 @@ func (st *step) reconcile() (bool, error) {
 	}
 	st.mu.Unlock()
 	return !walked && !stopped, nil
+}
+
+// oldEpochWaits says c is an old IMAP epoch's copy whose included folder's
+// new epoch, made by a reset, has not finished its enumeration.
+func (st *step) oldEpochWaits(c *mailboxes.ProviderClaim) bool {
+	if c.Occurrence.Kind != contracts.MailboxIMAP {
+		return false
+	}
+	h := st.folderHMAC(c.Occurrence.Folder)
+	st.mu.Lock()
+	i, listed := st.folderOf(h)
+	included := listed && st.sync.Folders[i].Included
+	st.mu.Unlock()
+	if !included {
+		// No enumeration reads it: oldEpoch keeps the copy at once (D5).
+		return false
+	}
+	fe, err := st.readFold(h)
+	return err == nil && fe.c != nil && fe.c.UIDValidity != c.Occurrence.UIDValidity && fe.c.Reset && !fe.c.BackfillDone
 }
 
 // decideBatch does the checks and imports of ws: every claim written first

@@ -390,8 +390,11 @@ func TestT196AStepsDeadlineAtTheStoresBoundary(t *testing.T) {
 	if n := w.st.Late(); n != 0 {
 		t.Fatalf("%d store calls after the step's deadline", n)
 	}
+	// A step cut by its deadline hands its poll on (D18): the next step,
+	// under its own deadline, may store the message; no part is written
+	// under the step's own deadline once it has passed.
 	for _, op := range w.st.Ops()[before:] {
-		if op.Step == store.StepItem || op.Step == store.StepRaw {
+		if (op.Step == store.StepItem || op.Step == store.StepRaw) && op.Late {
 			t.Fatalf("a part was written after the deadline: %+v", op)
 		}
 	}
