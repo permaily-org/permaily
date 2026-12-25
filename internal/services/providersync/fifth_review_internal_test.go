@@ -166,3 +166,35 @@ func TestAWalkWaitsForAStepWithItsShare(t *testing.T) {
 		t.Fatal("a step with the walk's share did not walk")
 	}
 }
+
+type enumOnlySource struct{ providers.Source }
+
+func (enumOnlySource) Enumerate(context.Context, providers.EnumerateRequest) (providers.Page, error) {
+	return providers.Page{Done: true}, nil
+}
+
+// TestAnEnumerationKeepsItsShortestRetention: a page read while the
+// retention is shorter than when the enumeration began lowers what the
+// cursor keeps, and a longer one later does not raise it, so oldEpoch
+// judges the retention at its strictest over every page (the fifth review
+// of #310, S1).
+func TestAnEnumerationKeepsItsShortestRetention(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxIMAP)
+	st.src = enumOnlySource{}
+	st.budget = &stepBudget{e: st.e, kind: st.kind, id: st.id()}
+	fe := &foldEntry{key: "f", c: &FolderCursor{V: 1, Name: "INBOX", UIDValidity: 9, BaselineUIDNext: 5, UIDNext: 5, Reset: true, EnumBegan: st.e.now(), EnumRetention: 30}}
+	st.box.RetentionDays = 7
+	if _, _, err := st.imapBackfill(fe); err != nil {
+		t.Fatal(err)
+	}
+	if fe.c.EnumRetention != 7 || !fe.dirty {
+		t.Fatalf("a page under a 7-day retention left %d", fe.c.EnumRetention)
+	}
+	st.box.RetentionDays = 30
+	if _, _, err := st.imapBackfill(fe); err != nil {
+		t.Fatal(err)
+	}
+	if fe.c.EnumRetention != 7 {
+		t.Fatalf("a longer retention raised it to %d", fe.c.EnumRetention)
+	}
+}

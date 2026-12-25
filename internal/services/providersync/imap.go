@@ -268,6 +268,12 @@ func (st *step) imapBackfill(fe *foldEntry) (done, effected bool, err error) {
 	case err != nil:
 		return false, false, err
 	}
+	if r := st.box.RetentionDays; fe.c.EnumRetention > 0 && r < fe.c.EnumRetention {
+		// The page admits within the retention now: the enumeration keeps
+		// the shortest any of its pages admitted within, for oldEpoch (the
+		// fifth review of #310, S1).
+		fe.c.EnumRetention, fe.dirty = r, true
+	}
 	for _, u := range page.Units {
 		res, err := st.imapUnit(fe, u, true)
 		if err != nil {
