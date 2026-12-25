@@ -53,7 +53,8 @@ type pollState struct {
 	// reconcileShared: the poll gave an owed reconciliation its turn
 	// before the folders' rotation.
 	reconcileShared bool
-	// liveRead are the IMAP folders whose live this poll read to its end.
+	// liveRead are the IMAP folders whose live this poll read to its end
+	// ("" for Gmail's history).
 	liveRead map[string]bool
 	// folds are the fold# entries as this poll last read or wrote them,
 	// their plain text at their version: a later step of the poll reads

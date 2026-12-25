@@ -190,6 +190,9 @@ func generate(seed uint64, kind contracts.MailboxKind, size int) *simScript {
 		// call, the store's reads in seconds, some held to their deadline,
 		// to the end; its mail is copied within the settle all the same.
 		sc.Slow = simSlow{Pace: time.Duration(14+g.IntN(11)) * time.Second, StoreSlow: 20 + g.IntN(130), StoreBlock: g.IntN(6)}
+		// Its reconciliations and checks take a call or two a claim, at
+		// two or three calls a step: a day to settle, not six hours.
+		sc.Settle = 24 * time.Hour
 	}
 	if kind == contracts.MailboxIMAP && g.IntN(3) == 0 {
 		sc.Slow.Slice = 1 + g.IntN(3)

@@ -132,7 +132,7 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 		}
 		if keep {
 			for k, v := range r.oracle.claims {
-				r.sched.record = append(r.sched.record, fmt.Sprintf("claim %s is %s (%s, reconciled-in-nonce %v)", k, r.oracle.name(v.occ), v.state, false))
+				r.sched.record = append(r.sched.record, fmt.Sprintf("claim %s is %s (%s)", k, r.oracle.name(v.occ), v.state))
 			}
 		}
 		if len(r.oracle.findings) > 0 && r.mailbox != "" && !r.ended {

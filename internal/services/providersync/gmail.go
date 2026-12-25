@@ -66,6 +66,13 @@ func (e *Engine) setLimit(mailbox string, n int) {
 // the last page. It answers whether the step ends here (stop), and
 // whether the poll goes on after it (more).
 func (st *step) gmailLive() (more, stop bool, err error) {
+	if st.ps.liveRead[""] {
+		// Read to its end in this poll: a later step's calls go to the
+		// listing and the reconciliation (the fifth review of #310, the
+		// slow lives: at 14 to 24 seconds a call, a step has room for one
+		// or two).
+		return false, false, nil
+	}
 	scope := providers.Scope{Kind: contracts.MailboxGmail}
 	st.mu.Lock()
 	cursor := st.sync.GmailHistory
@@ -74,8 +81,10 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 	token := ""
 	passed := 0
 	for {
-		if err := st.alive(); err != nil {
-			return false, false, err
+		if !st.mayStart() {
+			// No call fits: the step ends, the poll goes on.
+			st.setCursor(cursor)
+			return true, true, st.alive()
 		}
 		page, err := st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: cursor, PageToken: token}, Limit: limit})
 		switch {
@@ -136,6 +145,10 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 				cursor = page.Head.HistoryID
 				st.setCursor(cursor)
 			}
+			if st.ps.liveRead == nil {
+				st.ps.liveRead = map[string]bool{}
+			}
+			st.ps.liveRead[""] = true
 			return false, false, nil
 		}
 		token = page.Next.PageToken
