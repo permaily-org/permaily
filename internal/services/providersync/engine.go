@@ -470,9 +470,10 @@ type keptPage struct {
 }
 
 // pageBytes estimates what a kept page holds: every string it holds (its
-// positions' links and tokens, its units' ids, its changes' identifiers,
-// folders, parents and labels), keptChangeBytes of fixed size a change,
-// and keptChangeBytes more (the fifth review of #310, S5).
+// two positions' links and tokens, its units' ids, its
+// changes' kinds, identifiers, folders, parents and labels), keptChangeBytes
+// of fixed size a change, and keptChangeBytes more (the fifth review of
+// #310, S5).
 func pageBytes(p providers.Page) int64 {
 	n := int64(keptChangeBytes)
 	for _, pos := range []providers.Position{p.Next, p.Head} {
@@ -481,7 +482,7 @@ func pageBytes(p providers.Page) int64 {
 	for _, u := range p.Units {
 		n += int64(len(u.ID))
 		for _, ch := range u.Changes {
-			n += keptChangeBytes + int64(len(ch.Occurrence.ID)+len(ch.Occurrence.Folder)+len(ch.Parent))
+			n += keptChangeBytes + int64(len(ch.Occurrence.Kind)+len(ch.Occurrence.ID)+len(ch.Occurrence.Folder)+len(ch.Parent))
 			for _, l := range ch.Labels {
 				n += int64(len(l))
 			}

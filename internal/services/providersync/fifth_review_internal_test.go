@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -70,5 +71,73 @@ func TestFifthReviewKeptPageLinksAreUncounted(t *testing.T) {
 	}
 	if int64(links) > KeptPageBytes {
 		t.Fatalf("link strings alone retain %d bytes; cache accounts for %d under its %d-byte limit", links, e.keptPageBytes, KeptPageBytes)
+	}
+}
+
+// TestPageBytesCountsEveryString fills every string a page can hold, found
+// by reflection so a field added later is found too, and checks that
+// pageBytes counts at least their lengths (the fifth review of #310, S5).
+func TestPageBytesCountsEveryString(t *testing.T) {
+	var p providers.Page
+	fill := 0
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.String:
+			if v.CanSet() {
+				fill++
+				v.SetString(strings.Repeat("s", 1000*fill))
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			if v.CanSet() && v.Len() == 0 {
+				v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+			}
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		case reflect.Pointer:
+			if v.CanSet() && v.IsNil() {
+				v.Set(reflect.New(v.Type().Elem()))
+			}
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		}
+	}
+	walk(reflect.ValueOf(&p).Elem())
+	total := 0
+	var sum func(v reflect.Value)
+	sum = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.String:
+			total += v.Len()
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					sum(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				sum(v.Index(i))
+			}
+		case reflect.Pointer:
+			if !v.IsNil() {
+				sum(v.Elem())
+			}
+		}
+	}
+	sum(reflect.ValueOf(p))
+	if fill == 0 {
+		t.Fatal("no string filled")
+	}
+	if got := pageBytes(p); got < int64(total) {
+		t.Fatalf("pageBytes = %d for a page holding %d bytes of strings in %d fields", got, total, fill)
 	}
 }
