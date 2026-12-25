@@ -53,9 +53,15 @@ var errWalkStop = errors.New("inbox: walk stopped")
 // text view and search. The walk keeps the limits of ADR 0026 ("What a
 // message may hold"): MaxHeaderBytes for the header block of every entity,
 // MaxMIMEDepth levels of nesting and MaxMIMEParts entities, the message
-// itself included; past one it returns errLimit. visit returns false to stop
-// (the walk then returns nil). It checks ctx before every entity.
+// itself included; past one it returns errLimit. The entity past a limit is
+// found before anything is parsed (boundMIME) and never given to the parser.
+// visit returns false to stop (the walk then returns nil). It checks ctx
+// before every entity.
 func walkParts(ctx context.Context, raw []byte, visit func(p *message.Entity, attachment bool) (bool, error)) error {
+	raw, over := boundMIME(raw)
+	if over && len(raw) == 0 {
+		return errLimit
+	}
 	h, body, err := readHeader(raw)
 	if err != nil {
 		return err // a header that is not one: textproto says why
@@ -109,8 +115,11 @@ func walkParts(ctx context.Context, raw []byte, visit func(p *message.Entity, at
 		return nil
 	}
 	err = walk(h, body, 0)
-	if errors.Is(err, errWalkStop) {
+	switch {
+	case errors.Is(err, errWalkStop):
 		return nil
+	case over && ctx.Err() == nil:
+		return errLimit // the walk ended where the message was cut
 	}
 	return err
 }
