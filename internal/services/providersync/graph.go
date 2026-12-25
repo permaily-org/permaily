@@ -83,20 +83,20 @@ func (st *step) runGraph() (bool, error) {
 			return done, err
 		}
 	}
-	if !st.ps.reconcileShared && st.mayStart() {
-		// The reconciliation's share, once a poll, before the deltas and
-		// a kept page's import: at a slow pace those take every step of
-		// a poll, and one owed would never end (the fifth review of #310,
-		// the slow lives).
-		st.ps.reconcileShared = true
-		if _, err := st.graphReconcile(); err != nil {
-			return false, err
-		}
-	}
 	if done, effected, err := st.keptFirst(); err != nil {
 		return false, err
 	} else if effected && !done {
 		return true, nil
+	}
+	if !st.ps.reconcileShared && st.mayStart() {
+		// The reconciliation's share, once a poll, after a kept page's
+		// import (H7) and before the deltas: at a slow pace those take
+		// every step of a poll, and one owed would never end (the fifth
+		// review of #310, the slow lives).
+		st.ps.reconcileShared = true
+		if _, err := st.graphReconcile(); err != nil {
+			return false, err
+		}
 	}
 	if !st.ps.walkShared {
 		// Discovery's share, once a poll, before the deltas: a wide

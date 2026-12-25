@@ -953,4 +953,4 @@ func (r *simRun) probe() {
 }
 
 // slowProbePolls bounds the polls a slow life's probe is copied within.
-const slowProbePolls = 24
+const slowProbePolls = 72

@@ -156,7 +156,13 @@ func TestSlowIMAPAndGmailKeepUp(t *testing.T) {
 			for i := 1; i <= 4; i++ {
 				hist = append(hist, w.fake.Add(t, providerstest.Message(i), w.clock.Now().AddDate(0, 0, -3)))
 			}
-			a := w.enclave()
+			// An IMAP session's opening (its login) costs a call's time
+			// too; Gmail opens nothing.
+			a := w.enclaveWith(func(cfg *providersync.Config) {
+				if kind == contracts.MailboxIMAP {
+					cfg.Adapters[kind] = slowOpen{Adapter: cfg.Adapters[kind], clock: w.clock, local: 24 * time.Second}
+				}
+			})
 			w.fill()
 			w.fake.Before = func(providerstest.Call) error {
 				w.clock.Advance(24 * time.Second)
