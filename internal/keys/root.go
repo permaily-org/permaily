@@ -253,9 +253,12 @@ func (r *Root) ready(ctx context.Context) error {
 	if !r.lastTry.IsZero() && r.cfg.Now().Sub(r.lastTry) < r.retry {
 		return r.lastErr
 	}
-	r.lastErr = r.load(ctx)
-	r.lastTry = r.cfg.Now()
-	return r.lastErr
+	err := r.load(ctx)
+	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return err
+	}
+	r.lastErr, r.lastTry = err, r.cfg.Now()
+	return err
 }
 
 type measured struct {
