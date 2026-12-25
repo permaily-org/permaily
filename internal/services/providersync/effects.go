@@ -452,6 +452,14 @@ func (st *step) classOf(folder string) providers.Class {
 	return st.list.ClassOf(folder)
 }
 
+// toldLive says c was claimed from a live read: a claim that existed when
+// a position was lost is finished by the reset whatever its date (the
+// owner's ruling on choice 36, the fifth review of #310), never refused by
+// the listing that follows.
+func toldLive(c *mailboxes.ProviderClaim) bool {
+	return c != nil && c.Origin == mailboxes.OriginLive
+}
+
 // fetch reads an import's message after its claim's importing write and
 // stores, excludes or finds it gone (ADR 0042, "Storing", "Per provider").
 func (st *step) fetch(w *work) error {
@@ -460,7 +468,7 @@ func (st *step) fetch(w *work) error {
 		// its claim excluded too large, which is what counts it.
 		return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
 	}
-	if w.adm.listed && !w.adm.live && !w.adm.date.IsZero() && !st.preAdmit(w.adm.date, w.adm.reset) {
+	if w.adm.listed && !w.adm.live && !w.adm.date.IsZero() && !toldLive(w.c) && !st.preAdmit(w.adm.date, w.adm.reset) {
 		// Its listing's date refuses it, or the history's bounds stopped:
 		// not read; a claim an earlier attempt opened ends through a
 		// refusal, never left importing over its staged parts (D6).
@@ -601,7 +609,7 @@ func (st *step) fetch(w *work) error {
 		// The live stream's, now or when the claim was made (G8).
 		origin = mailboxes.OriginLive
 	}
-	if w.adm.listed && !w.adm.live {
+	if w.adm.listed && !w.adm.live && !toldLive(w.c) {
 		if !st.admitted(date) {
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}

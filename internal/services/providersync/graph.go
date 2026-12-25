@@ -810,7 +810,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				return nil
 			}
 			if round {
-				if !held && !st.preAdmit(ch.Date, false) {
+				if !held && !toldLive(c) && !st.preAdmit(ch.Date, false) {
 					return nil
 				}
 				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, date: ch.Date}, size: ch.Size}

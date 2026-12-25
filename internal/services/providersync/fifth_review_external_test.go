@@ -11,6 +11,7 @@ import (
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/graph/graphtest"
 	"github.com/permaily-org/permaily/internal/providers/providerstest"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/services/providersync"
 )
 
@@ -195,6 +196,45 @@ func TestSlowIMAPAndGmailKeepUp(t *testing.T) {
 			}
 			if s := readSync(w, a, id); s.Reconcile != nil || s.Resync != nil {
 				t.Errorf("a reconciliation (%v) or resync (%v) still owed after %d polls; counts %v", s.Reconcile != nil, s.Resync != nil, polls, a.Counts())
+			}
+		})
+	}
+}
+
+// TestALostPositionFinishesAClaimToldLive: an addition told live, its claim
+// written and its body not read yet, then the provider loses the position:
+// the listing that follows finishes the claim whatever its date, a date
+// ahead included (the owner's ruling on choice 36, the fifth review of
+// #310). IMAP has no such claim to finish: a lost position is a new
+// UIDVALIDITY, the message another occurrence.
+func TestALostPositionFinishesAClaimToldLive(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 2)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, 3))
+			failed := false
+			w.fake.Before = func(c providerstest.Call) error {
+				if c.Method == "raw" && !failed {
+					failed = true
+					return providers.ErrUnavailable
+				}
+				return nil
+			}
+			w.poll(a, id)
+			if !failed {
+				t.Fatal("the body was never asked")
+			}
+			if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimImporting {
+				t.Fatalf("the claim told live: %+v", c)
+			}
+			w.fake.LosePosition(t)
+			w.settle(a, id, 8)
+			if !w.stored(a, id, o) {
+				t.Fatalf("a claim told live and dated ahead was not finished after the position was lost: %+v; %v", w.claim(a, id, o), a.Counts())
 			}
 		})
 	}
