@@ -310,6 +310,14 @@ func TestTheGraphBandWaitsAndRecovers(t *testing.T) {
 	if testing.Short() || raceOn {
 		t.Skip("hours of played time; run without -short and -race")
 	}
+	// Each world draws its mailbox's id, and so its jitter and its claims'
+	// order, afresh: three worlds play three keys.
+	for k := range 3 {
+		t.Run(fmt.Sprint("key-", k), graphBand)
+	}
+}
+
+func graphBand(t *testing.T) {
 	w := realWorld(t, contracts.MailboxOutlook)
 	w.history = 0
 	a := w.enclave()
@@ -337,8 +345,24 @@ func TestTheGraphBandWaitsAndRecovers(t *testing.T) {
 		}
 		return n
 	}
+	// prefix sums the kept prefixes of the mailbox's units: a poll that
+	// copies nothing may still move one, durable progress (R10.2: the
+	// copies a batch made are proved under its nonce at the next poll).
+	prefix := func() int {
+		n := 0
+		for _, f := range readFolds(w, a, id) {
+			if f.Unit != nil {
+				n += f.Unit.Prefix
+			}
+			if f.LiveUnit != nil {
+				n += f.LiveUnit.Prefix
+			}
+		}
+		return n
+	}
+	grew := false
 	poll := func() (int, providers.Outcome) {
-		before := stored()
+		before, kept := stored(), prefix()
 		w.st.Interrupt = slowStore
 		w.poll(a, id)
 		w.st.Interrupt = previous
@@ -347,13 +371,14 @@ func TestTheGraphBandWaitsAndRecovers(t *testing.T) {
 		if sc.NextDue.After(w.clock.Now()) {
 			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
 		}
+		grew = prefix() > kept
 		return stored() - before, sc.LastOutcome
 	}
 	for i := range 24 {
 		copied, outcome := poll()
-		if i > 0 && copied == 0 && outcome == providers.OutcomeOK {
+		if i > 0 && copied == 0 && !grew && outcome == providers.OutcomeOK {
 			// The first learns the parents' links: progress (W1).
-			t.Errorf("band poll %d copied nothing and ended OK", i)
+			t.Errorf("band poll %d copied nothing, kept no longer prefix, and ended OK", i)
 		}
 	}
 	for _, o := range arrivals {
