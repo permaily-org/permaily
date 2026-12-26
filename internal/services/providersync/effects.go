@@ -69,6 +69,24 @@ type admitInfo struct {
 	labelled bool
 }
 
+// importAdmission is the one rule for an import's admission (the
+// eleventh review, R11.2): what the change gives (live, listed, labelled,
+// its date) and what the claim found says, whatever the path: a claim told
+// live keeps live, so a takeover from excluded or gone, which writes the
+// origin the work says, does not write it away (R10.3, a); a date the
+// change does not give is the listing's own to give later, never the
+// claim's here (the body read takes the claim's when it must). Every place
+// that makes an import's work goes through it.
+func importAdmission(base admitInfo, ch providers.Change, c *mailboxes.ProviderClaim) admitInfo {
+	if toldLive(c) {
+		base.live = true
+	}
+	if base.date.IsZero() {
+		base.date = ch.Date
+	}
+	return base
+}
+
 // work is one message a step works on.
 type work struct {
 	o     providers.Occurrence

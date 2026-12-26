@@ -233,7 +233,7 @@ func (st *step) gmailUnit(u providers.Unit) (unitResult, error) {
 				// date (R10.3, a: taken over from excluded or gone, the claim
 				// is written with the origin the work says).
 				added := ch.Kind == providers.ChangeAdded
-				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: added || toldLive(c), labelled: !added}, size: ch.Size}
+				return &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{live: added, labelled: !added}, ch, c), size: ch.Size}
 			case c.State == mailboxes.ClaimStored:
 				if removedOrOut || ch.Class != providers.ClassIncluded {
 					return &work{o: ch.Occurrence, op: opCheck}
@@ -242,7 +242,7 @@ func (st *step) gmailUnit(u providers.Unit) (unitResult, error) {
 			case removedOrOut:
 				return &work{o: ch.Occurrence, op: opCheck}
 			}
-			return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: ch.Kind == providers.ChangeAdded}, size: ch.Size}
+			return &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{live: ch.Kind == providers.ChangeAdded}, ch, c), size: ch.Size}
 		},
 	})
 }
@@ -364,7 +364,7 @@ func (st *step) gmailList(resync bool) (bool, error) {
 				if c != nil && c.State == mailboxes.ClaimStored || closed && !claimHeld(c) || tooLarge(c) || !resync && excludedAs(c, mailboxes.ExcludedTooComplex) {
 					return nil
 				}
-				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}, size: ch.Size}
+				return &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{listed: true, gmailBackfill: !resync}, ch, c), size: ch.Size}
 			},
 		})
 		if err != nil {

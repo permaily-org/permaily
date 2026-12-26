@@ -59,7 +59,10 @@ func (st *step) finishOwed() error {
 		// says (Gmail) or its claim stored (Graph, IMAP), its place, its
 		// size and the person's own deletion (the eighth review's 44778:
 		// a takeover with no date stored a message outside the window).
-		w := &work{o: o, op: opCheck, pass: passUnit, adm: admitInfo{listed: true}, owed: true}
+		// Listed, through the one rule with no claim in hand: the stale
+		// claim it takes over keeps its first writer's origin, which the
+		// body read checks (toldLive), so a claim told live is admitted.
+		w := &work{o: o, op: opCheck, pass: passUnit, adm: importAdmission(admitInfo{listed: true}, providers.Change{}, nil), owed: true}
 		err := st.one(w)
 		switch {
 		case w.terminal:
@@ -596,7 +599,7 @@ func (st *step) unitSteps(r unitRun) (unitResult, error) {
 		// yet (it goes with the step's end write), or an effect that leaves
 		// another debt to that write, ends the prefix: a resumption after a
 		// lost end write must meet it again (the eleventh review, R11.1).
-		mark(i, (w.terminal || w.settleOnly) && !w.debt && !(w.placeRefused && !r.placeMarked))
+		mark(i, (w.terminal || w.settleOnly) && !w.debt && (!w.placeRefused || r.placeMarked))
 	}
 	if len(todo) == 0 {
 		if !res.done {

@@ -1,11 +1,12 @@
 package providersync_test
 
 import (
+	"testing"
+	"time"
+
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
-	"testing"
-	"time"
 )
 
 func TestEleventhOracleUndatedListingAndLabelAreDifferent(t *testing.T) {

@@ -2,6 +2,9 @@ package providersync
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -138,4 +141,71 @@ func TestBothTurnsFinishImportsAtOnce(t *testing.T) {
 	for _, err := range errs {
 		must(t, err)
 	}
+}
+
+// TestOneRuleAdmitsEveryImport (the eleventh review, R11.2): every place
+// that makes an import's work builds its admission through
+// importAdmission, and the rule keeps a claim told live live, whatever the
+// path, its date from the change. The table holds each call site's base:
+// Gmail's live stream (an addition, a label's change), its held import, its
+// backfill and reset; Graph's excluded folder's unfinished claim, round and
+// delta; IMAP's live slice, enumeration and reset; the claims walk's owed
+// takeover.
+func TestOneRuleAdmitsEveryImport(t *testing.T) {
+	date := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	bases := map[string]admitInfo{
+		"gmail live addition":        {live: true},
+		"gmail label change":         {labelled: true},
+		"gmail held import":          {},
+		"gmail backfill":             {listed: true, gmailBackfill: true},
+		"gmail reset":                {listed: true},
+		"graph excluded folder":      {listed: true},
+		"graph round":                {listed: true},
+		"graph delta":                {graphLive: true},
+		"imap live slice":            {live: true},
+		"imap enumeration":           {listed: true},
+		"imap reset's enumeration":   {listed: true, reset: true},
+		"the claims walk's takeover": {listed: true},
+	}
+	claims := map[string]*mailboxes.ProviderClaim{
+		"none":               nil,
+		"excluded told live": {State: mailboxes.ClaimExcluded, Origin: mailboxes.OriginLive},
+		"gone told live":     {State: mailboxes.ClaimGone, Origin: mailboxes.OriginLive},
+		"importing history":  {State: mailboxes.ClaimImporting, Origin: mailboxes.OriginHistory},
+		"excluded unknown":   {State: mailboxes.ClaimExcluded},
+	}
+	for bn, base := range bases {
+		for cn, c := range claims {
+			got := importAdmission(base, providers.Change{Date: date}, c)
+			want := base.live || c != nil && c.Origin == mailboxes.OriginLive
+			if got.live != want || got.listed != base.listed || got.labelled != base.labelled || got.reset != base.reset || !got.date.Equal(date) {
+				t.Errorf("%s, claim %s: %+v", bn, cn, got)
+			}
+		}
+	}
+	// No place builds an import's admission but through the rule.
+	files, err := filepath.Glob("*.go")
+	must(t, err)
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		must(t, err)
+		src := string(b)
+		for i := strings.Index(src, "admitInfo{"); i >= 0; i = next(src, i) {
+			before := src[max(0, i-len("importAdmission(")):i]
+			if before != "importAdmission(" && !strings.HasSuffix(src[max(0, i-5):i], "type ") {
+				t.Errorf("%s: an admission built outside importAdmission: %q", f, src[i:min(len(src), i+60)])
+			}
+		}
+	}
+}
+
+func next(src string, i int) int {
+	j := strings.Index(src[i+1:], "admitInfo{")
+	if j < 0 {
+		return -1
+	}
+	return i + 1 + j
 }

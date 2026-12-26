@@ -473,7 +473,7 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 			}
 			// A claim that remembers a live origin keeps it, whatever the
 			// date, when it is taken over again (R10.3, a).
-			adm := admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext || toldLive(c), listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext, date: ch.Date, reset: fe.c.Reset}
+			adm := importAdmission(admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext, reset: fe.c.Reset}, ch, c)
 			if adm.listed && !adm.live && !claimHeld(c) && !st.preAdmit(ch.Date, adm.reset) {
 				// A claim an earlier attempt opened is finished, refused
 				// (fetch, D6); nothing else is claimed.
