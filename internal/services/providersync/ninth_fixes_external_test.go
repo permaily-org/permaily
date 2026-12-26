@@ -420,3 +420,62 @@ func TestAStalledPollMeasuresThePaceAgain(t *testing.T) {
 	}
 	t.Fatal("back at 5 s a call, the message waited on the pace kept from the stall")
 }
+
+// TestABusyGraphMailboxKeepsLearningItsFolders (6e+ 0): inside the ruled
+// limits (Graph at 20 s a call, storage at 100 ms), a mailbox of forty
+// folders with new mail in every poll: the refresh walk at a step's end
+// waits for a step with no work left, so discovery rests on its share at
+// each poll's start. A folder made while the mailbox is busy is found, and
+// its mail copied, within a stated number of polls, and no walk is
+// forgotten (walk_stale stays where it was).
+func TestABusyGraphMailboxKeepsLearningItsFolders(t *testing.T) {
+	if testing.Short() || raceOn {
+		t.Skip("hours of played time; run without -short and -race")
+	}
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	for i := range 30 {
+		g.CreateFolder("inbox", fmt.Sprint("x", i))
+	}
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 6)
+	stale := a.Counts()["walk_stale"]
+	previous := w.st.Interrupt
+	g.OnRequest(func(graphtest.Request) { w.clock.Advance(20 * time.Second) })
+	defer g.OnRequest(nil)
+	var fresh string
+	n := 0
+	const within = 12
+	for i := range 40 {
+		g.Deliver("inbox", w.clock.Now(), providerstest.Message(100+i))
+		if i == 3 {
+			f := g.CreateFolder("inbox", "made-while-busy")
+			fresh = g.Deliver(f, w.clock.Now(), providerstest.Message(1))
+		}
+		w.st.Interrupt = func(ctx context.Context, step store.Step, p, k string) error {
+			w.clock.Advance(100 * time.Millisecond)
+			return previous(ctx, step, p, k)
+		}
+		w.poll(a, id)
+		w.st.Interrupt = previous
+		sc, err := a.ScheduleOf(bg, id)
+		must(t, err)
+		if sc.NextDue.After(w.clock.Now()) {
+			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+		}
+		if i >= 3 && w.stored(a, id, providers.Occurrence{Kind: contracts.MailboxOutlook, ID: fresh}) {
+			n = i - 3 + 1
+			break
+		}
+	}
+	t.Logf("the folder made while busy: its mail copied after %d polls; walk_stale %d then %d", n, stale, a.Counts()["walk_stale"])
+	if n == 0 || n > within {
+		t.Fatalf("a folder made while the mailbox was busy: its mail not copied within %d polls (%d)", within, n)
+	}
+	if a.Counts()["walk_stale"] != stale {
+		t.Fatalf("a walk was forgotten while the mailbox was busy: walk_stale %d then %d", stale, a.Counts()["walk_stale"])
+	}
+}
