@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -188,12 +189,14 @@ func (e *Engine) Ready() (ready, running int) {
 // 10746). A deep pass that stops at its caps is no error and keeps its
 // position.
 func (e *Engine) Pass(ctx context.Context, deep bool) bool {
-	e.retrySchedules(ctx)
 	e.scanShort(ctx)
 	ok := true
 	if deep {
 		ok = e.scanDeep(ctx)
 	}
+	e.dispatch(ctx)
+	// What could not be read last time, once what is ready runs (V4).
+	e.retrySchedules(ctx)
 	e.dispatch(ctx)
 	return ok
 }
@@ -363,21 +366,39 @@ func (e *Engine) consider(ctx context.Context, ent store.Entry) {
 	e.mu.Unlock()
 }
 
-// ScheduleReadFor bounds one schedule read of a pass (U4).
+// ScheduleReadFor bounds one schedule read of a pass (U4), and the
+// retries of unread schedules a pass makes, in all (V4).
 const ScheduleReadFor = 15 * time.Second
 
 // retrySchedules considers again the due entries whose schedule a pass
-// could not read, at every pass (U4).
+// could not read, after the pass has dispatched what was ready, within
+// ScheduleReadFor in all, taken in rotation from where the last pass
+// stopped, so one entry never hides another (U4; the seventh review, V4:
+// two dozen held reads took a pass six minutes before anything ran).
 func (e *Engine) retrySchedules(ctx context.Context) {
 	e.mu.Lock()
 	ents := make([]store.Entry, 0, len(e.scheduleRetry))
 	for _, ent := range e.scheduleRetry {
 		ents = append(ents, ent)
 	}
+	from := e.retryFrom
 	e.mu.Unlock()
+	if len(ents) == 0 {
+		return
+	}
 	slices.SortFunc(ents, func(a, b store.Entry) int { return strings.Compare(a.Key, b.Key) })
-	for _, ent := range ents {
-		e.consider(ctx, ent)
+	start := sort.Search(len(ents), func(i int) bool { return ents[i].Key > from })
+	rctx, cancel := context.WithTimeout(ctx, ScheduleReadFor)
+	defer cancel()
+	for i := range ents {
+		if rctx.Err() != nil {
+			return
+		}
+		ent := ents[(start+i)%len(ents)]
+		e.consider(rctx, ent)
+		e.mu.Lock()
+		e.retryFrom = ent.Key
+		e.mu.Unlock()
 	}
 }
 

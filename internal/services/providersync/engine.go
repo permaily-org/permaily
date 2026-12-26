@@ -141,6 +141,8 @@ type Engine struct {
 	// scheduleRetry are the due entries whose schedule a pass could not
 	// read: the next pass considers them first (U4).
 	scheduleRetry map[string]store.Entry
+	// retryFrom is where the next pass's retries begin (V4).
+	retryFrom string
 	// resetsOwed are the IMAP folders whose reset a step found and had no
 	// time to baseline, with the UIDVALIDITY of the cursor that met it: the
 	// next step baselines them first, without the read that found it, if
