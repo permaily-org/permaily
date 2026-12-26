@@ -72,8 +72,6 @@ type step struct {
 	// spans steps; walked says this step gave the walk its share (F11).
 	places map[string]providers.Class
 	walked bool
-	// began is when the step began: links read since are read in it.
-	began time.Time
 	// listBegan is when the listing in list began: its walk's first
 	// request, or this step's read of it whole.
 	listBegan time.Time

@@ -1,6 +1,7 @@
 package providersync
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -208,4 +209,47 @@ func next(src string, i int) int {
 		return -1
 	}
 	return i + 1 + j
+}
+
+// walkingSource is a walkerSource that walks its folders, as the real Graph
+// source does (graphPlaced places only through one).
+type walkingSource struct{ *walkerSource }
+
+func (walkingSource) Walk(context.Context, *providers.FolderWalk, int) error { return nil }
+func (walkingSource) Listing(context.Context, *providers.FolderWalk) (providers.FolderList, error) {
+	return providers.FolderList{}, nil
+}
+
+// TestAGraphPlaceReadInPartsSettlesWithinItsUnit (6g, Outlook 67628): a
+// place its kept links judge excluded is read again with the links read
+// since the unit began, as every other refusal is (S2), not only those of
+// this step: a chain of three links that a step at 20 s a call reads two of
+// settles at the next step, and is not read again from nothing at every
+// step.
+func TestAGraphPlaceReadInPartsSettlesWithinItsUnit(t *testing.T) {
+	list := &providers.FolderList{Folders: []providers.Folder{
+		{ID: "inbox", Parent: "root", Top: true, Class: providers.ClassIncluded},
+		{ID: "junk", Parent: "root", Top: true, WellKnown: "junkemail", Class: providers.ClassExcluded},
+	}}
+	src := &walkerSource{parents: map[string]string{"f3": "f2", "f2": "f1", "f1": "junk"}}
+	st := stepOf(t, &stubImporter{})
+	st.src, st.list, st.places = walkingSource{src}, list, map[string]providers.Class{}
+	began := st.e.now()
+	// The unit's first step read the chain's links.
+	if got, settled, err := st.readPlace(nil, "f3", began); err != nil || !settled || got != providers.ClassExcluded || src.asked != 3 {
+		t.Fatalf("setup: %d %v %v, %d reads", got, settled, err, src.asked)
+	}
+	// Its next step, 30 s later.
+	_ = st.e.clock.(*manualClock).Sleep(context.Background(), 30*time.Second)
+	next := stepOf(t, &stubImporter{})
+	next.e = st.e
+	next.src, next.list, next.places = walkingSource{src}, list, map[string]providers.Class{}
+	asked := src.asked
+	w := &work{o: providers.Occurrence{Kind: contracts.MailboxOutlook, ID: "m"}, op: opImport, since: began, listedParent: "f3",
+		prior: &mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded}}
+	ok, err := next.graphPlaced(w)
+	must(t, err)
+	if ok || !w.terminal || src.asked != asked {
+		t.Fatalf("a place read since the unit began, read again: ok %v, terminal %v, %d reads", ok, w.terminal, src.asked-asked)
+	}
 }

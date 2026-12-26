@@ -1091,7 +1091,7 @@ func (st *step) graphPlaced(w *work) (bool, error) {
 	}
 	class, settled, err := st.placeOf(w, w.listedParent, time.Time{})
 	if err == nil && settled && class == providers.ClassExcluded {
-		class, settled, err = st.readPlace(w, w.listedParent, st.began)
+		class, settled, err = st.readPlace(w, w.listedParent, st.sinceOf(w))
 	}
 	switch {
 	case err != nil:

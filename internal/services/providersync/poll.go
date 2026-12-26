@@ -418,7 +418,7 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 		ps.outcome, ps.broke = providers.OutcomeBroken, true
 		return false
 	}
-	st := &step{e: e, ctx: ctx, box: box, kind: box.Kind, ps: ps, began: e.now()}
+	st := &step{e: e, ctx: ctx, box: box, kind: box.Kind, ps: ps}
 	// What this step meets counts against the authorisation it reads with
 	// (U5).
 	ps.auth = mailboxes.AuthOf(g)

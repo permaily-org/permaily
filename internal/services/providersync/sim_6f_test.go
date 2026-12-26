@@ -1,7 +1,6 @@
 package providersync_test
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -59,7 +58,7 @@ func TestSimOldEpochJudgedWithTheStepsRetention(t *testing.T) {
 }
 
 // TestSimFindingGraphRoundsBeginAgainInASettledMailbox (6g, Outlook 67628,
-// for the engine's author; run with PROVIDERSYNC_SIM_FINDINGS=1). The cause:
+// for the engine's author). The cause:
 // graph.go's listed item whose kept place is excluded is placed again with
 // readPlace since st.began, links read in this step only; its chain of
 // three links never fits a step at 20 s a call (two reads), so the unit is
@@ -72,8 +71,8 @@ func TestSimOldEpochJudgedWithTheStepsRetention(t *testing.T) {
 // owedResets): the 19 writes in the quiet hour. A healthy mailbox finishes
 // a folder's round once.
 func TestSimFindingGraphRoundsBeginAgainInASettledMailbox(t *testing.T) {
-	if os.Getenv("PROVIDERSYNC_SIM_FINDINGS") == "" {
-		t.Skip("an open finding of the engine's: PROVIDERSYNC_SIM_FINDINGS=1 runs it")
+	if raceOn {
+		t.Skip("a life of the simulation; run without -race")
 	}
 	// At 20 s a call and faster the row must progress (ADR 0042, the stated
 	// limits). Measured on 5d8e41c and on graph.go with links since the
