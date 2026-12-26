@@ -1308,7 +1308,9 @@ func (p *simProvider) gmailHistory(r providers.LiveRequest) (providers.Page, err
 		ch := l.changes[i]
 		ch.Labels = slices.Clone(ch.Labels)
 		pg.Units = append(pg.Units, providers.Unit{ID: l.unitIDs[i], Changes: []providers.Change{ch}})
-		p.served(ch.Occurrence, true)
+		// messageAdded is new mail; a label's change is no arrival (the
+		// eighth round's 49293 ruling: Gmail's changes are judged by date).
+		p.served(ch.Occurrence, ch.Kind == providers.ChangeAdded)
 	}
 	if end == len(l.changes) {
 		pg.Done, pg.Head = true, l.head

@@ -822,6 +822,12 @@ func (o *simOracle) admissionByDate(oc *simOcc, c mailboxes.ProviderClaim, view 
 		// is no excuse.
 		return expEither, "retention_ended"
 	}
+	if oc.servedLive && sc.Kind == contracts.MailboxOutlook && o.graphOld(oc.date) && c.Key == "" {
+		// A Graph change of a message older than the admission rule's
+		// lower bounds, no claim of it made before: not copied, a copy is
+		// a finding (the eighth round's 49293).
+		return expMustNot, "a graph change of a message older than the window"
+	}
 	if oc.servedLive {
 		return expMust, "told as live"
 	}
@@ -1186,6 +1192,12 @@ func (o *simOracle) checkOrigin(oc *simOcc, c mailboxes.ProviderClaim) {
 		o.fail("origin", "P3", "%s, dated after connecting, is stored as history", o.name(oc.key))
 	case c.Origin == mailboxes.OriginLive && oc.date.Before(b.ConnectedAt.Add(-time.Hour)) && !oc.servedLive && oc.arrived.Before(b.ConnectedAt):
 		o.fail("origin", "P3", "%s, there before connecting, dated before it and never live, is stored as live", o.name(oc.key))
+	case c.Origin == mailboxes.OriginLive && oc.date.Before(b.ConnectedAt.Add(-time.Hour)) && o.r.script.Kind == contracts.MailboxOutlook:
+		// A Graph delta item is added or only changed: served live (a
+		// touch set it) is no arrival, and one dated before connecting is
+		// history, never told to a webhook (the eighth round's 49293; the
+		// allowance above, servedLive, hid it).
+		o.fail("origin", "P3", "%s, dated before connecting, is stored as live from a Graph change", o.name(oc.key))
 	}
 	if !c.Date.IsZero() && !c.Date.Equal(oc.date) {
 		o.fail("claim-date", "P3", "%s's claim stores the provider date %s, the provider says %s", o.name(oc.key), c.Date.UTC().Format(time.RFC3339), oc.date.UTC().Format(time.RFC3339))
@@ -1365,4 +1377,16 @@ func (o *simOracle) otherClaimed(oc *simOcc) bool {
 		}
 	}
 	return false
+}
+
+// graphOld is the engine's rule for a Graph delta item no claim holds: its
+// date older than connected_at less the history and ConnectMargin, or than
+// now less the shortest retention; a date missing or ahead is not.
+func (o *simOracle) graphOld(date time.Time) bool {
+	b := o.readBox()
+	if b == nil || date.IsZero() || date.After(time.Now().Add(mailboxes.ClockSkew)) {
+		return false
+	}
+	from := b.ConnectedAt.AddDate(0, 0, -b.HistoryDays).Add(-providersync.ConnectMargin)
+	return date.Before(from) || date.Before(time.Now().AddDate(0, 0, -o.retentionMin()))
 }

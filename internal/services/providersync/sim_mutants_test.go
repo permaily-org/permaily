@@ -30,6 +30,10 @@ type simMutant struct {
 }
 
 var simMutants = []simMutant{
+	{"graph-change-live", "the eighth round's 49293: every Graph delta item taken as live, whatever its date", []simEdit{
+		{"graph.go", "if !held && !toldLive(c) && (c == nil || c.State != mailboxes.ClaimImporting) && st.graphOld(ch.Date) {", "if false {"},
+		{"graph.go", "live := ch.Date.IsZero() || !ch.Date.Before(st.box.ConnectedAt) || toldLive(c)", "live := true"},
+	}},
 	{"u2-no-own-place-mark", "U2: a refusal for the folder's own place marks nothing", []simEdit{
 		{"graph.go", "if w.placeRefused && w.parent == fe.c.FolderID {", "if false && w.placeRefused {"},
 	}},
@@ -56,13 +60,13 @@ var simMutants = []simMutant{
 		{"step.go", "fl := st.ps.foldList", "fl := (*foldListing)(nil)"},
 	}},
 	{"v2-no-progress-ok", "V2: a poll that read nothing ends OK", []simEdit{
-		{"poll.go", "if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.progressed.Load() {", "if false {"},
+		{"poll.go", "if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.last401 && !ps.progressed.Load() && (!ps.readOK.Load() || ps.claimsOpen()) {", "if false {"},
 	}},
 	{"u5-streak-any-authorisation", "U5/V3: a streak counts across reconnections", []simEdit{
 		{"poll.go", "return sched.LastOutcome == o && sched.Auth == mailboxes.AuthOf(g)", "return sched.LastOutcome == o"},
 	}},
 	{"u4-unread-not-retried", "U4: an unread schedule waits for the next deep pass", []simEdit{
-		{"due.go", "keepIn(e, &e.scheduleRetry, ent.Key, ent)", "_ = ent"},
+		{"due.go", "e.count(\"schedule_unreadable\")\n\t\tkeepIn(e, &e.scheduleRetry, ent.Key, ent)", "e.count(\"schedule_unreadable\")"},
 	}},
 	{"evidence-not-read", "the audit's b: a deletion decided on an earlier answer, not one read after its checking write", []simEdit{
 		{"effects.go", "\tevs, err := st.source(w).Evidence(st.ctx, s, []providers.Occurrence{o})\n\tif err != nil {\n\t\treturn providers.Evidence{}, err\n\t}\n\tif len(evs) != 1 || evs[0].Occurrence != o {\n\t\treturn providers.Evidence{}, providers.ErrInvalid\n\t}\n\treturn evs[0], nil\n}",

@@ -178,6 +178,17 @@ func (st *step) graphReconcile() (bool, error) {
 	return more, nil
 }
 
+// graphOld says a Graph delta item's date is older than the admission
+// rule's lower bounds (connected_at less the history and ConnectMargin,
+// and now less the retention); a date missing or ahead is not.
+func (st *step) graphOld(date time.Time) bool {
+	if date.IsZero() || date.After(st.e.now().Add(clockSkew)) {
+		return false
+	}
+	from := st.box.ConnectedAt.AddDate(0, 0, -st.box.HistoryDays).Add(-ConnectMargin)
+	return date.Before(from) || date.Before(st.e.now().AddDate(0, 0, -st.box.RetentionDays))
+}
+
 // passOver marks fe's fold# as having passed over an addition for its
 // place now, written with the cursor that moves past it.
 func (st *step) passOver(fe *foldEntry) {
@@ -967,7 +978,20 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				made = append(made, w)
 				return w
 			}
-			w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: true, graphLive: true, date: ch.Date}, size: ch.Size}
+			// A delta item after the first round is added or only changed,
+			// Graph does not say which (a read flag comes back too). One no
+			// claim holds and none was told live is judged by its date with
+			// the admission rule's lower bounds, before any claim or read;
+			// a date missing or ahead proves nothing old: today. An import
+			// already claimed is finished as today. Live only when dated at
+			// or after connecting (or missing, or ahead); else history, so
+			// no webhook is told (the eighth round's 49293: a touched
+			// three-year-old message was copied as live).
+			if !held && !toldLive(c) && (c == nil || c.State != mailboxes.ClaimImporting) && st.graphOld(ch.Date) {
+				return nil
+			}
+			live := ch.Date.IsZero() || !ch.Date.Before(st.box.ConnectedAt) || toldLive(c)
+			w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: live, graphLive: true, date: ch.Date}, size: ch.Size}
 			made = append(made, w)
 			return w
 		},

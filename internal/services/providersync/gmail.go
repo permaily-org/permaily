@@ -224,7 +224,12 @@ func (st *step) gmailUnit(u providers.Unit) (unitResult, error) {
 			case !held && removedOrOut:
 				return nil
 			case !held:
-				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: ch.Kind == providers.ChangeAdded}, size: ch.Size}
+				// messageAdded is new mail, admitted always; a label's
+				// change of a message no claim holds is judged by the date
+				// its body says, as a listed import is (the eighth round's
+				// 49293 ruling: Gmail's changes too).
+				added := ch.Kind == providers.ChangeAdded
+				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: added, listed: !added}, size: ch.Size}
 			case c.State == mailboxes.ClaimStored:
 				if removedOrOut || ch.Class != providers.ClassIncluded {
 					return &work{o: ch.Occurrence, op: opCheck}

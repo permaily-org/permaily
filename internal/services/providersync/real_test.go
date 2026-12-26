@@ -702,13 +702,16 @@ func TestG1AFolderMovedDuringAWalkKeepsItsPosition(t *testing.T) {
 	if armed.Load() {
 		t.Fatal("no walk listed A's children")
 	}
-	g.Deliver(ff, w.clock.Now().AddDate(0, 0, -3), providerstest.Message(1))
+	// New mail in it comes through its kept delta (a backdated one added
+	// later is judged by its date since the eighth round's 49293 ruling,
+	// as a round's would be).
+	g.Deliver(ff, w.clock.Now(), providerstest.Message(1))
 	for range 12 {
 		w.poll(a, id)
 		w.clock.Advance(providersync.PollEvery)
 	}
 	if got := w.holds(id); len(got) != 1 || !hasCursor() {
-		t.Fatalf("the backdated message in the moved folder: the person holds %v, F's cursor kept %v", got, hasCursor())
+		t.Fatalf("new mail in the moved folder: the person holds %v, F's cursor kept %v", got, hasCursor())
 	}
 }
 
