@@ -189,14 +189,22 @@ func (e *Engine) Ready() (ready, running int) {
 // 10746). A deep pass that stops at its caps is no error and keeps its
 // position.
 func (e *Engine) Pass(ctx context.Context, deep bool) bool {
-	e.scanShort(ctx)
+	// What is ready runs first; the pass's schedule reads, its scans and
+	// its retries together, have one budget, ScheduleReadFor: what it
+	// leaves is remembered for the next pass; and what each phase made
+	// ready runs at once (the eighth review, W5: held reads in the scans
+	// kept a mailbox already ready waiting twelve minutes).
+	e.dispatch(ctx)
+	bctx, cancel := context.WithTimeout(ctx, ScheduleReadFor)
+	defer cancel()
+	e.scanShort(bctx)
+	e.dispatch(ctx)
 	ok := true
 	if deep {
-		ok = e.scanDeep(ctx)
+		ok = e.scanDeep(bctx)
+		e.dispatch(ctx)
 	}
-	e.dispatch(ctx)
-	// What could not be read last time, once what is ready runs (V4).
-	e.retrySchedules(ctx)
+	e.retrySchedules(bctx)
 	e.dispatch(ctx)
 	return ok
 }
@@ -316,8 +324,13 @@ func (e *Engine) consider(ctx context.Context, ent store.Entry) {
 		_ = e.cfg.Entries.DeleteEntryAt(ctx, &ent)
 		return
 	}
-	// Each schedule read has its own deadline, so a few held reads cannot
-	// take a pass (U4).
+	// Each schedule read has its own deadline, within the pass's budget,
+	// so a few held reads cannot take a pass (U4, W5).
+	if ctx.Err() != nil {
+		// The pass's budget is spent: read at the next pass.
+		keepIn(e, &e.scheduleRetry, ent.Key, ent)
+		return
+	}
 	rctx, cancel := context.WithTimeout(ctx, ScheduleReadFor)
 	se, err := e.readSchedule(rctx, ent.Key)
 	cancel()
@@ -366,8 +379,8 @@ func (e *Engine) consider(ctx context.Context, ent store.Entry) {
 	e.mu.Unlock()
 }
 
-// ScheduleReadFor bounds one schedule read of a pass (U4), and the
-// retries of unread schedules a pass makes, in all (V4).
+// ScheduleReadFor bounds the schedule reads of a pass in all, its scans and
+// its retries together (U4, V4, W5).
 const ScheduleReadFor = 15 * time.Second
 
 // retrySchedules considers again the due entries whose schedule a pass
@@ -388,14 +401,12 @@ func (e *Engine) retrySchedules(ctx context.Context) {
 	}
 	slices.SortFunc(ents, func(a, b store.Entry) int { return strings.Compare(a.Key, b.Key) })
 	start := sort.Search(len(ents), func(i int) bool { return ents[i].Key > from })
-	rctx, cancel := context.WithTimeout(ctx, ScheduleReadFor)
-	defer cancel()
 	for i := range ents {
-		if rctx.Err() != nil {
+		if ctx.Err() != nil {
 			return
 		}
 		ent := ents[(start+i)%len(ents)]
-		e.consider(rctx, ent)
+		e.consider(ctx, ent)
 		e.mu.Lock()
 		e.retryFrom = ent.Key
 		e.mu.Unlock()
