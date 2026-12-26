@@ -2,6 +2,7 @@ package providersync
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -56,7 +57,13 @@ func TestEleventhFourLinkFoldFits(t *testing.T) {
 // Legacy layouts are the exact current exported layouts minus the two
 // fields absent from e9f3d685. Strict decoding is the same function that
 // revision uses. This checks the wire schemas, not a pair of old/new polls.
-func TestEleventhRollingCodecRecognizesNewProgress(t *testing.T) {
+// TestEleventhRollingCodecReadsOldText (R11.5, turned to the direction that
+// must hold): nothing of this engine was ever deployed, so no older reader
+// exists; from the first release that turns it on, a new field needs a
+// reader that accepts it one release before the writer. What holds now:
+// text written before a field was added (no prefix, no live_unit) is read
+// by today's strict readers, the field at its zero value.
+func TestEleventhRollingCodecReadsOldText(t *testing.T) {
 	legacyType := func(typ reflect.Type, remove string, unit reflect.Type) reflect.Type {
 		var fs []reflect.StructField
 		for i := 0; i < typ.NumField(); i++ {
@@ -74,22 +81,32 @@ func TestEleventhRollingCodecRecognizesNewProgress(t *testing.T) {
 	oldUnit := legacyType(reflect.TypeFor[UnitStart](), "Prefix", nil)
 	oldSync := legacyType(reflect.TypeFor[SyncState](), "", oldUnit)
 	oldFold := legacyType(reflect.TypeFor[FolderCursor](), "LiveUnit", oldUnit)
-	t.Run("prefix", func(t *testing.T) {
-		s := goodSync()
-		s.Unit.Prefix = 1
-		b, err := MarshalSync(s)
+	// old writes v's fields the old shape has, as an old writer would.
+	old := func(v any, typ reflect.Type) []byte {
+		b, err := json.Marshal(v)
 		must(t, err)
-		if err := providers.UnmarshalStrict(b, reflect.New(oldSync).Interface()); err != nil {
-			t.Fatalf("old sync reader rejects new progress and readSync treats this as lost: %v", err)
+		o := reflect.New(typ).Interface()
+		must(t, json.Unmarshal(b, o))
+		b, err = json.Marshal(o)
+		must(t, err)
+		return b
+	}
+	t.Run("sync without prefix", func(t *testing.T) {
+		s := goodSync()
+		s.Unit.Prefix = 7
+		got, err := UnmarshalSyncOf(old(s, oldSync), s.Kind)
+		must(t, err)
+		if got.Unit == nil || got.Unit.Prefix != 0 || got.Unit.Nonce != s.Unit.Nonce {
+			t.Fatalf("old sync text read as %+v", got.Unit)
 		}
 	})
-	t.Run("live_unit", func(t *testing.T) {
+	t.Run("fold without live_unit", func(t *testing.T) {
 		c := graphCursor()
 		c.LiveUnit = unit()
-		b, err := MarshalFold(c)
+		got, err := UnmarshalFold(old(c, oldFold))
 		must(t, err)
-		if err := providers.UnmarshalStrict(b, reflect.New(oldFold).Interface()); err != nil {
-			t.Fatalf("old fold reader rejects live progress and readFold treats this as lost: %v", err)
+		if got.LiveUnit != nil || got.FolderID != c.FolderID {
+			t.Fatalf("old fold text read as %+v", got)
 		}
 	})
 }
