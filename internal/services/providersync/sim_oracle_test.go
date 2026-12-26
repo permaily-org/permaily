@@ -92,6 +92,11 @@ type simOracle struct {
 	dry bool
 	// writes counts the writes of claims and copies seen.
 	writes int
+	// included and flips: each folder's class as last written, and its
+	// changes; folderStep is the world's last change of folders.
+	included   map[string]bool
+	flips      []simFlip
+	folderStep time.Time
 	r      *simRun
 	mb     *mailboxes.Service
 	box    *mailboxes.ProviderBox
@@ -194,7 +199,7 @@ func (o *simOracle) observe() {
 		case op.step == store.StepEntry && strings.HasPrefix(op.key, mailboxes.KeyProviderSeen):
 			o.claimWritten(op)
 		case op.step == store.StepEntry && op.key == mailboxes.KeySync:
-			o.syncWritten()
+			o.syncWritten(op)
 		case op.step == store.StepItem && strings.HasPrefix(op.key, "msg#"):
 			o.itemPut(op)
 		case op.step == store.StepDeleteItem && strings.HasPrefix(op.key, "msg#"):
@@ -928,6 +933,30 @@ func (o *simOracle) syncView() (contracts.MailboxSync, *providersync.SyncState) 
 	return contracts.MailboxSync{TooLarge: s.TooLarge, TooComplex: s.TooComplex, PartialFolders: s.PartialFolders, CaughtUp: s.CaughtUp, Imported: contracts.MailboxImported{Stored: s.Import.Stored, Bounded: s.Import.StoppedWhy != ""}}, s
 }
 
+type simFlip struct {
+	folder string
+	at     time.Time
+	to     bool
+	actor  string
+}
+
+// outdatedFlip: a folder with a cursor written excluded by one enclave and
+// included again by another within KeepFor, both after the world's last
+// change of folders and within the two hours before now (D30's terms).
+func (o *simOracle) outdatedFlip() bool {
+	for i, a := range o.flips {
+		if a.to || !a.at.After(o.folderStep) || time.Since(a.at) > 2*time.Hour+providersync.KeepFor {
+			continue
+		}
+		for _, b := range o.flips[i+1:] {
+			if b.folder == a.folder && b.to && b.actor != a.actor && b.at.Sub(a.at) <= providersync.KeepFor && time.Since(b.at) <= 2*time.Hour {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // foldsOwe says an included folder's cursor still owes work the oracle's
 // expectations do not see: an IMAP enumeration not done, a Graph round
 // pending. A slow life settles only once none does (a new epoch copying
@@ -1124,6 +1153,14 @@ func (o *simOracle) quiet(ops []simOp) {
 		}
 		n++
 	}
+	if n > 0 && o.outdatedFlip() {
+		// D30's stated cost (the owner's ruling): an enclave back within
+		// KeepFor on its outdated walk excluded folders the other then
+		// included again, with no change of folders in the world since;
+		// the folders' new rounds and the reconciliation they owe write.
+		o.gap("d30_outdated_walk_flip")
+		return
+	}
 	if n > 0 {
 		// The hourly pass over copies kept away looks before it writes: a
 		// copy unchanged is written nothing, whatever its folders' live
@@ -1157,8 +1194,21 @@ func (o *simOracle) wouldSettle() bool {
 // reset (Rebuild) or begins a resync drops what the live stream told of an
 // occurrence no claim held then (choice 36, the owner's ruling on Outlook
 // 3134): its position is lost before anything of it was written.
-func (o *simOracle) syncWritten() {
+func (o *simOracle) syncWritten(op simOp) {
 	_, s := o.syncView()
+	if s != nil && op.err == nil {
+		// Each folder's class as the enclaves write it (D30's stated
+		// cost: a flip on an outdated walk, undone by the other's).
+		if o.included == nil {
+			o.included = map[string]bool{}
+		}
+		for _, f := range s.Folders {
+			if was, ok := o.included[f.Folder]; ok && was != f.Included && f.Cursor {
+				o.flips = append(o.flips, simFlip{folder: f.Folder, at: time.Now(), to: f.Included, actor: op.actor})
+			}
+			o.included[f.Folder] = f.Included
+		}
+	}
 	if s == nil || !s.Rebuild && s.Resync == nil {
 		return
 	}

@@ -502,6 +502,9 @@ func (r *simRun) whereIs(n int) (id, folder string, uid uint32) {
 
 // apply plays one step.
 func (r *simRun) apply(s simStep) {
+	if strings.HasPrefix(s.Op, "f") || s.Op == "lose" {
+		r.oracle.folderStep = time.Now()
+	}
 	r.logf("step %s", s)
 	r.stats["step_"+s.Op]++
 	kind := r.script.Kind
@@ -928,6 +931,12 @@ func (r *simRun) probe() {
 				return
 			}
 		}
+		if !healthy && r.grantBroken() {
+			// Not polled for a reason the record names: it needs the
+			// person's reauthorisation.
+			r.oracle.gap("probe_grant_broken")
+			return
+		}
 		if !healthy && !r.oracle.stop() {
 			// No poll succeeded in twelve hours of the faults that last:
 			// a finding, never a probe that waits in silence.
@@ -975,13 +984,22 @@ func (r *simRun) probe() {
 		r.stats[fmt.Sprintf("probe_polls_%02d", int(time.Since(began)/providersync.PollEvery))]++
 		return
 	}
-	if b := r.oracle.readBox(); b != nil {
-		if g, err := r.oracle.mb.Grant(context.Background(), *b); err != nil || g.State != mailboxes.GrantOK {
-			r.oracle.gap("probe_grant_broken")
-			return
-		}
+	if r.grantBroken() {
+		r.oracle.gap("probe_grant_broken")
+		return
 	}
 	r.oracle.fail("slow", "P3", "a message that arrived on a healthy mailbox two hours after the faults stopped was not copied within %s", bound)
+}
+
+// grantBroken says the mailbox needs the person's reauthorisation: it is
+// not polled, for a reason the record names.
+func (r *simRun) grantBroken() bool {
+	b := r.oracle.readBox()
+	if b == nil {
+		return false
+	}
+	g, err := r.oracle.mb.Grant(context.Background(), *b)
+	return err != nil || g.State != mailboxes.GrantOK
 }
 
 // The work and room of a slow life (the fifth review of #310): its time

@@ -143,7 +143,7 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 					// kept it from a quiet hour, and a folder still owing
 					// its enumeration or its round is owed.
 					r.stats["settle_limit_reached"]++
-					if r.oracle.foldsOwe() {
+					if r.oracle.foldsOwe() && !r.grantBroken() {
 						r.stats["settle_folds_owed"]++
 						r.oracle.fail("owed", "P2", "a folder still owes its enumeration or its round at the settle limit")
 					}
