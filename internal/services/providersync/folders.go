@@ -40,6 +40,23 @@ func (st *step) discover(everyStep bool) error {
 }
 
 // folderOf finds a folder of sync.folders by its HMAC.
+// settledCount is how many of the folders the sync entry still names this
+// poll's rotation settled: a folder dropped in the poll, counted, ended the
+// rotation before a folder still to visit (found by the simulation on fresh
+// seeds, IMAP 17378: the inbox was not read in that poll, and its message
+// waited; Graph's rotation the same, the sixth review's U7).
+func (st *step) settledCount() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	n := 0
+	for _, f := range st.sync.Folders {
+		if st.ps.settled[f.Folder] {
+			n++
+		}
+	}
+	return n
+}
+
 func (st *step) folderOf(h string) (int, bool) {
 	for i, f := range st.sync.Folders {
 		if f.Folder == h {

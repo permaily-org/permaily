@@ -603,7 +603,7 @@ func (st *step) graphRotation() (more, effected bool, err error) {
 	st.mu.Lock()
 	n := len(st.sync.Folders)
 	st.mu.Unlock()
-	for i := 0; i < n && len(st.ps.settled) < n; i++ {
+	for i := 0; i < n && st.settledCount() < n; i++ {
 		if !st.mayStart() {
 			return false, false, nil
 		}
