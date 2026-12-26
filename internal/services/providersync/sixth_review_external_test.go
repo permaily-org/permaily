@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/envelope"
 	"github.com/permaily-org/permaily/internal/inbox"
+	inboxpkg "github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/graph/graphtest"
 	"github.com/permaily-org/permaily/internal/providers/imap/imaptest"
@@ -333,6 +335,16 @@ func TestAMessagePastTheDepthBoundHoldsNoUnit(t *testing.T) {
 // to the newer reading's link, past the return, and the message was never
 // copied (the sixth review, U10; Outlook 35158).
 func TestAResumedUnitMovesWhereItsReadingSaid(t *testing.T) {
+	t.Run("as played", func(t *testing.T) { resumedUnitMoves(t, false) })
+	// X8 judges the refusal again when its place's mark was lost, which
+	// brings the message back by itself: with the inbox's fold# marked (a
+	// mark dated ahead, so no round starts from it) the refusal is proved,
+	// and only the cursor moving where the first reading said serves the
+	// return (the eleventh review's verdict: nothing else covered U10).
+	t.Run("refusal proved", func(t *testing.T) { resumedUnitMoves(t, true) })
+}
+
+func resumedUnitMoves(t *testing.T, proved bool) {
 	w := realWorld(t, contracts.MailboxOutlook)
 	w.history = 0
 	g := w.real.gr
@@ -374,6 +386,27 @@ func TestAResumedUnitMovesWhereItsReadingSaid(t *testing.T) {
 	c := w.claim(a, id, occ)
 	if c == nil || c.State != mailboxes.ClaimExcluded {
 		t.Fatalf("setup: the claim is %+v", c)
+	}
+	if proved {
+		marked := 0
+		for k, f := range readFolds(w, a, id) {
+			if f.FolderID != inbox {
+				continue
+			}
+			marked++
+			f.PassedOver = w.clock.Now().AddDate(0, 0, 30)
+			box := w.box(a, id)
+			ent, err := w.st.Memory.GetEntry(bg, inboxpkg.Partition(id), k)
+			must(t, err)
+			plain, err := providersync.MarshalFold(f)
+			must(t, err)
+			ent.Value, err = envelope.SealText(box.Box.Key, plain, envelope.AAD(providersync.PurposeFold, id, k))
+			must(t, err)
+			must(t, w.st.Memory.PutEntry(bg, ent))
+		}
+		if marked == 0 {
+			t.Fatal("setup: no inbox fold# to mark")
+		}
 	}
 	g.Move(m, inbox)
 	for range 8 {
