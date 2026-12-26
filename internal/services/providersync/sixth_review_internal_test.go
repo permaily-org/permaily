@@ -3,12 +3,13 @@ package providersync
 import (
 	"context"
 	"fmt"
-	"github.com/permaily-org/permaily/internal/contracts"
-	"github.com/permaily-org/permaily/internal/providers"
-	"github.com/permaily-org/permaily/internal/store"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/store"
 )
 
 type sixthUnreadSchedule struct {
