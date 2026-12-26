@@ -322,3 +322,134 @@ func TestAMessagePastTheDepthBoundHoldsNoUnit(t *testing.T) {
 		t.Fatalf("the claim of a message past the depth bound is still %s", c.State)
 	}
 }
+
+// TestAResumedUnitMovesWhereItsReadingSaid: an enclave begins the inbox's
+// unit; a message of its page moves to junk at that instant and its
+// claim ends excluded, the step's time ends before the unit does, and the
+// message comes back to the inbox. Another enclave reads the inbox's delta
+// from the same link: the same changes, the unit resumed, the message's
+// claim terminal under its nonce. The cursor moves where the first
+// reading said, so the next delta serves the message's return; it moved
+// to the newer reading's link, past the return, and the message was never
+// copied (the sixth review, U10; Outlook 35158).
+func TestAResumedUnitMovesWhereItsReadingSaid(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	under := g.WellKnownID("junkemail")
+	a, b := w.enclave(), w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	inbox := g.WellKnownID("inbox")
+	m := g.Deliver("inbox", w.clock.Now(), providerstest.Message(1))
+	for i := range 3 {
+		g.Deliver("inbox", w.clock.Now(), providerstest.Message(2+i))
+	}
+	pace := 8 * time.Second
+	read, moved := false, false
+	g.OnRequest(func(r graphtest.Request) {
+		// A slow Graph: the step's time ends inside the unit.
+		w.clock.Advance(pace)
+		switch {
+		case r.Op == graphtest.OpDelta && r.Folder == inbox && !read:
+			read = true
+		case read && !moved:
+			moved = true
+			g.Move(m, under)
+		}
+	})
+	// The step's end write is lost: the poll ends there, the unit begun,
+	// the inbox's cursor where it was.
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync})
+	done := pollIn(a, id)
+	cut.Wait(t)
+	cut.Fail(providersynctest.ErrCut)
+	<-done
+	g.OnRequest(nil)
+	if !moved {
+		t.Fatal("setup: the move was not made")
+	}
+	occ := providers.Occurrence{Kind: contracts.MailboxOutlook, ID: m}
+	c := w.claim(a, id, occ)
+	if c == nil || c.State != mailboxes.ClaimExcluded {
+		t.Fatalf("setup: the claim is %+v", c)
+	}
+	g.Move(m, inbox)
+	for range 8 {
+		w.clock.Advance(providersync.PollEvery)
+		w.poll(b, id)
+	}
+	if !slices.Contains(w.holds(id), 1) {
+		t.Fatalf("a message back in the inbox after its unit was resumed was never copied: held=%v claim=%+v counts=%v", w.holds(id), w.claim(b, id, occ), b.Counts())
+	}
+}
+
+// TestFilingNewMailCostsTheInboxNoRound: twenty messages arrive in the
+// inbox over a day, each moved to Deleted Items after the inbox's page that
+// names it is read, so its import is refused for its parent. The inbox's
+// fold# is not marked, so the inbox gets no round, no reconciliation
+// starts, and the provider's requests stay proportional to the messages
+// (the sixth review, U2 corrected: someone who files mail as it arrives
+// made the inbox a round and a reconciliation every hour). One brought
+// back afterwards is copied (U10: the next delta serves it).
+func TestFilingNewMailCostsTheInboxNoRound(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	inbox, deleted := g.WellKnownID("inbox"), g.WellKnownID("deleteditems")
+	before := a.Counts()
+	requests := 0
+	var last string
+	for i := range 20 {
+		m := g.Deliver("inbox", w.clock.Now(), providerstest.Message(40+i))
+		read, moved := false, false
+		g.OnRequest(func(r graphtest.Request) {
+			requests++
+			switch {
+			case r.Op == graphtest.OpDelta && r.Folder == inbox && !read:
+				read = true
+			case read && !moved:
+				moved = true
+				g.Move(m, deleted)
+			}
+		})
+		w.poll(a, id)
+		g.OnRequest(func(graphtest.Request) { requests++ })
+		w.clock.Advance(72 * time.Minute)
+		last = m
+	}
+	for range 3 {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	g.OnRequest(nil)
+	after := a.Counts()
+	if n := after["reset"] - before["reset"]; n != 0 {
+		t.Errorf("%d reconciliations started for mail filed as it arrived", n)
+	}
+	if n := after["round_restarted"] - before["round_restarted"]; n != 0 {
+		t.Errorf("%d rounds restarted", n)
+	}
+	for _, f := range readFolds(w, a, id) {
+		if f.FolderID == inbox && (!f.PassedOver.IsZero() || f.RoundOwed || f.Delta == "") {
+			t.Errorf("the inbox was marked or given a round: %+v", f)
+		}
+	}
+	if requests > 20*25 {
+		t.Errorf("%d requests for 20 messages filed as they arrived", requests)
+	}
+	// One brought back is copied.
+	g.Move(last, inbox)
+	for range 4 {
+		w.clock.Advance(providersync.PollEvery)
+		w.poll(a, id)
+	}
+	if !slices.Contains(w.holds(id), 59) {
+		t.Fatalf("a filed message brought back was not copied: held=%v", w.holds(id))
+	}
+}

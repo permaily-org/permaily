@@ -513,6 +513,14 @@ var simPinned = []struct {
 		script: generate(29985, contracts.MailboxOutlook, 30),
 	},
 	{
+		// U10 (fresh seeds on a Mac, 6a9cde0): a page read again with the
+		// same changes resumed its unit and moved the inbox's cursor to
+		// the newer reading's link, past a message's return; it passes
+		// here on every tree, and is pinned for the architectures it fails on.
+		name: "a resumed unit moves where its reading said", defect: "U10", want: "",
+		script: generate(35158, contracts.MailboxOutlook, 30),
+	},
+	{
 		// D30: an enclave back after seven hours took its old walk for the
 		// listing, reset a folder and reconciled every claim again.
 		name: "an enclave back changes no folder on its outdated walk", defect: "D30", want: "",

@@ -203,6 +203,13 @@ type UnitStart struct {
 	Digest    string    `json:"digest"`
 	Nonce     string    `json:"nonce"`
 	StartedAt time.Time `json:"started_at"`
+	// After is, for a Graph page's unit, where the reading its decisions
+	// come from moves the folder's cursor (its next link, or its head's
+	// with AfterDone): a page read again with the same changes resumes the
+	// unit and moves to this link, never to the newer reading's, which is
+	// past what happened between (the sixth review, U10).
+	After     string `json:"after,omitempty"`
+	AfterDone bool   `json:"after_done,omitempty"`
 }
 
 // Resync is a reset's own enumeration (ADR 0042, "Resets"): its baseline,
@@ -523,7 +530,8 @@ func hexOf(v string, n int) bool {
 }
 
 func (u *UnitStart) check() bool {
-	return u == nil || (hexOf(u.ID, 32) && hexOf(u.Digest, 32) && hexOf(u.Nonce, 16) && !u.StartedAt.IsZero())
+	return u == nil || (hexOf(u.ID, 32) && hexOf(u.Digest, 32) && hexOf(u.Nonce, 16) && !u.StartedAt.IsZero() &&
+		(u.After == "" || (providers.Position{Link: u.After}).Check(contracts.MailboxOutlook) == nil) && (u.After != "" || !u.AfterDone))
 }
 
 // keyShape is a key sync resumes after: empty, or printable ASCII without a

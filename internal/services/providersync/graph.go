@@ -711,8 +711,18 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	case err != nil:
 		return false, false, err
 	}
+	// A unit begun from an earlier reading of this page and resumed now
+	// moves the cursor where that reading said (U10).
+	var resumedFrom *UnitStart
+	if s := fe.c.Unit; s != nil && s.After != "" {
+		for _, u := range page.Units {
+			if s.ID == st.unitID("graph\x00"+fe.c.FolderID, u) && s.Digest == st.unitDigest(u) {
+				resumedFrom = s
+			}
+		}
+	}
 	for _, u := range page.Units {
-		res, err := st.graphUnit(fe, f, u, round, pageAt)
+		res, err := st.graphUnit(fe, f, u, round, pageAt, page)
 		if err != nil {
 			return false, false, err
 		}
@@ -748,6 +758,10 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	st.e.dropPage(pk)
 	fe.c.Unit = nil
 	fe.dirty = true
+	if resumedFrom != nil {
+		page.Done = resumedFrom.AfterDone
+		page.Next.Link, page.Head.Link = resumedFrom.After, resumedFrom.After
+	}
 	if page.Done {
 		fe.c.Delta, fe.c.Backfill = page.Head.Link, ""
 		if round && fe.c.RoundOwed {
@@ -805,7 +819,7 @@ func (st *step) graphReset(fe *foldEntry, f FolderState) error {
 // held is a live addition (its parent read before its body); a removal of
 // a message held is a candidate. A folder not included reads its delta
 // for removals only.
-func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round bool, pageAt time.Time) (unitResult, error) {
+func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round bool, pageAt time.Time, page providers.Page) (unitResult, error) {
 	if !f.Included && hasAdditions(u) {
 		// The folder is excluded as discovery last saw it, which may be
 		// older than this page: before additions are passed over, its
@@ -851,20 +865,29 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 	}
 	var made []*work
 	defer func() {
-		// An addition refused for its place, the folder's or its parent's
-		// read in the step, whatever discovery said (the sixth review, U2:
-		// a folder moved out at its delta read and back before the next
-		// listing lost the message; a refusal decided on links read after
-		// the unit's start is one too).
+		// An addition refused for this folder's own place (the message's
+		// parent is this folder, excluded itself or through an ancestor,
+		// read in the step), whatever discovery said (the sixth review,
+		// U2: a folder moved out at its delta read and back before the
+		// next listing lost the message; a refusal decided on links read
+		// after the unit's start is one too). A message whose parent is
+		// another folder marks nothing: this folder's next delta, or that
+		// folder's own, serves it (U2 corrected: someone filing new mail
+		// as it arrives made the inbox a round and a reconciliation every
+		// hour).
 		for _, w := range made {
-			if w.placeRefused {
+			if w.placeRefused && w.parent == fe.c.FolderID {
 				st.passOver(fe)
 				return
 			}
 		}
 	}()
+	after, afterDone := page.Next.Link, false
+	if page.Done {
+		after, afterDone = page.Head.Link, true
+	}
 	return st.runUnit(unitRun{
-		scope: "graph\x00" + fe.c.FolderID, u: u, start: fe.c.Unit,
+		scope: "graph\x00" + fe.c.FolderID, u: u, start: fe.c.Unit, after: after, afterDone: afterDone,
 		write: func(s *UnitStart) error {
 			fe.c.Unit = s
 			return st.writeFold(fe)

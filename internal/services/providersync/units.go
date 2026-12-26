@@ -335,6 +335,10 @@ type unitRun struct {
 	// batch, when set, opens up to that many items' claims before their
 	// reads (Graph: the listing is read after the claim writes).
 	batch func(ws []*work) error
+	// after, afterDone: where the reading this unit comes from moves its
+	// scope's cursor, kept in its start (Graph, U10).
+	after     string
+	afterDone bool
 }
 
 // unitResult is how a unit ended in a step.
@@ -400,7 +404,7 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 	}
 	if !resumed {
 		nonce = random(16)
-		start := &UnitStart{ID: id, Digest: dg, Nonce: nonce, StartedAt: st.e.now()}
+		start := &UnitStart{ID: id, Digest: dg, Nonce: nonce, StartedAt: st.e.now(), After: r.after, AfterDone: r.afterDone}
 		if err := r.write(start); err != nil {
 			return unitResult{}, err
 		}

@@ -89,8 +89,10 @@ type work struct {
 	// listing places the message's parent.
 	waited   bool
 	unplaced bool
-	// placeRefused: refused (or rejected) for its place, read in the step.
+	// placeRefused: refused (or rejected) for its place, read in the step,
+	// its parent then parent.
 	placeRefused bool
+	parent       string
 	// settleOnly: a claim an excluded folder's unit found left unfinished,
 	// decided if it can be, never what holds the unit (U6).
 	settleOnly bool
@@ -585,11 +587,11 @@ func (st *step) fetch(w *work) error {
 		case ev.Fact == providers.FactNotFound:
 			return st.notFoundAtImport(w, &ev)
 		case class == providers.ClassExcluded && st.gone(ev):
-			w.placeRefused = true
+			w.placeRefused, w.parent = true, ev.Parent
 			return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		case class == providers.ClassExcluded:
 			// A child of junk, say: excluded, but no evidence (choice 48).
-			w.placeRefused = true
+			w.placeRefused, w.parent = true, ev.Parent
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		case class != providers.ClassIncluded:
 			return errWait
@@ -659,6 +661,7 @@ func (st *step) fetch(w *work) error {
 			return errWait
 		}
 		class, date, evidence = c, w.adm.date, st.gone(ev)
+		w.parent = ev.Parent
 		if date.IsZero() && !w.adm.listed {
 			// No listing dated it (a reconciliation or a pass finishing a
 			// stale import): the date its claim stored (G8, replacing F5's
