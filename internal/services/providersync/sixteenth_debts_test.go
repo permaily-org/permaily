@@ -26,8 +26,9 @@ func TestSixteenthResetDebts(t *testing.T) {
 	w.fill()
 	id := w.connect(a)
 	w.settle(a, id, 20)
+	var original []providers.Occurrence
 	for i := 0; i < 600; i++ {
-		w.real.gr.Deliver("inbox", w.clock.Now(), providerstest.Message(i+1))
+		original = append(original, providers.Occurrence{Kind: contracts.MailboxOutlook, ID: w.real.gr.Deliver("inbox", w.clock.Now(), providerstest.Message(i+1))})
 	}
 	w.settle(a, id, 100)
 	if n := len(w.messages(id)); n != 600 {
@@ -110,6 +111,16 @@ func TestSixteenthResetDebts(t *testing.T) {
 	}
 	s, remaining, _ := inspect()
 	t.Logf("after 130 slow polls: copied at %d, old reconciliation ended at %d, remaining debts=%d last ten polls' fold writes=%d phase=%s", copiedAt, oldEnded, remaining, trailingWrites, s.Phase)
+	w.st.Interrupt = prev
+	for _, o := range original {
+		if !w.stored(a, id, o) {
+			t.Fatal("an original published copy was lost")
+		}
+	}
+	if n := len(w.messages(id)); n != 601 {
+		t.Fatalf("copies after slow run=%d, want 601", n)
+	}
+	w.st.Interrupt = latency
 	// Diagnostic recovery control: only the store pace changes. A whole cohort now fits, and the owed reconciliation can start and finish.
 	delay = 5 * time.Millisecond
 	recovered := false
