@@ -364,7 +364,11 @@ type unitResult struct {
 func (st *step) runUnit(r unitRun) (unitResult, error) {
 	id, dg := st.unitID(r.scope, r.u), st.unitDigest(r.u)
 	nonce, resumed := "", false
-	if r.start != nil && r.start.ID == id && r.start.Digest == dg {
+	if r.start != nil && r.start.ID == id && r.start.Digest == dg && (r.after == "" || r.start.After != "") {
+		// A Graph unit's start without the link of its reading (written
+		// before it was kept) is not resumed: it begins again with a new
+		// nonce, so nothing is skipped on a reading whose link is lost
+		// (the eighth review, W2).
 		nonce, resumed = r.start.Nonce, true
 	}
 	res := unitResult{done: true}

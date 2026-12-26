@@ -868,7 +868,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 		}
 		scope := "graph\x00" + fe.c.FolderID
 		since, begun := pageAt, false
-		if s := fe.c.Unit; s != nil && s.ID == st.unitID(scope, u) && s.Digest == st.unitDigest(u) {
+		if s := fe.c.Unit; s != nil && s.ID == st.unitID(scope, u) && s.Digest == st.unitDigest(u) && s.After != "" {
 			since, begun = s.StartedAt, true
 		}
 		c, settled, err := st.placeOf(nil, fe.c.FolderID, since)
@@ -877,7 +877,11 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 		}
 		if !settled {
 			if !begun {
-				fe.c.Unit = &UnitStart{ID: st.unitID(scope, u), Digest: st.unitDigest(u), Nonce: random(16), StartedAt: since}
+				after, afterDone := page.Next.Link, false
+				if page.Done {
+					after, afterDone = page.Head.Link, true
+				}
+				fe.c.Unit = &UnitStart{ID: st.unitID(scope, u), Digest: st.unitDigest(u), Nonce: random(16), StartedAt: since, After: after, AfterDone: afterDone}
 				if err := st.writeFold(fe); err != nil {
 					return unitResult{}, err
 				}
