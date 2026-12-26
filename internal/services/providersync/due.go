@@ -286,11 +286,18 @@ func (e *Engine) scanDeep(ctx context.Context) bool {
 			pos = scanPos{started: true, minute: oldest}
 		}
 		limit := ScanEntriesMax - read
+		if ctx.Err() != nil {
+			// The pass's budget is spent: the next deep pass goes on from
+			// here; no failure (W5).
+			break
+		}
 		page, err := e.cfg.Entries.ListEntries(ctx, DuePartition(pos.minute), "", pos.after, limit)
 		queries++
 		if err != nil {
-			e.count("scan_failed")
-			failed = true
+			if ctx.Err() == nil {
+				e.count("scan_failed")
+				failed = true
+			}
 			break
 		}
 		read += len(page)
