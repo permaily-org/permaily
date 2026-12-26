@@ -88,6 +88,15 @@ const (
 	// out of the account (Facts.By). Its key is the account's count of
 	// sign-outs after it.
 	KindDevicesSignedOut Kind = "devices_signed_out"
+	// KindMailboxNeedsReauth: Permaily can no longer read one of the
+	// account's provider mailboxes, whose grant was written broken (ADR
+	// 0042, "Notices by mail"). Its words name the kind by its fixed word
+	// (Facts.Provider) and say why only as Facts.Reason, never a label, an
+	// address, a domain or a link. Its key is the break's (ReauthKey: the
+	// mailbox and the break's identifier, Facts.Mailbox and Facts.Break,
+	// which the words never show and the queue's send-time check reads,
+	// Config.Current).
+	KindMailboxNeedsReauth Kind = "mailbox_needs_reauth"
 )
 
 // Kinds are every kind, in the order the ADR lists them. ADR 0039
@@ -95,8 +104,23 @@ const (
 func Kinds() []Kind {
 	return []Kind{
 		KindConnectionApproved, KindDeviceAdded, KindConnectionRenewed, KindConnectionEnding,
-		KindDeviceEndedReuse, KindReceiptsIncident, KindDevicesSignedOut,
+		KindDeviceEndedReuse, KindReceiptsIncident, KindDevicesSignedOut, KindMailboxNeedsReauth,
 	}
+}
+
+// Why a provider mailbox can no longer be read (Facts.Reason, for
+// KindMailboxNeedsReauth): the provider stopped accepting Permaily's access
+// (connect again), or an IMAP host said IMAP is off (turn it on).
+const (
+	ReauthBroken       = "broken"
+	ReauthIMAPDisabled = "imap_disabled"
+)
+
+// ReauthKey is the key of one break of a provider mailbox's grant
+// (mailbox-needs-reauth/<mailbox>/<break_id>): two breaks never share one,
+// and two finders of one break queue it once.
+func ReauthKey(account, mailbox, breakID string) string {
+	return Key(account, KindMailboxNeedsReauth, mailbox, breakID)
 }
 
 // Who signed every device out, for KindDevicesSignedOut.
@@ -139,6 +163,15 @@ type Facts struct {
 	Replaced bool `json:"replaced,omitempty"`
 	// By is ByOperator or ByAdmin, for KindDevicesSignedOut.
 	By string `json:"by,omitempty"`
+	// Provider is the mailbox's kind (gmail, outlook, imap), shown by its
+	// fixed word; Reason is ReauthBroken or ReauthIMAPDisabled; Mailbox and
+	// Break name the mailbox and its break, never shown: what the key is
+	// made from, and what the send-time check reads. For
+	// KindMailboxNeedsReauth only.
+	Provider contracts.MailboxKind `json:"provider,omitempty"`
+	Reason   string                `json:"reason,omitempty"`
+	Mailbox  string                `json:"mailbox,omitempty"`
+	Break    string                `json:"break,omitempty"`
 }
 
 // ErrInvalid is a notice Check refuses, or one Enqueue finds not Fresh:
@@ -304,7 +337,7 @@ func IncidentKey(account string, at time.Time) string {
 
 // The facts each kind's words say (ADR 0041, "Which notices"): each is
 // required of its kinds and refused of every other.
-type needs struct{ vendor, resource, parts, ends, replaced, by bool }
+type needs struct{ vendor, resource, parts, ends, replaced, by, mailbox bool }
 
 var factsOf = map[Kind]needs{
 	KindConnectionApproved: {vendor: true, resource: true, parts: true, ends: true, replaced: true},
@@ -314,6 +347,7 @@ var factsOf = map[Kind]needs{
 	KindDeviceEndedReuse:   {vendor: true},
 	KindReceiptsIncident:   {},
 	KindDevicesSignedOut:   {by: true},
+	KindMailboxNeedsReauth: {mailbox: true},
 }
 
 // The times a notice may carry: far enough from year 10000 that no zone
@@ -344,10 +378,38 @@ func (n Notice) Check() error {
 		need.parts != (len(f.Parts) > 0), len(f.Parts) > 0 && !parts(f.Parts),
 		need.ends == f.EndsAt.IsZero(), !f.EndsAt.IsZero() && (!inBounds(f.EndsAt) || !f.EndsAt.After(n.At)),
 		f.Replaced && !need.replaced,
-		need.by != (f.By != ""), f.By != "" && f.By != ByOperator && f.By != ByAdmin:
+		need.by != (f.By != ""), f.By != "" && f.By != ByOperator && f.By != ByAdmin,
+		!need.mailbox && (f.Provider != "" || f.Reason != "" || f.Mailbox != "" || f.Break != ""):
+		return ErrInvalid
+	}
+	if need.mailbox && !reauth(n) {
 		return ErrInvalid
 	}
 	return nil
+}
+
+// reauth checks a KindMailboxNeedsReauth's facts: a provider kind, a known
+// reason (IMAP's turned off only for IMAP), a mailbox identifier, a break
+// of 32 hexadecimal digits, and the key made from them.
+func reauth(n Notice) bool {
+	f := n.Facts
+	return f.Provider.FromProvider() &&
+		(f.Reason == ReauthBroken || f.Reason == ReauthIMAPDisabled && f.Provider == contracts.MailboxIMAP) &&
+		mailboxID(f.Mailbox) && keyForm(f.Break) && n.Key == ReauthKey(n.Account, f.Mailbox, f.Break)
+}
+
+// mailboxID is "mbx_" and 26 base32 characters.
+func mailboxID(s string) bool {
+	rest, ok := strings.CutPrefix(s, "mbx_")
+	if !ok || len(rest) != 26 {
+		return false
+	}
+	for _, c := range rest {
+		if (c < 'a' || c > 'z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
 }
 
 func inBounds(t time.Time) bool { return !t.Before(timeMin) && t.Before(timeMax) }

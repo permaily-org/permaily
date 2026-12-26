@@ -46,104 +46,201 @@ func (s *source) Folders(ctx context.Context) (providers.FolderList, error) {
 		return providers.FolderList{}, err
 	}
 	defer done()
-	found, complete, err := s.discover(ctx)
+	w := &providers.FolderWalk{}
+	if err := s.walk(ctx, w, -1); err != nil {
+		return providers.FolderList{}, err
+	}
+	l, err := s.listing(ctx, w)
+	return l, s.settle(err)
+}
+
+// walkState is a walk's own state: the folders found, the next listing to
+// read (-1 the root's), and the request of the listing in progress.
+type walkState struct {
+	found    []*listed
+	byID     map[string]*listed
+	next     int
+	req      request
+	reading  bool
+	parent   string
+	depth    int
+	complete bool
+	// looked is how many of GraphExcludedWellKnown were looked up once
+	// every listing ran, and what they found: the walk's last requests, a
+	// request each, so a walk of very slow answers resumes them too (the
+	// second review of #310, G3; the folders' ids never change, I2).
+	looked    int
+	wellKnown map[string]string
+	parents   map[string]string
+	order     []string
+}
+
+// Walk implements providers.FolderWalker.
+func (s *source) Walk(ctx context.Context, w *providers.FolderWalk, max int) error {
+	done, err := s.enter()
+	if err != nil {
+		return err
+	}
+	defer done()
+	return s.settle(s.walk(ctx, w, max))
+}
+
+// Listing implements providers.FolderWalker.
+func (s *source) Listing(ctx context.Context, w *providers.FolderWalk) (providers.FolderList, error) {
+	done, err := s.enter()
 	if err != nil {
 		return providers.FolderList{}, err
 	}
-	wellKnown := map[string]string{}
-	parents := map[string]string{}
-	var order []string
-	for _, name := range providers.GraphExcludedWellKnown {
-		id, parent, ok, err := s.lookup(ctx, name)
-		if err != nil {
-			return providers.FolderList{}, err
-		}
-		if ok {
-			if _, dup := wellKnown[id]; !dup {
-				wellKnown[id], parents[id] = name, parent
-				order = append(order, id)
-			}
-		}
-	}
-	return assemble(found, wellKnown, parents, order, complete), s.settle(nil)
+	defer done()
+	l, err := s.listing(ctx, w)
+	return l, s.settle(err)
 }
 
-// discover runs the listings: what they found, and whether every one ran to
-// its end within the bounds.
-func (s *source) discover(ctx context.Context) ([]*listed, bool, error) {
-	var found []*listed
-	byID := map[string]*listed{}
-	complete := true
-	add := func(f *listed) bool {
-		if prev, ok := byID[f.id]; ok {
-			if prev.parent != f.parent || prev.top != f.top {
-				prev.conflict = true
+// Parent implements providers.FolderWalker: GET /me/mailFolders/{id}, as a
+// well-known lookup is, by the folder's id.
+func (s *source) Parent(ctx context.Context, id string) (string, error) {
+	if !segment(id, providers.MaxFolderBytes) {
+		return "", providers.ErrInvalid
+	}
+	done, err := s.enter()
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	_, parent, ok, err := s.lookup(ctx, id)
+	switch {
+	case err != nil:
+		return "", s.settle(err)
+	case !ok:
+		return "", s.settle(providers.ErrNotFound)
+	}
+	return parent, s.settle(nil)
+}
+
+// walk runs w's listings, breadth first, at most max requests (max < 0:
+// to its end): the root's, then each found folder's childFolders, page by
+// page through bound continuations, at most MaxFolders to MaxFolderDepth.
+// A listing that fails, a continuation refused or a bound passed leaves the
+// walk incomplete; a refused grant, throttling or the context's end fail
+// it, the walk resuming at that request.
+func (s *source) walk(ctx context.Context, w *providers.FolderWalk, max int) error {
+	st, _ := w.State.(*walkState)
+	if st == nil {
+		st = &walkState{byID: map[string]*listed{}, next: -1, complete: true, wellKnown: map[string]string{}, parents: map[string]string{}}
+		w.State = st
+	}
+	for sent := 0; !w.Done && (max < 0 || sent < max); {
+		if !st.reading && !st.start() {
+			if st.looked < len(providers.GraphExcludedWellKnown) {
+				name := providers.GraphExcludedWellKnown[st.looked]
+				id, parent, ok, err := s.lookup(ctx, name)
+				sent++
+				w.Requests++
+				if err != nil {
+					return err
+				}
+				if _, dup := st.wellKnown[id]; ok && !dup {
+					st.wellKnown[id], st.parents[id] = name, parent
+					st.order = append(st.order, id)
+				}
+				st.looked++
+				continue
 			}
-			return true
+			w.Done, w.Complete = true, st.complete
+			break
 		}
-		if len(found) == providers.MaxFolders {
-			return false
+		page, err := s.folderPage(ctx, st.req)
+		sent++
+		w.Requests++
+		if err != nil {
+			if stopsDiscovery(err) {
+				return err
+			}
+			st.complete = false
+			st.end()
+			continue
 		}
-		byID[f.id] = f
-		found = append(found, f)
+		ok := st.take(page)
+		w.Folders = len(st.found)
+		if !ok || !page.whole {
+			st.complete = false
+			st.end()
+			continue
+		}
+		if !page.gotNext {
+			st.end()
+			continue
+		}
+		r, err := bindFolders(page.next, st.parent)
+		if err != nil {
+			st.complete = false
+			st.end()
+			continue
+		}
+		st.req = r
+	}
+	return nil
+}
+
+// start begins the next listing: false when none is left.
+func (st *walkState) start() bool {
+	if st.next < 0 {
+		st.req, st.parent, st.depth, st.reading = folderList(""), "", 1, true
 		return true
 	}
-	ok, err := s.listing(ctx, "", 1, add)
-	if err != nil {
-		return nil, false, err
-	}
-	complete = complete && ok
-	for i := 0; i < len(found); i++ {
-		f := found[i]
+	for ; st.next < len(st.found); st.next++ {
+		f := st.found[st.next]
 		if f.children == 0 || f.search || f.conflict {
 			continue
 		}
 		if f.depth >= providers.MaxFolderDepth {
-			complete = false
+			st.complete = false
 			continue
 		}
-		ok, err := s.listing(ctx, f.id, f.depth+1, add)
-		if err != nil {
-			return nil, false, err
-		}
-		complete = complete && ok
+		st.req, st.parent, st.depth, st.reading = folderList(f.id), f.id, f.depth+1, true
+		return true
 	}
-	return found, complete, nil
+	return false
 }
 
-// listing reads one listing to its end: the root's (parent "") or parent's
-// childFolders. It answers false when the listing stopped short.
-func (s *source) listing(ctx context.Context, parent string, depth int, add func(*listed) bool) (bool, error) {
-	r := folderList(parent)
-	for {
-		page, err := s.folderPage(ctx, r)
-		if err != nil {
-			if stopsDiscovery(err) {
-				return false, err
+// end ends the listing in progress.
+func (st *walkState) end() {
+	st.reading = false
+	st.next++
+}
+
+// take adds a page's folders: false when MaxFolders stopped it.
+func (st *walkState) take(page folderAnswer) bool {
+	for _, v := range page.folders {
+		f := &listed{id: v.id, parent: v.parent, depth: st.depth, search: v.typ == searchFolderType, top: st.parent == "", children: v.children}
+		if st.parent != "" && v.parent != st.parent {
+			// Listed under parent but naming another: it moved while the
+			// listings were read.
+			f.conflict = true
+		}
+		if prev, ok := st.byID[f.id]; ok {
+			if prev.parent != f.parent || prev.top != f.top {
+				prev.conflict = true
 			}
-			return false, nil
+			continue
 		}
-		for _, v := range page.folders {
-			f := &listed{id: v.id, parent: v.parent, depth: depth, search: v.typ == searchFolderType, top: parent == "", children: v.children}
-			if parent != "" && v.parent != parent {
-				// Listed under parent but naming another: it moved while
-				// the listings were read.
-				f.conflict = true
-			}
-			if !add(f) {
-				return false, nil
-			}
+		if len(st.found) == providers.MaxFolders {
+			return false
 		}
-		if !page.whole {
-			return false, nil
-		}
-		if !page.gotNext {
-			return true, nil
-		}
-		if r, err = bindFolders(page.next, parent); err != nil {
-			return false, nil
-		}
+		st.byID[f.id] = f
+		st.found = append(st.found, f)
 	}
+	return true
+}
+
+// listing is the FolderList of a done walk with this call's well-known
+// lookups.
+func (s *source) listing(ctx context.Context, w *providers.FolderWalk) (providers.FolderList, error) {
+	st, _ := w.State.(*walkState)
+	if st == nil || !w.Done {
+		return providers.FolderList{}, providers.ErrInvalid
+	}
+	return assemble(st.found, st.wellKnown, st.parents, st.order, w.Complete), nil
 }
 
 // errFolderPage is a listing's page that cannot be read as one: the
@@ -238,7 +335,7 @@ func assemble(found []*listed, wellKnown, parents map[string]string, order []str
 	}
 	l := providers.FolderList{Complete: complete}
 	for _, f := range found {
-		l.Folders = append(l.Folders, providers.Folder{ID: f.id, Parent: f.parent, WellKnown: wellKnown[f.id], Class: classify(f, byID, wellKnown)})
+		l.Folders = append(l.Folders, providers.Folder{ID: f.id, Parent: f.parent, WellKnown: wellKnown[f.id], Class: classify(f, byID, wellKnown), Top: f.top})
 	}
 	var extra []providers.Folder
 	for _, id := range order {

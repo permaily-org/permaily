@@ -235,6 +235,9 @@ type Folder struct {
 	// included: a descendant of an excluded folder is excluded, a Graph
 	// folder whose ancestry is not complete is ClassUnknown.
 	Class Class
+	// Top says the root's listing gave this Graph folder: its Parent is the
+	// mailbox's root.
+	Top bool
 }
 
 // FolderList is a step's folder discovery: Graph's mailFolders and
@@ -247,6 +250,49 @@ type FolderList struct {
 	// Folders not listed are not imported, and nothing is deleted because
 	// its folder was not listed (partial_folders).
 	Complete bool
+}
+
+// FolderWalker is a Source whose folder discovery can span steps (Graph;
+// the review of #310, F11): a mailbox of many folders needs more listing
+// requests than one step may send, so the engine walks the listings a share
+// of a step at a time, keeps the walk in its memory, classifies with the
+// last walk done and this step's well-known lookups, and reads the place of
+// every parent it uses fresh in that step (Parent).
+type FolderWalker interface {
+	// Walk reads w's listings from where it stopped, at most max requests:
+	// w.Done once every listing ran, w.Complete false when one stopped
+	// short or a bound passed (as FolderList.Complete). A refused grant,
+	// throttling or the context's end fail it, and w resumes at the
+	// request that failed.
+	Walk(ctx context.Context, w *FolderWalk, max int) error
+	// Listing is the FolderList of a done walk, every folder classified
+	// with the walk's well-known lookups (GraphExcludedWellKnown), its last
+	// requests: it sends none.
+	Listing(ctx context.Context, w *FolderWalk) (FolderList, error)
+	// Parent reads one folder's parent now: ErrNotFound when it is gone.
+	Parent(ctx context.Context, id string) (string, error)
+}
+
+// FolderWalk is a discovery in progress: Done and Complete the engine's to
+// read; State the adapter's own, opaque.
+type FolderWalk struct {
+	Done, Complete bool
+	// Requests is how many requests the walk has sent; Folders how many
+	// folders it has found (what keeping it costs).
+	Requests int
+	Folders  int
+	State    any
+}
+
+// Root is the parent of the root's listing's folders, as the walk read
+// it; empty when none was listed.
+func (l FolderList) Root() string {
+	for _, f := range l.Folders {
+		if f.Top {
+			return f.Parent
+		}
+	}
+	return ""
 }
 
 // ClassOf is where the listing puts the folder with id: ClassUnknown for an
@@ -505,6 +551,11 @@ type Evidence struct {
 	// Class is Gmail's from Labels and IMAP's from its folder; ClassUnknown
 	// for Graph, whose Parent the engine places with its step's FolderList.
 	Class Class
+	// UIDValidity is IMAP's: the UIDVALIDITY the folder's EXAMINE answered
+	// for this evidence (with ProofGreaterValidity, the epoch observed, so
+	// an old epoch's copy goes only once that very epoch is enumerated:
+	// the fourth review of #310, R1); zero when no EXAMINE answered.
+	UIDValidity uint32
 }
 
 // Capabilities are an adapter's compiled answers to what its evidence
@@ -928,7 +979,8 @@ const (
 	OutcomeUnavailable Outcome = "unavailable"
 	// OutcomeTimeout: a call past its 30 seconds, or the step's deadline.
 	OutcomeTimeout Outcome = "timeout"
-	// OutcomeUnauthorized: a 401: refreshed once; a second breaks the grant.
+	// OutcomeUnauthorized: a 401: refreshed once; a fresh token refused at
+	// its first call in two polls in a row breaks the grant.
 	OutcomeUnauthorized Outcome = "unauthorized"
 	// OutcomeForbidden: a Graph 403 or conditional-access challenge; three
 	// in a row break the grant.
@@ -1099,4 +1151,64 @@ func folderName(v string) bool {
 		}
 	}
 	return true
+}
+
+// CallTimeout bounds every provider call, its answer included: half of the
+// time a step may spend on effects (mailboxes.IngestDeadline less
+// providersync.StepCutoff, which providersync's tests tie to it), since
+// an effect makes at most two calls one after the other (Graph's body and
+// the parent after it; IMAP's EXAMINE and UID SEARCH). A slower call is a
+// timeout, a failure the poll backs off from and the mailbox's state
+// shows, never a call the next step tries again for ever (the fourth
+// review of #310, R3). The egress's own bound is the outer one.
+const CallTimeout = 25 * time.Second
+
+// callClockKey names, in a call's context, the step's way of bounding a
+// call on its own clock (CallContext).
+type callClockKey struct{}
+
+// CallClock is how a step bounds a call on its clock: the engine's, real
+// in the enclave and played in its tests.
+type CallClock func(parent context.Context, d time.Duration) (context.Context, context.CancelFunc)
+
+// WithCallClock gives ctx's calls the step's clock.
+func WithCallClock(ctx context.Context, c CallClock) context.Context {
+	return context.WithValue(ctx, callClockKey{}, c)
+}
+
+// CallContext is one call's context, bounded at d on the step's clock when
+// ctx carries one (WithCallClock), on the wall clock otherwise. Its own
+// bound ends it with ErrTimeout as its cause (context.Cause), an end of ctx
+// with ctx's: TimedOut tells them apart.
+func CallContext(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if c, ok := ctx.Value(callClockKey{}).(CallClock); ok && c != nil {
+		return c(ctx, d)
+	}
+	return context.WithTimeoutCause(ctx, d, ErrTimeout)
+}
+
+// TimedOut says a context of CallContext ended at its own bound, before
+// its parent did.
+func TimedOut(ctx context.Context) bool {
+	return ctx.Err() != nil && errors.Is(context.Cause(ctx), ErrTimeout)
+}
+
+// OwnBound says a call's context cctx, made from parent by CallContext,
+// ends at its own bound rather than at parent's end: by their causes once
+// one has ended, else by their deadlines (the call's earlier than
+// parent's, or parent with none), never by which timer has run, since a
+// connection's deadline may be met an instant before either.
+func OwnBound(parent, cctx context.Context) bool {
+	if TimedOut(cctx) {
+		return true
+	}
+	if cctx.Err() != nil || parent.Err() != nil {
+		return false
+	}
+	cd, ok := cctx.Deadline()
+	if !ok {
+		return false
+	}
+	pd, ok := parent.Deadline()
+	return !ok || cd.Before(pd)
 }

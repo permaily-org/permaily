@@ -1,0 +1,1366 @@
+package providersync
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/store"
+)
+
+// The most a Graph step opens of a unit's live items and of the pass's
+// copies kept away before reading its listing. Within them a step opens
+// what its requests can finish (graphShares), so few claims are left for
+// ClaimStale to free.
+const (
+	graphLiveBatch = 32
+	graphPassBatch = 32
+)
+
+// graphShares sizes a step's Graph effects to the requests it can still
+// start: what the mailbox's bucket holds now and earns before the step's
+// cutoff, less the listing read after the claim writes, the pass taking
+// half while it is due (K4, N2). perItem is what one of live's items asks.
+func (st *step) graphShares(perItem int, passDue bool) (live, pass int) {
+	tokens, rate := st.e.budgets.mailboxBucket(st.id(), contracts.MailboxOutlook).available()
+	left := max(0, st.ctx.left()-StepCutoff)
+	r := int(tokens+rate*left.Seconds()) - (1 + len(providers.GraphExcludedWellKnown))
+	if per := st.budget.perCall(); per > 0 {
+		// And what its time can finish at the pace its calls have taken:
+		// a slow Graph must not be asked for more than the step can wait
+		// for (found by T187's horizon at 2 seconds a request).
+		r = min(r, int(left/per)-(1+len(providers.GraphExcludedWellKnown)))
+	}
+	r = max(r, 2)
+	if passDue {
+		pass = (r + 1) / 2
+		r -= pass
+	}
+	return min(graphLiveBatch, max(1, r/perItem)), min(graphPassBatch, max(1, pass))
+}
+
+// roleGone marks a Graph folder's fold# whose folder a complete discovery
+// no longer lists, written before the reconciliation that checks its
+// messages' copies starts; once that reconciliation completes, its fold#
+// and then its entry are deleted (ADR 0042, "Graph's folder changes").
+const roleGone = "gone"
+
+// awayDone marks sync.away's pass as having passed its last entry; the next
+// starts AwayEvery after the last began.
+const awayDone = "~"
+
+// runGraph is a Graph step (ADR 0042, "Graph, live", "Graph's folder
+// changes"): the folders' delta from their cursors in rotation, a round's
+// later pages read with Enumerate; a unit's candidates' claims written,
+// then the listing read after them, then each candidate's reads, the
+// hourly pass over copies kept away sharing the requests; then the
+// listing's changes (folders new, included again, gone) and a
+// reconciliation.
+func (st *step) runGraph() (bool, error) {
+	if st.ps.foldKeys == nil {
+		hs, err := st.listFolds()
+		if err != nil {
+			return false, err
+		}
+		st.ps.foldKeys = hs
+	}
+	if err := st.owedResets(); err != nil {
+		return false, err
+	}
+	if st.ps.list == nil {
+		// The first step of a poll discovers before it reads.
+		if err := st.listFolders(); err != nil {
+			return false, err // errDiscovering: the walk goes on in the next step (F11)
+		}
+		st.ps.list = st.list
+		if done, err := st.graphFolders(); err != nil || done {
+			return done, err
+		}
+	}
+	if done, effected, err := st.keptFirst(); err != nil {
+		return false, err
+	} else if effected && !done {
+		return true, nil
+	}
+	if !st.ps.reconcileShared && st.mayStart() {
+		// The reconciliation's share, once a poll, after a kept page's
+		// import (H7) and before the deltas: at a slow pace those take
+		// every step of a poll, and one owed would never end (the fifth
+		// review of #310, the slow lives).
+		st.ps.reconcileShared = true
+		if _, err := st.graphReconcile(); err != nil {
+			return false, err
+		}
+	}
+	if !st.ps.walkShared && st.mayStart() {
+		// Discovery's share, once a poll, before the deltas, taken by a
+		// step a call fits in (a share taken with no time left was lost to
+		// the poll, and a new folder never found at a slow pace): a wide
+		// mailbox's deltas would otherwise leave the refresh walk nothing,
+		// and a new folder would never be found (the third review, H2).
+		st.ps.walkShared = true
+		if err := st.refreshWalk(); err != nil {
+			return false, err
+		}
+	}
+	more, effected, err := st.graphRotation()
+	if err != nil {
+		return false, err
+	}
+	if !effected {
+		// graphTurns lists the folders after its claim writes (G6): one
+		// listing a step, not one before them too (T187's horizon).
+		p, err := st.graphTurns(nil)
+		if err != nil {
+			return false, err
+		}
+		effected = p
+	}
+	if st.list == nil {
+		if err := st.listFolders(); err != nil {
+			return false, err
+		}
+	}
+	st.ps.list = st.list
+	if done, err := st.graphFolders(); err != nil || done {
+		return true, err
+	}
+	if !effected {
+		m, err := st.graphReconcile()
+		if err != nil {
+			return false, err
+		}
+		more = more || m
+	}
+	if err := st.refreshWalk(); err != nil {
+		return false, err
+	}
+	done, err := st.graphRoundsDone()
+	if err != nil {
+		return false, err
+	}
+	st.foldersDone = done
+	st.mu.Lock()
+	if st.sync.Resync != nil && done {
+		st.sync.Resync = nil
+		st.dirty = true
+	}
+	enumerated := st.sync.Resync == nil
+	st.mu.Unlock()
+	st.maybeEndPhase(enumerated)
+	return more || effected, nil
+}
+
+// graphReconcile is a turn of the reconciliation, and once it completes
+// the folders it retires and the debts it paid.
+func (st *step) graphReconcile() (bool, error) {
+	more, err := st.reconcile()
+	if err != nil || !st.reconciled {
+		return more, err
+	}
+	if st.list == nil {
+		// The folders it retires are judged on this step's listing.
+		if err := st.listFolders(); err != nil {
+			return false, err
+		}
+	}
+	if err := st.dropGoneFolders(); err != nil {
+		return false, err
+	}
+	st.reconciledResets(st.reconciledNonce)
+	return more, nil
+}
+
+// passOver marks fe's fold# as having passed over an addition for its
+// place now, written with the cursor that moves past it.
+func (st *step) passOver(fe *foldEntry) {
+	fe.c.PassedOver = st.e.now()
+	fe.dirty = true
+}
+
+// passedOverRounds gives its add-only round to each folder whose fold#
+// passed over additions for place before this step's listing began, and
+// that the listing places included: a listing older than the mark says
+// nothing of where the folder went after it (the sixth review, U2).
+func (st *step) passedOverRounds() {
+	if st.list == nil || st.listBegan.IsZero() {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for h, at := range st.ps.passedOver {
+		i, ok := st.folderOf(h)
+		if !ok || !st.listBegan.After(at) {
+			continue
+		}
+		if st.sync.Folders[i].Included && !slices.Contains(st.reincluded, h) {
+			st.reincluded = append(st.reincluded, h)
+		}
+		delete(st.ps.passedOver, h)
+	}
+}
+
+// graphFolders brings sync.folders up to this step's listing (folders new
+// baselined, a lost cursor reset, folders included again given a fresh
+// round, folders gone marked and reconciled). It answers done when it
+// wrote and the step should end.
+func (st *step) graphFolders() (bool, error) {
+	toBaseline, lost, err := st.reconcileFolders()
+	if err != nil {
+		return false, err
+	}
+	if lost {
+		return true, st.graphLost()
+	}
+	if err := st.dropOrphans(); err != nil {
+		return false, err
+	}
+	st.passedOverRounds()
+	for _, h := range st.reincluded {
+		fe, err := st.readFold(h)
+		if err != nil {
+			return false, err
+		}
+		if fe.c != nil && fe.c.Delta != "" {
+			// A folder newly included or reparented: an add-only round,
+			// whose imports take over the excluded and gone claims (H4),
+			// over its live position kept: what the old delta served and
+			// a unit had not decided, and every removal, still come from
+			// it, so no reconciliation is owed (U11: a round that blanked
+			// the position lost a live addition its snapshot's admission
+			// refused by date, Outlook 40489).
+			fe.c.Backfill, fe.c.Round, fe.c.PassedOver = "", true, time.Time{}
+			if err := st.writeFold(fe); err != nil {
+				return false, err
+			}
+			st.mu.Lock()
+			if i, ok := st.folderOf(h); ok {
+				st.sync.Folders[i].Live = false
+				st.dirty = true
+			}
+			st.mu.Unlock()
+			continue
+		}
+		if fe.c != nil {
+			// Its first round not done: begun again whole. Its new
+			// snapshot drops what changed since its last read: a
+			// reconciliation is owed from the round's end (R8).
+			fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.RoundOwed, fe.c.PassedOver = "", "", nil, true, time.Time{}
+			if err := st.writeFold(fe); err != nil {
+				return false, err
+			}
+			st.mu.Lock()
+			if i, ok := st.folderOf(h); ok {
+				st.sync.Folders[i].Live = false
+				st.dirty = true
+			}
+			st.mu.Unlock()
+		}
+	}
+	st.reincluded = nil
+	if err := st.markGoneFolders(); err != nil {
+		return false, err
+	}
+	if len(toBaseline) > 0 {
+		return true, st.baseline(toBaseline)
+	}
+	return false, nil
+}
+
+// graphLost resets after a lost checkpoint: every Graph folder with a
+// cursor gets a new round in its fold# first (a lost one is baselined
+// again as new), then the sync write clears their live and starts the
+// reconciliation of every Graph claim (L1).
+func (st *step) graphLost() error {
+	for _, f := range st.cursored() {
+		if !st.ps.foldKeys[f.Folder] {
+			continue
+		}
+		fe, err := st.readFold(f.Folder)
+		if err != nil {
+			return err
+		}
+		if fe.c == nil {
+			continue
+		}
+		fe.c.Delta, fe.c.Backfill, fe.c.Unit = "", "", nil
+		if err := st.writeFold(fe); err != nil {
+			return err
+		}
+	}
+	st.mu.Lock()
+	for i := range st.sync.Folders {
+		if st.sync.Folders[i].Cursor && !st.ps.foldKeys[st.sync.Folders[i].Folder] {
+			st.sync.Folders[i].Cursor = false
+		}
+	}
+	st.beginResync(st.e.now())
+	st.sync.Resync = &Resync{StartedAt: st.e.now()}
+	st.mu.Unlock()
+	st.ps.outcome = providers.OutcomeReset
+	return st.writeSync()
+}
+
+// markGoneFolders marks the fold# of each folder with a cursor that a
+// complete discovery no longer lists, then starts a reconciliation of the
+// mailbox's Graph claims, whose evidence for its messages is
+// ErrorItemNotFound; a folder listed again loses its mark. With
+// notFoundIsEvidence false nothing is started: a folder's absence deletes
+// nothing (T207).
+func (st *step) markGoneFolders() error {
+	if !st.list.Complete {
+		return nil
+	}
+	listed := map[string]string{}
+	for _, f := range st.list.Folders {
+		listed[st.folderHMAC(f.ID)] = f.WellKnown
+	}
+	// The mark names the reconciliation it is written for, drawn before
+	// the mark; a marked folder whose reconciliation is not the one
+	// running (a cut between the mark and the write that starts it, or a
+	// reconciliation that completed before its fold# could be dropped)
+	// starts it again (F3).
+	nonce := random(16)
+	running, began := st.running()
+	started := false
+	for _, f := range st.cursored() {
+		fe, err := st.readFold(f.Folder)
+		if err != nil {
+			return err
+		}
+		if fe.c == nil {
+			continue
+		}
+		role, isListed := listed[f.Folder]
+		if !isListed && st.caps.NotFoundIsEvidence && fe.c.Role != roleGone {
+			if !st.mayStart() {
+				// No call fits: judged by a later step.
+				continue
+			}
+			// A walk that spans steps can miss a folder that moved while
+			// it ran: "not listed" is no absence. The folder is read
+			// directly, and only its own absence retires it (G1).
+			there, err := st.folderThere(fe.c.FolderID)
+			if err != nil {
+				return err
+			}
+			if there {
+				continue
+			}
+		}
+		switch {
+		case isListed && fe.c.Role == roleGone:
+			// Listed again: unmarked only on its own read, since a walk
+			// done hours ago (a slow mailbox's refresh walk spans hours)
+			// may still list a folder deleted for good; unmarked and
+			// marked again in turn, it started a reconciliation each time
+			// (found by the slow lives on fresh seeds, Outlook 15472). No
+			// call left: the mark stays.
+			if !st.mayStart() {
+				continue
+			}
+			there, err := st.folderThere(fe.c.FolderID)
+			if err != nil {
+				return err
+			}
+			if there {
+				fe.c.Role, fe.c.GoneIn = role, ""
+				fe.dirty = true
+			}
+		case !isListed && st.caps.NotFoundIsEvidence && fe.c.Role == roleGone && fe.c.GoneIn != running && st.covers(running, began, fe.c.OwedAt):
+			// A reconciliation begun after the mark (another reset's) pays
+			// it: the fold# names it.
+			fe.c.GoneIn = running
+			fe.dirty = true
+		case !isListed && st.caps.NotFoundIsEvidence && running != "" && st.begun && (fe.c.Role != roleGone || fe.c.GoneIn != running):
+			// A reconciliation this step began (a reset's debt) checks
+			// every claim after this read: it pays the mark, which is not
+			// started again (found by the slow lives, Outlook 458: each
+			// restarted the other's every poll, and none ever ended).
+			fe.c.Role, fe.c.GoneIn, fe.c.OwedAt = roleGone, running, st.e.now()
+			if err := st.writeFold(fe); err != nil {
+				return err
+			}
+		case !isListed && st.caps.NotFoundIsEvidence && (fe.c.Role != roleGone || fe.c.GoneIn != running):
+			fe.c.Role, fe.c.GoneIn, fe.c.OwedAt = roleGone, nonce, st.e.now()
+			if err := st.writeFold(fe); err != nil {
+				return err
+			}
+			started = true
+		}
+	}
+	if started {
+		// A folder gone restarts nothing: no folder's live is cleared (G9).
+		st.mu.Lock()
+		st.beginReconcile(st.e.now(), nil, false)
+		st.sync.Reconcile.Nonce = nonce
+		st.mu.Unlock()
+		return st.writeSync()
+	}
+	return nil
+}
+
+// owedResets pays the reconciliation a Graph folder's reset owes when a cut
+// lost the write that started it (G4): a fold# naming a reset whose
+// reconciliation is not the one running, and not done, starts it again;
+// once one completes, the folders it paid are cleared (reconciledResets).
+// It reads every folder's fold#, once a poll, not once a step: at a slow
+// store a step's time would go to these reads and none to the provider
+// (the fifth review of #310, S3); a debt found a poll later is paid a poll
+// later, and nothing waits on it.
+func (st *step) owedResets() error {
+	if st.ps.debtsRead {
+		return nil
+	}
+	st.ps.debtsRead = true
+	running, began := st.running()
+	var owed, debts []string
+	for _, f := range st.cursored() {
+		fe, err := st.readFold(f.Folder)
+		if err != nil {
+			return err
+		}
+		if fe.c != nil && !fe.c.PassedOver.IsZero() {
+			// Additions passed over for place: judged against the step's
+			// listing (passedOverRounds).
+			if st.ps.passedOver == nil {
+				st.ps.passedOver = map[string]time.Time{}
+			}
+			st.ps.passedOver[f.Folder] = fe.c.PassedOver
+		}
+		if fe.c == nil || fe.c.ResetIn == "" {
+			continue
+		}
+		debts = append(debts, f.Folder)
+		if fe.c.ResetIn == running {
+			continue
+		}
+		if st.covers(running, began, fe.c.OwedAt) {
+			// A reconciliation begun after this folder's blank checks every
+			// Graph claim: it pays this debt too, and the fold# names it.
+			fe.c.ResetIn = running
+			fe.dirty = true
+			continue
+		}
+		owed = append(owed, f.Folder)
+	}
+	if len(owed) == 0 {
+		return nil
+	}
+	// Started again from its beginning, once: every debt then names the
+	// new one, so two resets never restart each other for ever.
+	nonce := random(16)
+	now := st.e.now()
+	for _, h := range debts {
+		fe, _ := st.readFold(h)
+		fe.c.ResetIn, fe.c.OwedAt = nonce, now
+		if err := st.writeFold(fe); err != nil {
+			return err
+		}
+	}
+	st.mu.Lock()
+	st.beginReconcile(st.e.now(), owed, false)
+	st.sync.Reconcile.Nonce = nonce
+	st.mu.Unlock()
+	st.e.count("reset_owed")
+	return st.writeSync()
+}
+
+// running is the reconciliation running and when it began.
+func (st *step) running() (string, time.Time) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.sync.Reconcile == nil {
+		return "", time.Time{}
+	}
+	return st.sync.Reconcile.Nonce, st.sync.Reconcile.StartedAt
+}
+
+// covers says the running reconciliation began after a debt written at
+// owed, by more than ClockSkew: a debt of unknown time is not covered.
+func (st *step) covers(running string, began, owed time.Time) bool {
+	return running != "" && !owed.IsZero() && began.After(owed.Add(mailboxes.ClockSkew))
+}
+
+// reconciledResets clears the debt of the folders a completed
+// reconciliation paid (G4).
+func (st *step) reconciledResets(nonce string) {
+	for _, f := range st.cursored() {
+		fe, err := st.readFold(f.Folder)
+		if err == nil && fe.c != nil && fe.c.ResetIn == nonce {
+			fe.c.ResetIn = ""
+			fe.dirty = true
+		}
+	}
+}
+
+// folderThere reads a Graph folder directly when the step's listing came
+// from a walk that spans steps (G1): false only on its own absence. A
+// listing read whole in this step is one snapshot, and its word stands.
+func (st *step) folderThere(id string) (bool, error) {
+	fw, ok := st.src.(providers.FolderWalker)
+	if !ok {
+		return false, nil
+	}
+	_, err := fw.Parent(st.ctx, id)
+	switch {
+	case errors.Is(err, providers.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, nil
+}
+
+// dropGoneFolders deletes, once a reconciliation completed, the fold# of
+// each folder marked gone and still not listed, then its entry.
+func (st *step) dropGoneFolders() error {
+	if st.list == nil || !st.list.Complete {
+		return nil
+	}
+	listed := map[string]bool{}
+	for _, f := range st.list.Folders {
+		listed[st.folderHMAC(f.ID)] = true
+	}
+	for _, f := range st.cursored() {
+		if listed[f.Folder] {
+			continue
+		}
+		fe, err := st.readFold(f.Folder)
+		if err != nil {
+			return err
+		}
+		if fe.c == nil || fe.c.Role != roleGone {
+			continue
+		}
+		if there, err := st.folderThere(fe.c.FolderID); err != nil {
+			return err
+		} else if there {
+			// Back, or moved while a walk ran: its position stays (G1).
+			fe.c.Role, fe.c.GoneIn = "", ""
+			fe.dirty = true
+			continue
+		}
+		if err := st.deleteFold(fe); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				continue
+			}
+			return err
+		}
+		delete(st.ps.foldKeys, f.Folder)
+		st.removeFolder(f.Folder)
+	}
+	return nil
+}
+
+// graphRoundsDone says every included folder with a cursor has a completed
+// round (the backfill, a reset's or a folder's new one).
+func (st *step) graphRoundsDone() (bool, error) {
+	for _, f := range st.cursored() {
+		if !f.Included {
+			continue
+		}
+		fe, err := st.readFold(f.Folder)
+		if err != nil {
+			return false, err
+		}
+		if fe.c != nil && fe.c.Role != roleGone && (fe.c.Delta == "" || fe.c.Backfill != "" || fe.c.Round) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// keptFirst takes first, before discovery's share and the other folders'
+// deltas, a folder whose pending unit's page this enclave kept: at the pace
+// of a slow Graph, its import has the step's whole time (H7).
+func (st *step) keptFirst() (done, effected bool, err error) {
+	if h := st.ps.first; h != "" {
+		st.ps.first = ""
+		for _, f := range st.cursored() {
+			if f.Folder == h {
+				return st.graphFolder(f)
+			}
+		}
+	}
+	if st.ps.keptFirst {
+		return true, false, nil
+	}
+	st.ps.keptFirst = true
+	for _, f := range st.cursored() {
+		if _, kept := st.e.keptPageOf(st.id() + "\x00" + f.Folder); !kept {
+			continue
+		}
+		fe, err := st.readFold(f.Folder)
+		if err != nil {
+			return false, false, err
+		}
+		if fe.c == nil || fe.c.Unit == nil {
+			continue
+		}
+		return st.graphFolder(f)
+	}
+	return true, false, nil
+}
+
+// graphRotation reads the folders with a cursor in turn from
+// sync.next_folder: each one's page, its unit worked on; it stops at the
+// first unit with effects. The rotation moves on after every page, so no
+// folder's long round holds the others' deltas (F10's sibling); a folder
+// is settled for this poll once a visit leaves it nothing to do.
+func (st *step) graphRotation() (more, effected bool, err error) {
+	if st.ps.settled == nil {
+		st.ps.settled = map[string]bool{}
+	}
+	st.mu.Lock()
+	n := len(st.sync.Folders)
+	st.mu.Unlock()
+	for i := 0; i < n && st.settledCount() < n; i++ {
+		if !st.mayStart() {
+			return false, false, nil
+		}
+		st.mu.Lock()
+		at := st.sync.NextFolder % max(n, 1)
+		f := st.sync.Folders[at]
+		st.mu.Unlock()
+		st.advance(at)
+		if !f.Cursor || st.ps.settled[f.Folder] {
+			st.ps.settled[f.Folder] = true
+			continue
+		}
+		done, eff, err := st.graphFolder(f)
+		if err != nil {
+			return false, false, err
+		}
+		if done || !eff {
+			st.ps.settled[f.Folder] = true
+		}
+		if eff {
+			return true, true, nil
+		}
+	}
+	return false, false, nil
+}
+
+func (st *step) advance(at int) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if n := len(st.sync.Folders); n > 0 {
+		st.sync.NextFolder = (at + 1) % n
+		st.dirty = true
+	}
+}
+
+// graphFolder reads one page of a folder: a round's (Enumerate, from its
+// backfill link or the start) or its delta's (Live, from its delta link).
+func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
+	fe, err := st.readFold(f.Folder)
+	if err != nil {
+		return false, false, err
+	}
+	if fe.c == nil || fe.c.Role == roleGone {
+		return true, false, nil
+	}
+	round := fe.c.Delta == "" || fe.c.Backfill != "" || fe.c.Round
+	scope := providers.Scope{Kind: contracts.MailboxOutlook, Folder: fe.c.FolderID}
+	var page providers.Page
+	link := fe.c.Delta
+	if round {
+		link = fe.c.Backfill
+	}
+	// A page this enclave read from the same position, whose unit is still
+	// pending, is not read again for KeepFor: its unit replays from it
+	// (H7). Every claim and every effect's evidence is read in the step.
+	pk := st.id() + "\x00" + f.Folder
+	kp, kept := st.e.keptPageOf(pk)
+	kept = kept && kp.round == round && kp.link == link
+	pageAt := kp.at
+	if kept {
+		page = kp.page
+		st.e.count("page_kept")
+	} else if round {
+		st.budget.importMode(true)
+		page, err = st.src.Enumerate(st.ctx, providers.EnumerateRequest{Scope: scope, From: providers.Position{Link: fe.c.Backfill}})
+		st.budget.importMode(false)
+	} else {
+		page, err = st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: providers.Position{Link: fe.c.Delta}, Limit: providers.GraphPageSize})
+	}
+	if !kept {
+		pageAt = st.e.now()
+	}
+	if err == nil && !kept {
+		n := 0
+		for _, u := range page.Units {
+			n += len(u.Changes)
+		}
+		if n > 0 && n <= keptPageChanges {
+			st.e.keepPage(pk, keptPage{round: round, link: link, page: page, at: st.e.now()})
+		} else {
+			st.e.dropPage(pk)
+		}
+	}
+	// A round read again from its first page over a unit an earlier
+	// attempt began (but this very kept page's own), or found unfinished
+	// while sync says its folder's round ended (an older checkpoint): what
+	// came between is not in this snapshot, and a reconciliation is owed
+	// from the round's end, never inferred from the pages' content (D1,
+	// R8). Written with the unit's start, before any effect of this
+	// attempt. A reconciliation starts no round, so it cannot loop.
+	again := round && !fe.c.Round && link == "" && fe.c.Unit != nil && (!kept || kp.unit != fe.c.Unit.Nonce)
+	behind := round && !fe.c.Round && f.Live
+	if err == nil && (again || behind) && !fe.c.RoundOwed {
+		fe.c.RoundOwed = true
+		fe.dirty = true
+		st.e.count("round_restarted")
+	}
+	switch {
+	case errors.Is(err, providers.ErrReset), errors.Is(err, providers.ErrPageTooLarge), errors.Is(err, providers.ErrContinuationRefused):
+		// The provider lost the position, a page no smaller request reads,
+		// or a continuation that does not bind: that folder resyncs.
+		return false, true, st.graphReset(fe, f)
+	case errors.Is(err, providers.ErrNotFound):
+		return true, false, nil
+	case err != nil:
+		return false, false, err
+	}
+	// A unit begun from an earlier reading of this page and resumed now
+	// moves the cursor where that reading said (U10).
+	var resumedFrom *UnitStart
+	if s := fe.c.Unit; s != nil && s.After != "" {
+		for _, u := range page.Units {
+			if s.ID == st.unitID("graph\x00"+fe.c.FolderID, u) && s.Digest == st.unitDigest(u) {
+				resumedFrom = s
+			}
+		}
+	}
+	for _, u := range page.Units {
+		res, err := st.graphUnit(fe, f, u, round, pageAt, page)
+		if err != nil {
+			return false, false, err
+		}
+		if !res.done && fe.c.Unit != nil {
+			st.e.notePageUnit(pk, fe.c.Unit.Nonce)
+		}
+		if !res.done && st.cut {
+			// A unit the step's time cut, or an import it deferred: the
+			// poll's next step begins with it, the step's whole time its
+			// own (H7; the fifth review of #310, the slow lives).
+			st.ps.first = f.Folder
+			return false, true, nil
+		}
+		if !res.done && res.waiting {
+			// Another worker's younger claim: this folder waits for a
+			// later poll. A delta page is not kept for it: kept while the
+			// unit waits, it stood for the folder's live read for an hour,
+			// and new mail behind it waited that long (found by the
+			// simulation, Outlook 6284); read again from its link, it
+			// brings what came since. A round's page stays kept: read
+			// again from its first page, a round owes a reconciliation.
+			if !round {
+				st.e.dropPage(pk)
+			}
+			return true, false, nil
+		}
+		if !res.done {
+			return false, true, nil
+		}
+		effected = effected || res.effects
+	}
+	// Used up: the page is not kept past its last unit (R9).
+	st.e.dropPage(pk)
+	fe.c.Unit = nil
+	fe.dirty = true
+	if resumedFrom != nil {
+		page.Done = resumedFrom.AfterDone
+		page.Next.Link, page.Head.Link = resumedFrom.After, resumedFrom.After
+	}
+	if page.Done && fe.c.Round {
+		// An add-only round's end: its snapshot's own delta link is
+		// thrown away, the live position kept goes on (U11).
+		fe.c.Round, fe.c.Backfill = false, ""
+		st.mu.Lock()
+		if i, ok := st.folderOf(f.Folder); ok && st.sync.Folders[i].Included {
+			st.sync.Folders[i].Live = true
+			st.dirty = true
+		}
+		st.mu.Unlock()
+		return true, effected, nil
+	}
+	if page.Done {
+		fe.c.Delta, fe.c.Backfill = page.Head.Link, ""
+		if round && fe.c.RoundOwed {
+			// A round started again owes a reconciliation from its end, a
+			// debt as a reset's, paid by owedResets (D1).
+			fe.c.RoundOwed = false
+			fe.c.ResetIn, fe.c.OwedAt = random(16), st.e.now()
+		}
+		if round {
+			// Its first completed round: live from the end write that
+			// follows this fold# write (K2, O1).
+			st.mu.Lock()
+			if i, ok := st.folderOf(f.Folder); ok && st.sync.Folders[i].Included {
+				st.sync.Folders[i].Live = true
+				st.dirty = true
+			}
+			st.mu.Unlock()
+		}
+		return true, effected, nil
+	}
+	if round {
+		fe.c.Backfill = page.Next.Link
+	} else {
+		fe.c.Delta = page.Next.Link
+	}
+	return false, true, nil
+}
+
+// graphReset starts a folder's resync: its new round written to its fold#
+// first, then the sync write that clears its live and starts the
+// reconciliation of every Graph claim of the mailbox (ADR 0042, "Resets",
+// 1; L1).
+func (st *step) graphReset(fe *foldEntry, f FolderState) error {
+	// The reconciliation the reset owes is named in the very write that
+	// blanks the folder's position (G4): a cut before the sync write that
+	// starts it leaves a fold# whose debt a later step pays (owedResets).
+	nonce := random(16)
+	fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.ResetIn, fe.c.OwedAt, fe.c.Round = "", "", nil, nonce, st.e.now(), false
+	if err := st.writeFold(fe); err != nil {
+		return err
+	}
+	st.mu.Lock()
+	st.beginReconcile(st.e.now(), []string{f.Folder}, false)
+	st.sync.Reconcile.Nonce = nonce
+	if st.sync.Resync == nil {
+		st.sync.Resync = &Resync{StartedAt: st.e.now()}
+	}
+	st.mu.Unlock()
+	st.ps.outcome = providers.OutcomeReset
+	return st.writeSync()
+}
+
+// graphUnit works on one Graph page. A round's addition not held is
+// imported under the admission rule; a delta's change of a message not
+// held is a live addition (its parent read before its body); a removal of
+// a message held is a candidate. A folder not included reads its delta
+// for removals only.
+func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round bool, pageAt time.Time, page providers.Page) (unitResult, error) {
+	if !f.Included && hasAdditions(u) {
+		// The folder is excluded as discovery last saw it, which may be
+		// older than this page: before additions are passed over, its
+		// place is read with links read after the unit began, and one
+		// included now has them decided as an included folder's (R2's
+		// rule; found by the simulation: a folder moved back from Deleted
+		// Items lost a message its delta served). The unit began when its
+		// page was read, or at its stored start; a place its step's time
+		// did not settle has the unit wait, its start written so the
+		// links read count for the next step (the fifth review, S2).
+		if st.list == nil {
+			if err := st.listFolders(); err != nil {
+				return unitResult{}, err
+			}
+		}
+		scope := "graph\x00" + fe.c.FolderID
+		since, begun := pageAt, false
+		if s := fe.c.Unit; s != nil && s.ID == st.unitID(scope, u) && s.Digest == st.unitDigest(u) {
+			since, begun = s.StartedAt, true
+		}
+		c, settled, err := st.placeOf(nil, fe.c.FolderID, since)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if !settled {
+			if !begun {
+				fe.c.Unit = &UnitStart{ID: st.unitID(scope, u), Digest: st.unitDigest(u), Nonce: random(16), StartedAt: since}
+				if err := st.writeFold(fe); err != nil {
+					return unitResult{}, err
+				}
+			}
+			return unitResult{}, nil
+		}
+		f.Included = c == providers.ClassIncluded
+		if !f.Included {
+			// Its additions are passed over on this read: the fold# that
+			// moves past them says so (D40, found by the simulation on
+			// fresh seeds, Outlook 19190: a step's end write lost after
+			// its fold# moved, the folder moved back under the inbox, and
+			// the message it had received meanwhile was never copied).
+			st.passOver(fe)
+		}
+	}
+	var made []*work
+	defer func() {
+		// An addition refused for this folder's own place (the message's
+		// parent is this folder, excluded itself or through an ancestor,
+		// read in the step), whatever discovery said (the sixth review,
+		// U2: a folder moved out at its delta read and back before the
+		// next listing lost the message; a refusal decided on links read
+		// after the unit's start is one too). A message whose parent is
+		// another folder marks nothing: this folder's next delta, or that
+		// folder's own, serves it (U2 corrected: someone filing new mail
+		// as it arrives made the inbox a round and a reconciliation every
+		// hour).
+		for _, w := range made {
+			if w.placeRefused && w.parent == fe.c.FolderID {
+				st.passOver(fe)
+				return
+			}
+		}
+	}()
+	after, afterDone := page.Next.Link, false
+	if page.Done {
+		after, afterDone = page.Head.Link, true
+	}
+	return st.runUnit(unitRun{
+		scope: "graph\x00" + fe.c.FolderID, u: u, start: fe.c.Unit, after: after, afterDone: afterDone,
+		write: func(s *UnitStart) error {
+			fe.c.Unit = s
+			return st.writeFold(fe)
+		},
+		items: func(ch providers.Change, c *mailboxes.ProviderClaim, resumed bool) *work {
+			held := claimHeld(c)
+			if ch.Kind == providers.ChangeRemoved {
+				if held {
+					return &work{o: ch.Occurrence, op: opCheck}
+				}
+				return nil
+			}
+			if !f.Included {
+				// Passed over, unless a claim of it is left unfinished: an
+				// import or a check its worker left, which this unit is
+				// the one event to name again, is decided now on its own
+				// reads, a refusal keeping a published copy, never a
+				// removal without evidence (the sixth review, U6).
+				if c == nil || c.Deleted {
+					return nil
+				}
+				switch c.State {
+				case mailboxes.ClaimImporting:
+					return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: true, graphLive: true, date: ch.Date}, size: ch.Size, settleOnly: true}
+				case mailboxes.ClaimChecking:
+					return &work{o: ch.Occurrence, op: opCheck, settleOnly: true}
+				}
+				return nil
+			}
+			if c != nil && c.State == mailboxes.ClaimStored {
+				return nil
+			}
+			if round {
+				if !held && !toldLive(c) && !st.preAdmit(ch.Date, false) {
+					return nil
+				}
+				w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, date: ch.Date}, size: ch.Size}
+				made = append(made, w)
+				return w
+			}
+			w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: true, graphLive: true, date: ch.Date}, size: ch.Size}
+			made = append(made, w)
+			return w
+		},
+		batch: func(ws []*work) error {
+			_, err := st.graphTurns(ws)
+			return err
+		},
+	})
+}
+
+// hasAdditions says a unit lists a message added or changed.
+func hasAdditions(u providers.Unit) bool {
+	for _, ch := range u.Changes {
+		if ch.Kind != providers.ChangeRemoved {
+			return true
+		}
+	}
+	return false
+}
+
+// graphTurns does a step's Graph effects: up to graphLiveBatch of live's
+// and, while the hourly pass over copies kept away is due, up to
+// graphPassBatch of the pass's, each claim written first, then the
+// listing read after them, then their reads, the pass and live work
+// alternating request by request, the pass first, a turn one side cannot
+// use going to the other (K4, N2). It answers whether any effect ran.
+func (st *step) graphTurns(live []*work) (bool, error) {
+	perItem := 3
+	if len(live) > 0 && live[0].adm.listed {
+		perItem = 2
+	}
+	liveMost, passMost := st.graphShares(perItem, st.awayDue())
+	if len(live) > liveMost {
+		live = live[:liveMost]
+	}
+	away, err := st.awayBatch(passMost)
+	if err != nil {
+		return false, err
+	}
+	var openedLive, openedAway []*work
+	for _, w := range live {
+		if !st.mayStart() {
+			break
+		}
+		if w.op == opImport && w.c == nil && !st.callsFit(2) {
+			// An import's claim is written only when its body and the
+			// parent after it fit: written and cut, it is a fresh claim
+			// that every attempt waits on until stale. The next step
+			// begins with this folder (the fifth review of #310, the slow
+			// lives).
+			st.cut = true
+			break
+		}
+		if err := st.open(w); errors.Is(err, errWait) {
+			w.waited = true
+		} else if err != nil {
+			return false, err
+		}
+		if w.opened && !w.terminal {
+			openedLive = append(openedLive, w)
+		}
+	}
+	for _, a := range away {
+		if !st.mayStart() {
+			break
+		}
+		if err := st.openAway(a); err != nil && !errors.Is(err, errWait) {
+			return false, err
+		}
+		if a.w != nil && a.w.opened && !a.w.terminal {
+			openedAway = append(openedAway, a.w)
+		}
+	}
+	if len(openedLive)+len(openedAway) > 0 || st.list == nil {
+		// The ancestry of this step, read after every claim write.
+		if err := st.listFolders(); err != nil {
+			return false, err
+		}
+	}
+	t := newTurns(len(openedAway) > 0, len(openedLive) > 0)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	side := func(n int, ws []*work) {
+		defer wg.Done()
+		defer t.leave(n)
+		defer st.e.recovered(&errs[n])
+		for _, w := range ws {
+			w.src = &turnSource{Source: st.src, t: t, side: n}
+			err := st.finish(w)
+			if errors.Is(err, errWait) {
+				w.waited = true
+				continue
+			}
+			if err != nil {
+				errs[n] = err
+				return
+			}
+		}
+	}
+	wg.Add(2)
+	go side(sidePass, openedAway)
+	go side(sideLive, openedLive)
+	wg.Wait()
+	st.passAdvance(away)
+	for _, err := range errs {
+		if err != nil {
+			return true, err
+		}
+	}
+	return len(openedLive)+len(openedAway) > 0 || len(away) > 0, nil
+}
+
+// awayItem is one entry of the pass, its claim found by its key.
+type awayItem struct {
+	key string
+	w   *work
+	// done: the entry needs nothing more of this pass.
+	done bool
+}
+
+// awayBatch is the next entries of the hourly pass, from sync.away.after,
+// when it is due (sync.away.started_at an hour ago or more, or a pass
+// unfinished).
+func (st *step) awayBatch(most int) ([]*awayItem, error) {
+	now := st.e.now()
+	due := st.awayDue()
+	st.mu.Lock()
+	a := st.sync.Away
+	var after string
+	if a != nil && a.After != awayDone {
+		after = a.After
+	}
+	st.mu.Unlock()
+	if !due {
+		return nil, nil
+	}
+	if err := st.alive(); err != nil {
+		return nil, err
+	}
+	page, err := st.e.cfg.Entries.ListEntries(st.ctx, st.partition(), mailboxes.KeyAway, after, most)
+	if err != nil {
+		return nil, err
+	}
+	st.mu.Lock()
+	if a == nil || a.After == awayDone {
+		st.sync.Away = &AwayPass{StartedAt: now}
+		st.dirty = true
+	}
+	if len(page) == 0 {
+		st.sync.Away.After = awayDone
+		st.dirty = true
+	}
+	st.mu.Unlock()
+	var out []*awayItem
+	for _, ent := range page {
+		out = append(out, &awayItem{key: ent.Key})
+	}
+	return out, nil
+}
+
+// awayDue says the hourly pass is due: its last began AwayEvery ago or
+// more, or it has not passed its last entry.
+func (st *step) awayDue() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	a := st.sync.Away
+	return a == nil || a.After != awayDone || st.e.now().Sub(a.StartedAt) >= AwayEvery
+}
+
+// openAway finds an away# entry's claim and writes its checking (both
+// slots carried, K5). An entry whose claim holds nothing for its copy is
+// deleted as read; one whose claim waits is left for the next pass.
+func (st *step) openAway(a *awayItem) error {
+	claimKey := inbox.KeySeen + strings.TrimPrefix(a.key, mailboxes.KeyAway)
+	c, err := st.claimByKey(claimKey)
+	if err != nil {
+		return err
+	}
+	if c == nil {
+		// The claim expired: the entry expires with it.
+		a.done = true
+		return nil
+	}
+	a.w = &work{o: c.Occurrence, op: opAway, pass: passAway}
+	if err := st.finishPersons(c); err != nil {
+		return errWait
+	}
+	if !claimHeld(c) {
+		ent, v, err := st.readAway(a.key)
+		if err != nil {
+			return err
+		}
+		// Only an entry naming the very copy whose claim ended (or one
+		// that does not open) is cleaned: one naming another copy may be
+		// a restore's, written before its claim goes back stored (F7);
+		// such an entry expires with its claim.
+		if ent != nil && (v == nil || v.Message == c.Message) {
+			if err := st.deleteAway(ent); err != nil {
+				return err
+			}
+		}
+		a.done, a.w.terminal = true, true
+		return nil
+	}
+	if c.State == mailboxes.ClaimStored && !st.awayCheckKept(a.key) {
+		// Looked at first, in the pass's turns, nothing written (awayLook).
+		a.w.c, a.w.look, a.w.awayKey = c, true, a.key
+		a.w.opened = true
+		return nil
+	}
+	st.forgetAwayCheck(a.key)
+	err = st.open(a.w)
+	if err == nil && a.w.terminal {
+		a.done = true
+	}
+	return err
+}
+
+// awayLook looks at a copy kept away before any write, in the pass's turns:
+// the entry read, then the message's evidence. One still there whose folder
+// this step reads included and live with a completed round has its watcher
+// handed off, the entry deleted at the version read once the step's end
+// write succeeds (L1, O1), as its check would; one still there otherwise
+// needs nothing written this hour, which is what its check would conclude,
+// its writes aside (the fifth review of #310: a copy whose handoff never
+// fit a slow step after its checking write, or whose folders a reset left
+// not live, was written checking and back stored every hour for ever).
+// One proved gone, or whose entry changed, is checked by the next step as
+// before, its checking write then the evidence read after it deciding: a
+// look never ends a copy.
+func (st *step) awayLook(w *work) error {
+	ent, a, err := st.readAway(w.awayKey)
+	if err != nil {
+		return err
+	}
+	if ent == nil || a == nil || a.Message != w.c.Message {
+		st.keepAwayCheck(w.awayKey)
+		return errWait
+	}
+	w.lookedAt = st.e.now()
+	ev, err := st.evidence(w, providers.Scope{Kind: st.kind, Folder: st.scopeFolder(w.o)}, w.o)
+	if err != nil {
+		return err
+	}
+	if st.gone(ev) {
+		st.keepAwayCheck(w.awayKey)
+		return errWait
+	}
+	if ev.Fact == providers.FactPresent {
+		handoff, err := st.liveFolder(w, ev.Parent)
+		if err != nil {
+			return err
+		}
+		if handoff {
+			st.mu.Lock()
+			st.handoffs = append(st.handoffs, ent)
+			st.mu.Unlock()
+		}
+	}
+	// No fact keeps the watcher too, as its check would.
+	w.terminal = true
+	return nil
+}
+
+// keepAwayCheck keeps, within KeepFor, that an away# entry's look found its
+// check owed, so the next step checks it with no look first.
+func (st *step) keepAwayCheck(key string) {
+	keepIn(st.e, &st.e.keptParents, st.id()+"\x00awaycheck\x00"+key, keptPlace{at: st.e.now()})
+}
+
+func (st *step) awayCheckKept(key string) bool {
+	st.e.mu.Lock()
+	defer st.e.mu.Unlock()
+	kp, ok := st.e.keptParents[st.id()+"\x00awaycheck\x00"+key]
+	return ok && st.e.now().Sub(kp.at) < KeepFor
+}
+
+func (st *step) forgetAwayCheck(key string) {
+	st.e.mu.Lock()
+	defer st.e.mu.Unlock()
+	delete(st.e.keptParents, st.id()+"\x00awaycheck\x00"+key)
+}
+
+// claimByKey reads the provider claim at key: List from just before it.
+func (st *step) claimByKey(key string) (*mailboxes.ProviderClaim, error) {
+	before := key[:len(key)-1] + string(key[len(key)-1]-1) + "~"
+	page, err := st.imp().List(st.ctx, st.box, "", before, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(page) == 0 || page[0].Key != key {
+		return nil, nil
+	}
+	return &page[0], nil
+}
+
+// passAdvance moves the pass's position past every entry of its batch up
+// to the first whose check did not end.
+func (st *step) passAdvance(items []*awayItem) {
+	if len(items) == 0 {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, a := range items {
+		if !a.done && (a.w == nil || !a.w.terminal) {
+			return
+		}
+		st.sync.Away.After = a.key
+		st.dirty = true
+	}
+}
+
+// The two sides of a Graph step's requests after its fixed calls.
+const (
+	sidePass = 0
+	sideLive = 1
+)
+
+// turns alternates the requests of the pass and of live work, the pass
+// first, one request at a time; a side with nothing left leaves its turns
+// to the other (K4, N2).
+type turns struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	turn   int
+	active [2]bool
+	busy   bool
+}
+
+func newTurns(pass, live bool) *turns {
+	t := &turns{active: [2]bool{pass, live}, turn: sidePass}
+	if !pass {
+		t.turn = sideLive
+	}
+	t.cond = sync.NewCond(&t.mu)
+	return t
+}
+
+func (t *turns) take(side int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for t.busy || (t.active[1-side] && t.turn != side) {
+		t.cond.Wait()
+	}
+	t.busy = true
+}
+
+func (t *turns) give(side int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.busy = false
+	if t.active[1-side] {
+		t.turn = 1 - side
+	}
+	t.cond.Broadcast()
+}
+
+// shared says the other side still takes turns: each request of this side
+// waits for one of the other's.
+func (t *turns) shared(side int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.active[1-side]
+}
+
+func (t *turns) leave(side int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.active[side] = false
+	t.turn = 1 - side
+	t.cond.Broadcast()
+}
+
+// turnSource is a step's Source as one side of turns uses it: each request
+// waits for that side's turn.
+type turnSource struct {
+	providers.Source
+	t    *turns
+	side int
+}
+
+func (s *turnSource) Evidence(ctx context.Context, sc providers.Scope, o []providers.Occurrence) ([]providers.Evidence, error) {
+	s.t.take(s.side)
+	defer s.t.give(s.side)
+	return s.Source.Evidence(ctx, sc, o)
+}
+
+// Parent reads a folder's parent in this side's turn (placeOf).
+func (s *turnSource) Parent(ctx context.Context, id string) (string, error) {
+	fw, ok := s.Source.(providers.FolderWalker)
+	if !ok {
+		return "", providers.ErrInvalid
+	}
+	s.t.take(s.side)
+	defer s.t.give(s.side)
+	return fw.Parent(ctx, id)
+}
+
+func (s *turnSource) Raw(ctx context.Context, o providers.Occurrence, buf []byte) (providers.Fetched, error) {
+	s.t.take(s.side)
+	defer s.t.give(s.side)
+	return s.Source.Raw(ctx, o, buf)
+}

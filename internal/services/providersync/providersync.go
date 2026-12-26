@@ -27,6 +27,7 @@ import (
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
 )
 
 // The poller's times (ADR 0042, "The poller").
@@ -202,6 +203,13 @@ type UnitStart struct {
 	Digest    string    `json:"digest"`
 	Nonce     string    `json:"nonce"`
 	StartedAt time.Time `json:"started_at"`
+	// After is, for a Graph page's unit, where the reading its decisions
+	// come from moves the folder's cursor (its next link, or its head's
+	// with AfterDone): a page read again with the same changes resumes the
+	// unit and moves to this link, never to the newer reading's, which is
+	// past what happened between (the sixth review, U10).
+	After     string `json:"after,omitempty"`
+	AfterDone bool   `json:"after_done,omitempty"`
 }
 
 // Resync is a reset's own enumeration (ADR 0042, "Resets"): its baseline,
@@ -294,16 +302,54 @@ func (f *FolderState) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ImportCounts is the history import's count (choice 10): what it
-// examined, stored and skipped, the bytes, when it began, and the bound
-// that stopped it ("" while none did).
+// ImportCounts is the history import (choice 10): the history copied and
+// its bytes, when it began, the bound that stopped it ("" while none did),
+// and its result once it ended. Stored and Bytes, with SyncState's
+// TooLarge and TooComplex, are a running estimate of what the claims
+// contribute (mailboxes.ClaimCounts, the one durable truth: the third
+// review of #310, the counts' ruling), for the person's screen and the
+// history bounds. Each step adds what its own claim writes changed, after
+// each write succeeded, in its end write, and a walk of the claims (Tally)
+// replaces it. Result is the walk taken when the import ended, frozen: the
+// person is shown it (SyncView), so claims that expire later (an excluded
+// one after SeenFor) never make what they were told shrink.
 type ImportCounts struct {
-	Examined   int       `json:"examined"`
+	Stored     int           `json:"stored"`
+	Bytes      int64         `json:"bytes"`
+	StartedAt  time.Time     `json:"started_at"`
+	StoppedWhy string        `json:"stopped_why,omitempty"`
+	Result     *ImportResult `json:"result,omitempty"`
+}
+
+// ImportResult is what the claims counted when the import ended, as of
+// the last walk completed within ResultFor of At, when it was first taken.
+type ImportResult struct {
 	Stored     int       `json:"stored"`
-	Skipped    int       `json:"skipped"`
 	Bytes      int64     `json:"bytes"`
+	TooLarge   int       `json:"too_large,omitempty"`
+	TooComplex int       `json:"too_complex,omitempty"`
+	At         time.Time `json:"at"`
+}
+
+// Tally is a walk of the mailbox's claims under way, in key order, a few
+// pages a step, with no body read: the last key it read, and what the
+// claims it read contribute. A claim write a step makes behind After is
+// added to it as to the estimate; one ahead of it the walk reads.
+type Tally struct {
+	After      string    `json:"after,omitempty"`
 	StartedAt  time.Time `json:"started_at"`
-	StoppedWhy string    `json:"stopped_why,omitempty"`
+	Stored     int       `json:"stored,omitempty"`
+	Bytes      int64     `json:"bytes,omitempty"`
+	TooLarge   int       `json:"too_large,omitempty"`
+	TooComplex int       `json:"too_complex,omitempty"`
+}
+
+func (t *Tally) counts() mailboxes.ClaimCounts {
+	return mailboxes.ClaimCounts{Stored: t.Stored, Bytes: t.Bytes, TooLarge: t.TooLarge, TooComplex: t.TooComplex}
+}
+
+func (t *Tally) add(d mailboxes.ClaimCounts) {
+	t.Stored, t.Bytes, t.TooLarge, t.TooComplex = t.Stored+d.Stored, t.Bytes+d.Bytes, t.TooLarge+d.TooLarge, t.TooComplex+d.TooComplex
 }
 
 // The bounds that stop a history import.
@@ -346,6 +392,16 @@ type SyncState struct {
 	TooComplex     int  `json:"too_complex,omitempty"`
 	PartialFolders bool `json:"partial_folders,omitempty"`
 	CaughtUp       bool `json:"caught_up,omitempty"`
+	// Tally is a walk of the claims under way (ImportCounts); TalliedAt
+	// when the last one ended.
+	Tally     *Tally    `json:"tally,omitempty"`
+	TalliedAt time.Time `json:"tallied_at,omitzero"`
+	// Rebuild says the state was made again after it was lost (G4) and
+	// its reset is still owed: written in the same write as the state made
+	// again (Gmail's new baseline in it), cleared only by the write that
+	// starts the reset, so a cut between the two never loses the reset
+	// (the review of #310, F3).
+	Rebuild bool `json:"rebuild,omitempty"`
 }
 
 // FolderCursor is a folder's cursor entry (KeyFold + its HMAC), sealed
@@ -361,6 +417,11 @@ type FolderCursor struct {
 	Role     string `json:"role,omitempty"`
 	Delta    string `json:"delta,omitempty"`
 	Backfill string `json:"backfill,omitempty"`
+	// Round says an add-only round is under way over a live position kept
+	// (Delta): its snapshot is paged in Backfill, and its own delta link
+	// is thrown away at its end, so what the old delta served and a unit
+	// had not yet decided is served again by it (the sixth review's U11).
+	Round bool `json:"round,omitempty"`
 	// IMAP: the folder's name, its UIDVALIDITY, the baseline UIDNEXT (the
 	// live stream from it, the backfill below), the UIDNEXT read up to, the
 	// HIGHESTMODSEQ, when a complete LIST first missed it, and when its
@@ -379,9 +440,49 @@ type FolderCursor struct {
 	// epoch whole under the same admission rule, which an unfinished
 	// backfill of the old epoch is part of. Graph's backfill is the
 	// folder's first round (Backfill below), done once Complete.
-	Backlog      uint32     `json:"backlog,omitempty"`
-	BackfillDone bool       `json:"backfill_done,omitempty"`
-	Unit         *UnitStart `json:"unit,omitempty"`
+	Backlog      uint32 `json:"backlog,omitempty"`
+	BackfillDone bool   `json:"backfill_done,omitempty"`
+	// EnumBegan is when the epoch's enumeration began, EnumRetention the
+	// retention then: what every page of it admitted (oldEpoch, the fifth
+	// review of #310, S1).
+	EnumBegan     time.Time `json:"enum_began,omitzero"`
+	EnumRetention int       `json:"enum_retention,omitempty"`
+	// Reset says the epoch's enumeration is a reset's: it copies again
+	// what the reset's reconciliation deletes, admitted by date alone,
+	// never stopped by the history bounds (T36).
+	Reset bool       `json:"reset,omitempty"`
+	Unit  *UnitStart `json:"unit,omitempty"`
+	// PresenceAfter is where an IMAP presence pass cut by time resumes,
+	// and MissingAfter a vanished folder's walk of its claims, MissingHeld
+	// whether that walk has met a held claim: a folder is dropped only
+	// after a whole walk met none (F9).
+	PresenceAfter string `json:"presence_after,omitempty"`
+	MissingAfter  string `json:"missing_after,omitempty"`
+	MissingHeld   bool   `json:"missing_held,omitempty"`
+	// GoneIn is, on a Graph folder marked gone, the nonce of the
+	// reconciliation the mark was written for: a marked folder whose
+	// reconciliation is not the one running (a cut between the mark and
+	// the write that starts it) starts it again (F3).
+	GoneIn string `json:"gone_in,omitempty"`
+	// RoundOwed says a Graph round was read again from its first page
+	// over a unit an earlier attempt had begun (its end write lost): the
+	// new snapshot's delta begins after what happened between, so the
+	// round's end owes a reconciliation of the claims (D1).
+	RoundOwed bool `json:"round_owed,omitempty"`
+	// PassedOver is when a unit of this folder last passed over an
+	// addition for its place (the folder's, or the message's parent's,
+	// read then): the folder that a listing begun after it finds included
+	// gets its add-only round, whatever discovery's flags said meanwhile,
+	// and the round clears it (D40, the sixth review's U2).
+	PassedOver time.Time `json:"passed_over,omitzero"`
+	// ResetIn is, on a Graph folder whose position a reset blanked, the
+	// nonce of the reconciliation that reset owes, written with the blank
+	// and cleared once that reconciliation has completed (G4).
+	ResetIn string `json:"reset_in,omitempty"`
+	// OwedAt is when the debt GoneIn or ResetIn names was written: a
+	// reconciliation running is adopted for it only if it began after,
+	// by more than ClockSkew (the third review of #310, H3).
+	OwedAt time.Time `json:"owed_at,omitzero"`
 }
 
 // Complete says a Graph cursor holds a completed round of folder: a delta
@@ -419,6 +520,12 @@ type Schedule struct {
 	Failures     int                   `json:"failures,omitempty"`
 	LastOK       time.Time             `json:"last_ok,omitzero"`
 	LastOutcome  providers.Outcome     `json:"last_outcome,omitempty"`
+	// Streak is how many polls in a row ended with LastOutcome: the
+	// thresholds of three count one outcome, never a mix (F14), under one
+	// authorisation, Auth (mailboxes.AuthOf then): a reconnection begins
+	// again (the sixth review, U5; the seventh, V3).
+	Streak int    `json:"streak,omitempty"`
+	Auth   string `json:"auth,omitempty"`
 }
 
 // hexOf says v is lowercase hex of n bytes.
@@ -428,7 +535,8 @@ func hexOf(v string, n int) bool {
 }
 
 func (u *UnitStart) check() bool {
-	return u == nil || (hexOf(u.ID, 32) && hexOf(u.Digest, 32) && hexOf(u.Nonce, 16) && !u.StartedAt.IsZero())
+	return u == nil || (hexOf(u.ID, 32) && hexOf(u.Digest, 32) && hexOf(u.Nonce, 16) && !u.StartedAt.IsZero() &&
+		(u.After == "" || (providers.Position{Link: u.After}).Check(contracts.MailboxOutlook) == nil) && (u.After != "" || !u.AfterDone))
 }
 
 // keyShape is a key sync resumes after: empty, or printable ASCII without a
@@ -467,7 +575,8 @@ func (s *SyncState) Check() error {
 	ok := s.V == 1 && s.positionsOf() && (s.Kind != contracts.MailboxGmail || len(s.Folders) == 0) && slices.Contains([]Phase{PhaseImporting, PhaseSyncing, PhaseResyncing}, s.Phase) &&
 		(s.PhaseBefore == "" || s.PhaseBefore == PhaseImporting || s.PhaseBefore == PhaseSyncing) &&
 		s.Unit.check() && len(s.Folders) <= providers.MaxFolders && s.NextFolder >= 0 && s.NextFolder <= len(s.Folders) &&
-		s.Import.Examined >= 0 && s.Import.Stored >= 0 && s.Import.Skipped >= 0 && s.Import.Bytes >= 0 &&
+		s.Import.Stored >= 0 && s.Import.Bytes >= 0 &&
+		(s.Import.Result == nil || s.Import.Result.Stored >= 0 && s.Import.Result.Bytes >= 0 && s.Import.Result.TooLarge >= 0 && s.Import.Result.TooComplex >= 0) &&
 		slices.Contains([]string{"", StoppedMessages, StoppedBytes, StoppedTime}, s.Import.StoppedWhy) && s.TooLarge >= 0 && s.TooComplex >= 0
 	if s.Reconcile != nil {
 		ok = ok && hexOf(s.Reconcile.Nonce, 16) && !s.Reconcile.StartedAt.IsZero() && keyShape(s.Reconcile.After)
@@ -477,6 +586,9 @@ func (s *SyncState) Check() error {
 	}
 	if s.Resync != nil {
 		ok = ok && !s.Resync.StartedAt.IsZero()
+	}
+	if t := s.Tally; t != nil {
+		ok = ok && !t.StartedAt.IsZero() && keyShape(t.After) && t.Stored >= 0 && t.Bytes >= 0 && t.TooLarge >= 0 && t.TooComplex >= 0
 	}
 	seen := map[string]bool{}
 	for _, f := range s.Folders {
@@ -499,10 +611,13 @@ func (c *FolderCursor) Check() error {
 	if graph {
 		ok = ok && (providers.Position{Link: c.Delta}).Check(contracts.MailboxOutlook) == nil &&
 			(providers.Position{Link: c.Backfill}).Check(contracts.MailboxOutlook) == nil &&
-			(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: c.FolderID}).Check() == nil && !c.BackfillDone
+			(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: c.FolderID}).Check() == nil && !c.BackfillDone && !c.Reset &&
+			(c.GoneIn == "" || (c.Role == "gone" && hexOf(c.GoneIn, 16))) && (c.ResetIn == "" || hexOf(c.ResetIn, 16)) &&
+			c.PresenceAfter == "" && c.MissingAfter == "" && !c.MissingHeld
 	} else {
 		ok = ok && (providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: c.Name, UIDValidity: c.UIDValidity, UID: 1}).Check() == nil &&
-			c.UIDNext >= c.BaselineUIDNext && c.Backlog <= c.BaselineUIDNext
+			c.UIDNext >= c.BaselineUIDNext && c.Backlog <= c.BaselineUIDNext && c.GoneIn == "" && c.ResetIn == "" &&
+			keyShape(c.PresenceAfter) && keyShape(c.MissingAfter)
 	}
 	if !ok {
 		return ErrCodec
@@ -520,8 +635,8 @@ func (a *Away) Check() error {
 
 // Check says whether s is a schedule its codec writes.
 func (s *Schedule) Check() error {
-	ok := s.V == 1 && s.Kind.FromProvider() && !s.NextDue.IsZero() && s.Failures >= 0 &&
-		(s.LastOutcome == "" || slices.Contains(providers.Outcomes, s.LastOutcome))
+	ok := s.V == 1 && s.Kind.FromProvider() && !s.NextDue.IsZero() && s.Failures >= 0 && s.Streak >= 0 &&
+		(s.LastOutcome == "" || slices.Contains(providers.Outcomes, s.LastOutcome)) && keyShape(s.Auth) && len(s.Auth) <= 64
 	if s.Lease != nil {
 		ok = ok && s.Lease.Holder != "" && len(s.Lease.Holder) <= 64 && !s.Lease.Until.IsZero()
 	}

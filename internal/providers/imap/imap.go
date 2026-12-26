@@ -160,9 +160,18 @@ func (a *Adapter) Open(ctx context.Context, c providers.Credential, b providers.
 			a.mu.Unlock()
 		}
 	}
-	s, err := a.connect(ctx, c.IMAP, b)
+	// Opening the session, its dial, greeting and login, has one call's
+	// bound (providers.CallTimeout, the sixth review's U1), so a step has
+	// room for its session and one call more.
+	octx, cancel := providers.CallContext(ctx, a.timeout)
+	s, err := a.connect(octx, c.IMAP, b)
+	timedOut := providers.TimedOut(octx)
+	cancel()
 	if err != nil {
 		release(held)()
+		if timedOut {
+			return nil, providers.ErrTimeout
+		}
 		return nil, err
 	}
 	s.opening = ctx

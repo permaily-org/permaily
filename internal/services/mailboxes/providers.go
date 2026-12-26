@@ -10,6 +10,10 @@ package mailboxes
 // until pull request 1 adds its column.
 
 import (
+	"encoding/hex"
+
+	"crypto/rand"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -221,8 +225,10 @@ func (c *ProviderClaim) Allows(w ClaimWrite) error {
 	if c.Deleted {
 		return ErrTransition // the person's deletion holds until the claim expires
 	}
-	if w.To == ClaimExcluded && !slices.Contains([]string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}, w.ExcludedWhy) ||
-		w.To != ClaimExcluded && w.ExcludedWhy != "" {
+	reasons := []string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}
+	if w.To == ClaimExcluded && !slices.Contains(reasons, w.ExcludedWhy) ||
+		w.To != ClaimExcluded && w.ExcludedWhy != "" ||
+		w.Refused != "" && (w.To != ClaimDeleting || c.State != ClaimImporting || !contentReason(w.Refused)) {
 		return ErrTransition
 	}
 	ok := false
@@ -257,6 +263,9 @@ func (c *ProviderClaim) Rejection(to ClaimState, why string) (ClaimWrite, error)
 	w := ClaimWrite{To: to, ExcludedWhy: why}
 	if c.Acquired == AcquiredStale {
 		w = ClaimWrite{To: ClaimDeleting}
+		if to == ClaimExcluded && contentReason(why) {
+			w.Refused = why
+		}
 		if to == ClaimExcluded && !slices.Contains([]string{ExcludedPlace, ExcludedTooLarge, ExcludedTooComplex}, why) || to == ClaimGone && why != "" {
 			return ClaimWrite{}, ErrTransition
 		}
@@ -309,12 +318,105 @@ type ProviderClaim struct {
 	// the engine asks the provider nothing about it; Allows refuses every
 	// write; Terminal is true.
 	Deleted bool
+	// Origin and Date are what the poller stored of the message (G8): its
+	// origin (OriginLive or OriginHistory; a claim made by the live stream
+	// holds OriginLive from its first write) and its provider date; written
+	// when the claim is made or taken over (ClaimAs) and at its mark
+	// (ImportMessage), kept through every transition. Empty in a claim
+	// written before they were.
+	Origin string
+	Date   time.Time
+	// Kept says an old IMAP epoch's copy that a reset could not judge stays
+	// until its retention or the person's delete, checked by nothing (G2;
+	// Retain).
+	Kept bool
+	// Size is the length of the copy the import's mark stored, kept through
+	// every transition; zero before it, and for a copy marked stored by
+	// another path (Keep, a person's delete), whose size the writer does
+	// not know.
+	Size int64
+	// Refused is the content reason (too large, too complex) an import of
+	// this message was refused for: written by a stale takeover's
+	// Rejection, and kept by a takeover of a claim refused so (the fourth
+	// review of #310, R6); kept through every transition, cleared only by
+	// the stored mark. It counts only in excluded, deleting and gone, so an
+	// open import does not count it (Counts).
+	Refused string
 	// Acquired is what Claim found and did; empty from Read and List.
 	Acquired Acquisition
+	// Replaced is what the claim a takeover overwrote (AcquiredFresh)
+	// contributed to the totals (Counts); zero otherwise, and from Read
+	// and List.
+	Replaced ClaimCounts
 	// sealed is the claim's value as read, whose members a later release
 	// wrote are kept through the service's writes of it (inbox.SeenEntry's
 	// Kept).
 	sealed inbox.SeenEntry
+}
+
+// ClaimCounts is what claims contribute to their mailbox's totals, the
+// one durable truth of its counts (ADR 0042, the third review of #310, the
+// counts' ruling): history copied (Stored, its Bytes), and messages that
+// could not be copied (TooLarge, TooComplex).
+type ClaimCounts struct {
+	Stored     int
+	Bytes      int64
+	TooLarge   int
+	TooComplex int
+}
+
+// Add is c and d together.
+func (c ClaimCounts) Add(d ClaimCounts) ClaimCounts {
+	return ClaimCounts{c.Stored + d.Stored, c.Bytes + d.Bytes, c.TooLarge + d.TooLarge, c.TooComplex + d.TooComplex}
+}
+
+// Less is c without d.
+func (c ClaimCounts) Less(d ClaimCounts) ClaimCounts {
+	return ClaimCounts{c.Stored - d.Stored, c.Bytes - d.Bytes, c.TooLarge - d.TooLarge, c.TooComplex - d.TooComplex}
+}
+
+// Counts is what c contributes, from what its own writes hold: a history
+// copy its mark stored (whatever became of it since: checked, deleted by
+// the provider or the person), or an exclusion as too large or too
+// complex. Nothing is read but the claim.
+func (c *ProviderClaim) Counts() ClaimCounts {
+	var n ClaimCounts
+	if c.Origin == OriginHistory && c.Size > 0 {
+		n.Stored, n.Bytes = 1, c.Size
+	}
+	if c.State == ClaimExcluded || c.State == ClaimDeleting || c.State == ClaimGone {
+		switch c.refusedFor() {
+		case ExcludedTooLarge:
+			n.TooLarge = 1
+		case ExcludedTooComplex:
+			n.TooComplex = 1
+		}
+	}
+	return n
+}
+
+// markStored makes an importing claim stored (the import's mark, Keep, a
+// takeover finding the person's delete). Its refusal's reason goes when it
+// is written: inbox.SealSeen drops it from every stored claim, the person's
+// delete's included, and putClaim reads it back (the fifth review of #310,
+// S4).
+func (c *ProviderClaim) markStored(checkedIn string) {
+	c.State, c.ExcludedWhy, c.CheckedIn, c.ReconciledIn = ClaimStored, "", checkedIn, ""
+}
+
+// contentReason says why is a refusal for the message's bytes, which do
+// not change: too large or too complex.
+func contentReason(why string) bool {
+	return why == ExcludedTooLarge || why == ExcludedTooComplex
+}
+
+// refusedFor is the content reason the claim holds: an exclusion's own, or
+// the one an earlier refusal left (Refused).
+func (c *ProviderClaim) refusedFor() string {
+	if c.State == ClaimExcluded && contentReason(c.ExcludedWhy) {
+		return c.ExcludedWhy
+	}
+	return c.Refused
 }
 
 // Terminal says the claim's effect is done (ADR 0042, "Units and
@@ -330,8 +432,11 @@ func (c *ProviderClaim) Terminal() bool {
 // checking write and its return to stored with the same message; both
 // carried by the hourly away check's; every other write clears them).
 type ClaimWrite struct {
-	To           ClaimState
-	ExcludedWhy  string
+	To          ClaimState
+	ExcludedWhy string
+	// Refused is set only by a stale takeover's Rejection, on its write
+	// to deleting: why the import was refused (ProviderClaim.Refused).
+	Refused      string
 	CheckedAt    time.Time
 	CheckedIn    string
 	ReconciledIn string
@@ -342,8 +447,11 @@ type ClaimWrite struct {
 type ImportMessage struct {
 	// Raw is the message's bytes, in the import's reservation.
 	Raw []byte
-	// Origin is OriginLive or OriginHistory.
+	// Origin is OriginLive or OriginHistory; Date the provider's date of
+	// the message, when the poller knows it. Both are written in the
+	// claim's mark (G8).
 	Origin string
+	Date   time.Time
 	// CheckedIn is the unit's nonce, carried by the claim's terminal write
 	// (stored, or excluded too_complex).
 	CheckedIn string
@@ -375,6 +483,16 @@ type Importer interface {
 	// terminal. Its lifetime is the copy's expiry plus a day (an excluded
 	// one: SeenFor). The cleanup an acquisition owes is Allows'.
 	Claim(ctx context.Context, b ProviderBox, o providers.Occurrence) (*ProviderClaim, error)
+	// ClaimAs is Claim writing what the poller knows of the message when it
+	// claims it (G8): origin ("" when not known yet) and the provider's date
+	// (zero when not known), into a claim it makes or takes over from gone
+	// or excluded; a stale takeover keeps what its first writer wrote,
+	// filling only what was empty.
+	ClaimAs(ctx context.Context, b ProviderBox, o providers.Occurrence, origin string, date time.Time) (*ProviderClaim, error)
+	// Retain marks a stored claim Kept (G2): an old IMAP epoch's copy that
+	// stays, checked by nothing, until its retention or the person's
+	// delete; at c.Version, ErrTransition for a claim not stored.
+	Retain(ctx context.Context, b ProviderBox, c *ProviderClaim) error
 	// Read reads the claim of o as it is, without writing:
 	// store.ErrNotFound when there is none.
 	Read(ctx context.Context, b ProviderBox, o providers.Occurrence) (*ProviderClaim, error)
@@ -400,19 +518,39 @@ type Importer interface {
 	//
 	// When the preflight refuses m, Import writes c.Rejection(ClaimExcluded,
 	// ExcludedTooComplex) with m.CheckedIn: excluded (terminal) for a claim
-	// acquired new or fresh; for a stale takeover deleting, then Finish,
-	// and only once Finish has removed the earlier writer's parts does it
-	// return ErrTooComplex. When Finish fails, it returns Finish's error:
+	// acquired new or fresh; a stale takeover over an earlier writer's
+	// published copy is kept (Keep: stored over that copy); any other stale
+	// takeover is written deleting, then Finish, and only once Finish has
+	// removed the earlier writer's parts does it return ErrTooComplex (and
+	// ErrTooComplex after a Keep too, c then ClaimStored). When Finish fails, it returns Finish's error:
 	// the claim is deleting, its finish owed to whoever finds it stale
 	// (HeldDeleting), never terminal over a readable item. The engine ends
 	// Raw's ErrTooLarge (ExcludedTooLarge) and ErrNotFound (ClaimGone) the
 	// same way, with Rejection, Transit and, for deleting, Finish.
 	Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m ImportMessage) error
+	// Keep ends a stale importing takeover (c ClaimImporting, acquired
+	// AcquiredStale, at c.Version) whose message was refused for a reason
+	// that is no evidence it is gone: too large, too complex, unreadable,
+	// its date, a place that is not evidence (the review of #310, F1). When
+	// the earlier writer's item is there (every part and the item written,
+	// no deletion mark), the copy stands: the claim is marked ClaimStored
+	// over it with checkedIn, and Keep answers true; later evidence may
+	// still remove it. Otherwise it writes nothing and answers false, and
+	// the claim is ended by its Rejection (deleting, then Finish, which
+	// removes the staged parts). A mark that meets another version is
+	// ErrMarkLost; a claim that is not such a takeover ErrTransition.
+	Keep(ctx context.Context, b ProviderBox, c *ProviderClaim, checkedIn string) (bool, error)
 	// Finish ends a deletion committed at ClaimDeleting: inbox's Delete
 	// (the mark first, then the raw object, the item, txt#, confirm# and
 	// dec#), then the claim written ClaimGone at its deleting version,
 	// never deleted (H2). Asked again, it finishes what a stopped one left.
 	Finish(ctx context.Context, b ProviderBox, c *ProviderClaim) error
+	// FinishIn is Finish whose gone write carries the proof of the pass
+	// that decided the deletion: checkedIn a unit's nonce, reconciledIn a
+	// reconciliation's, so that pass's replay after a cut asks nothing more
+	// about the message (the review of #310's flake, T155). Empty slots are
+	// Finish's.
+	FinishIn(ctx context.Context, b ProviderBox, c *ProviderClaim, checkedIn, reconciledIn string) error
 }
 
 // GrantState is a grant's state.
@@ -448,6 +586,12 @@ type Grant struct {
 	// Reconnects are when it was connected again, the last
 	// contracts.MaxReconnects within contracts.MaxReconnectsPeriod.
 	Reconnects []time.Time
+	// AuthID names the authorisation: 16 random bytes in hex, drawn by
+	// each connection and reconnection, kept by a refresh's rotation, so
+	// two connections in one instant are told apart (what a refusal, a
+	// held token and a streak count against; the seventh review, V3).
+	// Empty in a grant written before it: GrantedAt names it then.
+	AuthID string
 	// Version is the entry's.
 	Version uint64
 }
@@ -498,7 +642,8 @@ var errGrant = errors.New("mailboxes: a grant outside its shape")
 // eight scopes; the broken fields set exactly while broken; at most
 // contracts.MaxReconnects reconnections.
 func (g *Grant) Check() error {
-	if !g.Kind.FromProvider() || g.Subject.Kind != g.Kind || g.Subject.Check() != nil || g.GrantedAt.IsZero() || len(g.Scopes) > 8 || len(g.Reconnects) > contracts.MaxReconnects {
+	if !g.Kind.FromProvider() || g.Subject.Kind != g.Kind || g.Subject.Check() != nil || g.GrantedAt.IsZero() || len(g.Scopes) > 8 || len(g.Reconnects) > contracts.MaxReconnects ||
+		g.AuthID != "" && !lowerHex(g.AuthID, 32) {
 		return errGrant
 	}
 	for _, s := range g.Scopes {
@@ -559,6 +704,7 @@ type grantDoc struct {
 	BrokenWhy    string                `json:"broken_why,omitempty"`
 	Noticed      bool                  `json:"noticed,omitempty"`
 	Reconnects   []time.Time           `json:"reconnects,omitempty"`
+	AuthID       string                `json:"auth_id,omitempty"`
 }
 
 type grantIMAP struct {
@@ -577,7 +723,7 @@ func MarshalGrant(g *Grant) ([]byte, error) {
 	d := grantDoc{
 		V: 1, Provider: g.Kind, Subject: g.Subject.Canonical(), RefreshToken: g.RefreshToken.Reveal(), Scopes: g.Scopes,
 		GrantedAt: g.GrantedAt.UTC(), State: g.State, BrokenAt: g.BrokenAt.UTC(), BreakID: g.BreakID, BrokenWhy: g.BrokenWhy,
-		Noticed: g.Noticed, Reconnects: g.Reconnects,
+		Noticed: g.Noticed, Reconnects: g.Reconnects, AuthID: g.AuthID,
 	}
 	if d.Scopes == nil {
 		d.Scopes = []string{}
@@ -612,7 +758,7 @@ func UnmarshalGrant(data []byte) (*Grant, error) {
 	g := &Grant{
 		Kind: d.Provider, Subject: subject, RefreshToken: providers.NewSecret(d.RefreshToken), Scopes: d.Scopes,
 		GrantedAt: d.GrantedAt, State: d.State, BrokenAt: d.BrokenAt, BreakID: d.BreakID, BrokenWhy: d.BrokenWhy,
-		Noticed: d.Noticed, Reconnects: d.Reconnects,
+		Noticed: d.Noticed, Reconnects: d.Reconnects, AuthID: d.AuthID,
 	}
 	if d.IMAP != nil {
 		g.IMAP = &providers.IMAPAccount{Host: d.IMAP.Host, Username: d.IMAP.Username, AppPassword: providers.NewSecret(d.IMAP.AppPassword)}
@@ -694,4 +840,33 @@ type Scheduler interface {
 	// Unschedule deletes the mailbox's schedule entry; its due minutes
 	// expire.
 	Unschedule(ctx context.Context, mailbox string) error
+}
+
+// lowerHex says v is n lowercase hexadecimal characters.
+func lowerHex(v string, n int) bool {
+	if len(v) != n {
+		return false
+	}
+	for i := range len(v) {
+		if c := v[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// NewAuthID draws a new authorisation's id (Grant.AuthID).
+func NewAuthID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b) // crypto/rand does not fail
+	return hex.EncodeToString(b)
+}
+
+// AuthOf names g's authorisation: its AuthID, or its GrantedAt in a grant
+// written before AuthID.
+func AuthOf(g *Grant) string {
+	if g.AuthID != "" {
+		return g.AuthID
+	}
+	return g.GrantedAt.UTC().Format(time.RFC3339Nano)
 }

@@ -383,3 +383,52 @@ func TestTheSmallFakes(t *testing.T) {
 		t.Fatalf("%+v", asked)
 	}
 }
+
+// Revalidate gives one IMAP folder a greater UIDVALIDITY, its messages
+// renumbered, the others unchanged; ExpireFolder makes one Graph folder's
+// delta tokens unknown, the others' kept.
+func TestTheFakesOneFolderResets(t *testing.T) {
+	ctx := context.Background()
+	t.Run("imap", func(t *testing.T) {
+		f := NewFake(t, contracts.MailboxIMAP)
+		f.AddFolder("Other", "")
+		f.Add(t, Message(1), at)
+		f.AddTo("Other", Message(2), at)
+		s := open(t, f)
+		inbox, _ := s.Baseline(ctx, f.Scope())
+		other, _ := s.Baseline(ctx, providers.Scope{Kind: contracts.MailboxIMAP, Folder: "Other"})
+		f.Revalidate("INBOX")
+		if b, _ := s.Baseline(ctx, f.Scope()); b.UIDValidity <= inbox.UIDValidity {
+			t.Fatalf("INBOX's epoch %d, was %d", b.UIDValidity, inbox.UIDValidity)
+		}
+		if b, _ := s.Baseline(ctx, providers.Scope{Kind: contracts.MailboxIMAP, Folder: "Other"}); b.UIDValidity != other.UIDValidity {
+			t.Fatal("another folder's epoch changed")
+		}
+	})
+	t.Run("graph", func(t *testing.T) {
+		f := NewFake(t, contracts.MailboxOutlook)
+		x := f.AddFolder("", "")
+		s := open(t, f)
+		head := func(folder string) providers.Position {
+			t.Helper()
+			for from := (providers.Position{}); ; {
+				p, err := s.Enumerate(ctx, providers.EnumerateRequest{Scope: providers.Scope{Kind: contracts.MailboxOutlook, Folder: folder}, From: from, Limit: 10})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if p.Done {
+					return p.Head
+				}
+				from = p.Next
+			}
+		}
+		inbox, other := head(GraphInbox), head(x)
+		f.ExpireFolder(x)
+		if _, err := s.Live(ctx, providers.LiveRequest{Scope: providers.Scope{Kind: contracts.MailboxOutlook, Folder: x}, From: other, Limit: 10}); !errors.Is(err, providers.ErrReset) {
+			t.Fatalf("the expired folder's delta: %v", err)
+		}
+		if _, err := s.Live(ctx, providers.LiveRequest{Scope: providers.Scope{Kind: contracts.MailboxOutlook, Folder: GraphInbox}, From: inbox, Limit: 10}); err != nil {
+			t.Fatalf("another folder's delta: %v", err)
+		}
+	})
+}

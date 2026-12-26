@@ -63,6 +63,8 @@ type session struct {
 	busy   bool
 	closed bool
 	once   sync.Once
+	// parent is the running call's own context, before its bound.
+	parent context.Context
 
 	// The session's own memory: its listing, and the folder examined last.
 	list     *providers.FolderList
@@ -85,11 +87,25 @@ func (s *session) charge(ctx context.Context) error {
 // failure (a bound, a timeout, a refused command, the host gone), or the
 // host gone.
 func (s *session) fault(ctx context.Context, err error) error {
+	s.mu.Lock()
+	parent := s.parent
+	s.mu.Unlock()
 	if ctx.Err() != nil {
+		if providers.TimedOut(ctx) {
+			// The call's own bound, which ended it before its caller's
+			// context did.
+			return providers.ErrTimeout
+		}
 		return ctx.Err()
 	}
 	if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
-		// The connection's deadline was the call's, and met it first.
+		// The connection's deadline was the call's, and met it first: the
+		// call's own bound only when its deadline is earlier than its
+		// caller's, decided by the deadlines, not by which timer has run
+		// (a connection's deadline is met an instant before either).
+		if parent != nil && providers.OwnBound(parent, ctx) {
+			return providers.ErrTimeout
+		}
 		return context.DeadlineExceeded
 	}
 	if f := s.w.failed(); f != nil {
@@ -127,7 +143,7 @@ func (s *session) logout(ctx context.Context) {
 	if s.w.failed() != nil || ctx.Err() != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.a.timeout)
+	ctx, cancel := providers.CallContext(context.WithoutCancel(ctx), s.a.timeout)
 	defer cancel()
 	if err := s.charge(ctx); err != nil {
 		return
@@ -146,24 +162,28 @@ func (s *session) live() bool {
 }
 
 // call admits one call: the session open and its opening context alive,
-// no other call running, the call's context alive. The call's context
-// ending inside it closes the session; done ends the call.
-func (s *session) call(ctx context.Context) (func(), error) {
+// no other call running, the call's context alive. The call, all its
+// commands, is bounded by the adapter's timeout (providers.CallTimeout,
+// R3): a call of several commands at a slow server's pace ends as a
+// timeout, never one that runs past its step's time unbounded (the sixth
+// review, U1). The call's context ending inside it closes the session;
+// done ends the call.
+func (s *session) call(parent context.Context) (context.Context, func(), error) {
 	if s.opening != nil && s.opening.Err() != nil {
 		// The step ended: the session ends now, whether or not the
 		// opening context's own goroutine has ended it yet.
 		err := s.opening.Err()
 		s.end(err)
-		return nil, err
+		return parent, nil, err
 	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return nil, providers.ErrClosed
+		return parent, nil, providers.ErrClosed
 	}
 	if s.busy {
 		s.mu.Unlock()
-		return nil, providers.ErrInvalid
+		return parent, nil, providers.ErrInvalid
 	}
 	s.busy = true
 	s.mu.Unlock()
@@ -172,21 +192,29 @@ func (s *session) call(ctx context.Context) (func(), error) {
 		s.busy = false
 		s.mu.Unlock()
 	}
-	if err := ctx.Err(); err != nil {
+	if err := parent.Err(); err != nil {
 		idle()
-		return nil, err
+		return parent, nil, err
 	}
 	if err := s.w.failed(); err != nil {
 		idle()
-		return nil, s.fault(ctx, err)
+		return parent, nil, s.fault(parent, err)
 	}
+	ctx, cancel := providers.CallContext(parent, s.a.timeout)
+	s.mu.Lock()
+	s.parent = parent
+	s.mu.Unlock()
 	d, _ := ctx.Deadline()
 	s.w.setDeadline(d)
 	stop := context.AfterFunc(ctx, func() { _ = s.w.fail(ctx.Err()) })
-	return func() {
+	return ctx, func() {
 		stop()
+		cancel()
 		s.w.revoke()
 		s.w.setDeadline(time.Time{})
+		s.mu.Lock()
+		s.parent = nil
+		s.mu.Unlock()
 		idle()
 	}, nil
 }
@@ -226,7 +254,7 @@ func checkScope(sc providers.Scope) error {
 // the host offers it with LIST-EXTENDED) and places each by the
 // precedence table.
 func (s *session) Folders(ctx context.Context) (providers.FolderList, error) {
-	done, err := s.call(ctx)
+	ctx, done, err := s.call(ctx)
 	if err != nil {
 		return providers.FolderList{}, err
 	}
@@ -328,7 +356,7 @@ func (s *session) Baseline(ctx context.Context, sc providers.Scope) (providers.P
 	if err := checkScope(sc); err != nil {
 		return providers.Position{}, err
 	}
-	done, err := s.call(ctx)
+	ctx, done, err := s.call(ctx)
 	if err != nil {
 		return providers.Position{}, err
 	}
@@ -359,7 +387,7 @@ func (s *session) Live(ctx context.Context, r providers.LiveRequest) (providers.
 	if err := checkPage(r.Scope, r.From, r.Limit); err != nil {
 		return providers.Page{}, err
 	}
-	done, err := s.call(ctx)
+	ctx, done, err := s.call(ctx)
 	if err != nil {
 		return providers.Page{}, err
 	}
@@ -466,7 +494,7 @@ func (s *session) Enumerate(ctx context.Context, r providers.EnumerateRequest) (
 	if err := checkPage(r.Scope, r.From, r.Limit); err != nil {
 		return providers.Page{}, err
 	}
-	done, err := s.call(ctx)
+	ctx, done, err := s.call(ctx)
 	if err != nil {
 		return providers.Page{}, err
 	}
@@ -619,7 +647,7 @@ func (s *session) Evidence(ctx context.Context, sc providers.Scope, occs []provi
 	if len(occs) == 0 {
 		return out, nil
 	}
-	done, err := s.call(ctx)
+	ctx, done, err := s.call(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -641,6 +669,7 @@ func (s *session) Evidence(ctx context.Context, sc providers.Scope, occs []provi
 	}
 	var ask []imap.UID
 	for i, o := range occs {
+		out[i].UIDValidity = data.UIDValidity
 		switch {
 		case o.UIDValidity < data.UIDValidity:
 			out[i].Fact, out[i].Proof = providers.FactNotFound, providers.ProofGreaterValidity
@@ -786,7 +815,7 @@ func (s *session) Raw(ctx context.Context, o providers.Occurrence, buf []byte) (
 	if o.Check() != nil || o.Kind != contracts.MailboxIMAP || len(buf) == 0 {
 		return providers.Fetched{}, providers.ErrInvalid
 	}
-	done, err := s.call(ctx)
+	ctx, done, err := s.call(ctx)
 	if err != nil {
 		return providers.Fetched{}, err
 	}

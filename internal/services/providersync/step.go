@@ -1,0 +1,525 @@
+package providersync
+
+import (
+	"time"
+
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"sync"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/envelope"
+	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/store"
+)
+
+// step is one step of one mailbox's poll: its context, its box, its
+// session, and the sync state and cursors it read and writes back, each at
+// the version it read or wrote in this step.
+type step struct {
+	e      *Engine
+	ctx    *deadlineCtx
+	box    mailboxes.ProviderBox
+	kind   contracts.MailboxKind
+	ps     *pollState
+	src    providers.Source
+	caps   providers.Capabilities
+	budget *stepBudget
+
+	mu sync.Mutex
+	// sync is the state as read or last written, at syncVer; syncOK says
+	// every write of it so far succeeded (one that met another version
+	// ends the step's writes of it).
+	sync    *SyncState
+	syncVer uint64
+	syncOK  bool
+	// cut says mayStart said no: the step's time ran out with work left.
+	cut   bool
+	dirty bool
+	// counted says the step moved a count (tally): one its end write
+	// must keep, or a walk is owed (lostCounts).
+	counted bool
+	// folds are the fold# entries this step read, by the folder's HMAC.
+	folds map[string]*foldEntry
+	// tokenAt: when the access token this step reads with was refreshed.
+	tokenAt time.Time
+	// begun: this step began a reconciliation, which checks every claim
+	// after this step's reads: one more owed now is paid by it.
+	begun bool
+	// handoffs are away# entries this step wrote that it deletes once its
+	// end sync write has succeeded (L1).
+	handoffs []*store.Entry
+	// list is this step's folder discovery (Graph, IMAP).
+	list *providers.FolderList
+	// places are the Graph parents this step placed by reading their
+	// ancestry again (placeOf), when its listing came from a walk that
+	// spans steps; walked says this step gave the walk its share (F11).
+	places map[string]providers.Class
+	walked bool
+	// listBegan is when the listing in list began: its walk's first
+	// request, or this step's read of it whole.
+	listBegan time.Time
+	// effects counts the effects this step started.
+	effects int
+	// reincluded are folders included again; orphans fold# entries whose
+	// folder has no cursor and no listing; reconciled says this step
+	// completed a reconciliation; foldersDone that every folder's history
+	// was listed.
+	reincluded []string
+	orphans    []string
+	reconciled bool
+	// reconciledNonce is the nonce of the reconciliation this step
+	// completed.
+	reconciledNonce string
+	foldersDone     bool
+	foldMu          sync.Mutex
+}
+
+// foldEntry is a folder's cursor as read, and the version it is at (0: not
+// there yet).
+// foldText is a fold# entry's plain text at a version (nil: none there).
+type foldText struct {
+	plain   []byte
+	version uint64
+}
+
+type foldEntry struct {
+	key     string
+	c       *FolderCursor
+	version uint64
+	dirty   bool
+	gone    bool
+}
+
+// errSyncLost is a sync write that met another version: the step writes
+// nothing more of it.
+var errSyncLost = errors.New("providersync: the sync state changed under the step")
+
+// alive is the step's context's error: every store call and every effect
+// is checked against it first (T196), and none starts once less than
+// StepCutoff is left.
+func (st *step) alive() error { return st.ctx.Err() }
+
+// mayStart says whether a new effect, or another provider call, may start:
+// it fits in the step before StepCutoff at the pace this mailbox's calls
+// take, never taken as more than CallTimeout, so a step always has room for
+// one. A call started with less would outrun the step's deadline and lose
+// all of its work, step after step, at a sustained latency past StepCutoff
+// (the fifth review of #310, the simulation's slow lives).
+// A step that says no has run out of time with work left (cut), and the
+// poll goes on with another step, within PollBudget and the lease: at a
+// pace of two calls a step a poll would otherwise do one step's work.
+// callsFit says n calls fit the step before StepCutoff at its pace, a
+// call never counted as more than CallTimeout.
+func (st *step) callsFit(n int) bool {
+	per := time.Duration(0)
+	if st.budget != nil {
+		per = min(st.budget.perCall(), providers.CallTimeout)
+	}
+	return st.alive() == nil && st.ctx.left()-StepCutoff >= time.Duration(n)*per
+}
+
+func (st *step) mayStart() bool {
+	per := time.Duration(0)
+	if st.budget != nil {
+		per = min(st.budget.perCall(), providers.CallTimeout)
+	}
+	if st.alive() != nil || st.ctx.left()-StepCutoff < per {
+		st.cut = true
+		return false
+	}
+	return true
+}
+
+func (st *step) id() string { return st.box.Box.MailboxID }
+
+// derive is a key of the mailbox's for one purpose.
+func (st *step) derive(purpose string) []byte {
+	// A 32-byte key from a 32-byte one: hkdf fails only past 255 blocks.
+	k, _ := hkdf.Key(sha256.New, st.box.Box.Key, nil, purpose, sha256.Size)
+	return k
+}
+
+// mac is the HMAC of v under the mailbox's key for purpose, n bytes in hex.
+func (st *step) mac(purpose, v string, n int) string {
+	m := hmac.New(sha256.New, st.derive(purpose))
+	m.Write([]byte(v))
+	return hex.EncodeToString(m.Sum(nil)[:n])
+}
+
+// folderHMAC names a folder in sync.folders and its fold# key.
+func (st *step) folderHMAC(folder string) string {
+	return st.mac("permaily fold v1", folder, FolderHMACBytes)
+}
+
+// unitID and unitDigest bind a unit's progress to its identity and to what
+// its page lists (ADR 0042, "Units and progress").
+func (st *step) unitID(scope string, u providers.Unit) string {
+	return st.mac("permaily unit id v1", scope+"\x00"+u.ID, 32)
+}
+
+func (st *step) unitDigest(u providers.Unit) string {
+	return st.mac("permaily unit digest v1", string(u.Canonical()), 32)
+}
+
+func (st *step) partition() string { return inbox.Partition(st.id()) }
+
+func (st *step) aad(purpose, key string) []byte { return envelope.AAD(purpose, st.id(), key) }
+
+// ---- the sync entry ----
+
+// readSync reads the sync state: found false when there is none. One that
+// does not open is read as lost at its version, so the write that makes
+// it again replaces it.
+func (st *step) readSync() (found bool, err error) {
+	if err := st.alive(); err != nil {
+		return false, err
+	}
+	ent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), mailboxes.KeySync)
+	if errors.Is(err, store.ErrNotFound) {
+		st.sync, st.syncVer, st.syncOK = nil, 0, true
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	st.syncVer, st.syncOK = ent.Version, true
+	plain, err := envelope.OpenText(st.box.Box.Key, ent.Value, st.aad(PurposeSync, mailboxes.KeySync))
+	if err != nil {
+		st.e.count("sync_unreadable")
+		return false, nil
+	}
+	s, err := UnmarshalSyncOf(plain, st.kind)
+	if err != nil {
+		st.e.count("sync_unreadable")
+		return false, nil
+	}
+	st.sync = s
+	return true, nil
+}
+
+// writeSync writes the sync state at the version this step read or wrote:
+// errSyncLost when another wrote it first; an ambiguous answer ends the
+// step's writes too.
+func (st *step) writeSync() error {
+	if !st.syncOK {
+		return errSyncLost
+	}
+	if err := st.alive(); err != nil {
+		st.syncOK = false
+		return err
+	}
+	plain, err := MarshalSync(st.sync)
+	if err != nil {
+		return err
+	}
+	sealed, err := envelope.SealText(st.box.Box.Key, plain, st.aad(PurposeSync, mailboxes.KeySync))
+	if err != nil {
+		return err
+	}
+	ent := &store.Entry{Partition: st.partition(), Key: mailboxes.KeySync, Value: sealed, Version: st.syncVer, UpdatedAt: st.e.now()}
+	if err := st.e.cfg.Entries.PutEntry(st.ctx, ent); err != nil {
+		st.syncOK = false
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+			return errSyncLost
+		}
+		return err
+	}
+	st.syncVer, st.dirty = ent.Version, false
+	return nil
+}
+
+// ---- fold# entries ----
+
+func foldKey(hmacHex string) string { return mailboxes.KeyFold + hmacHex }
+
+// readFold reads a folder's cursor by its HMAC: a foldEntry with c nil
+// when there is none or it does not open (a loss). The step's lock guards
+// its maps, never a store read: the two sides of a Graph step's turns read
+// at once, and one waiting on a slow read must not hold the other (the
+// fifth review of #310). Two reads of one folder at once keep the first.
+func (st *step) readFold(h string) (*foldEntry, error) {
+	st.foldMu.Lock()
+	f, ok := st.folds[h]
+	t, kept := st.ps.foldText(h)
+	st.foldMu.Unlock()
+	if ok {
+		return f, nil
+	}
+	if err := st.alive(); err != nil {
+		return nil, err
+	}
+	key := foldKey(h)
+	f = &foldEntry{key: key}
+	if kept {
+		// Read or written by an earlier step of this poll.
+		f.version = t.version
+		if t.plain != nil {
+			f.c, _ = UnmarshalFold(t.plain)
+		}
+	} else {
+		ent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), key)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			return nil, err
+		default:
+			f.version = ent.Version
+			if plain, err := envelope.OpenText(st.box.Box.Key, ent.Value, st.aad(PurposeFold, key)); err == nil {
+				if c, err := UnmarshalFold(plain); err == nil {
+					f.c = c
+					t, kept = foldText{plain: plain, version: ent.Version}, true
+				}
+			}
+			if f.c == nil {
+				st.e.count("fold_unreadable")
+			}
+		}
+	}
+	st.foldMu.Lock()
+	defer st.foldMu.Unlock()
+	if first, ok := st.folds[h]; ok {
+		return first, nil
+	}
+	if st.folds == nil {
+		st.folds = map[string]*foldEntry{}
+	}
+	st.folds[h] = f
+	if kept {
+		st.ps.keepFold(h, t)
+	}
+	return f, nil
+}
+
+// listFolds lists every fold# entry (at most MaxFolders, three pages of a
+// query each) and keeps each one's text for the poll's steps, so a folder's
+// cursor is read by its listing's page, not by a read of its own: at a
+// slow store eighty folders' reads, one by one, took every step of a poll
+// and the inbox waited (the sixth review, U3). What a later write of the
+// poll kept is newer and stays; a write that meets another version
+// forgets it, and it is read again.
+func (st *step) listFolds() (map[string]bool, error) {
+	// The listing's position is the poll's: a step cut while it lists goes
+	// on from it in the next, rather than from its first page (the seventh
+	// review, V1: 120 folders at 31 s a query never listed).
+	fl := st.ps.foldList
+	if fl == nil {
+		fl = &foldListing{keys: map[string]bool{}}
+		st.ps.foldList = fl
+	}
+	for fl.pages < 3 {
+		if err := st.alive(); err != nil {
+			return nil, err
+		}
+		page, err := st.e.cfg.Entries.ListEntries(st.ctx, st.partition(), mailboxes.KeyFold, fl.after, 100)
+		if err != nil {
+			return nil, err
+		}
+		fl.pages++
+		for _, ent := range page {
+			h := strings.TrimPrefix(ent.Key, mailboxes.KeyFold)
+			fl.keys[h] = true
+			fl.after = ent.Key
+			plain, err := envelope.OpenText(st.box.Box.Key, ent.Value, st.aad(PurposeFold, ent.Key))
+			if err != nil {
+				continue // read on its own, and counted, by readFold
+			}
+			if _, err := UnmarshalFold(plain); err != nil {
+				continue
+			}
+			st.foldMu.Lock()
+			if t, ok := st.ps.foldText(h); !ok || t.version < ent.Version {
+				st.ps.keepFold(h, foldText{plain: plain, version: ent.Version})
+			}
+			st.foldMu.Unlock()
+		}
+		if len(page) < 100 {
+			break
+		}
+	}
+	st.ps.foldList = nil
+	return fl.keys, nil
+}
+
+// foldListing is a poll's listing of the fold# prefix under way: the last
+// key read, the keys so far and the pages read.
+type foldListing struct {
+	after string
+	keys  map[string]bool
+	pages int
+}
+
+// writeFold writes a folder's cursor at the version read or written.
+func (st *step) writeFold(f *foldEntry) error {
+	if err := st.alive(); err != nil {
+		return err
+	}
+	plain, err := MarshalFold(f.c)
+	if err != nil {
+		return err
+	}
+	sealed, err := envelope.SealText(st.box.Box.Key, plain, st.aad(PurposeFold, f.key))
+	if err != nil {
+		return err
+	}
+	ent := &store.Entry{Partition: st.partition(), Key: f.key, Value: sealed, Version: f.version, UpdatedAt: st.e.now()}
+	h := strings.TrimPrefix(f.key, foldKey(""))
+	if err := st.e.cfg.Entries.PutEntry(st.ctx, ent); err != nil {
+		st.foldMu.Lock()
+		st.ps.forgetFold(h)
+		st.foldMu.Unlock()
+		return err
+	}
+	f.version, f.dirty = ent.Version, false
+	st.ps.progressed.Store(true)
+	st.foldMu.Lock()
+	st.ps.keepFold(h, foldText{plain: plain, version: ent.Version})
+	st.foldMu.Unlock()
+	return nil
+}
+
+// foldText is a fold# entry as this poll last read or wrote it; the
+// caller holds the step's foldMu.
+func (ps *pollState) foldText(h string) (foldText, bool) {
+	if ps == nil {
+		return foldText{}, false
+	}
+	t, ok := ps.folds[h]
+	return t, ok
+}
+
+// keepFold keeps a fold# entry for the poll's later steps.
+func (ps *pollState) keepFold(h string, t foldText) {
+	if ps == nil {
+		return
+	}
+	if ps.folds == nil {
+		ps.folds = map[string]foldText{}
+	}
+	ps.folds[h] = t
+}
+
+// forgetFold drops one, after a write that failed or a delete.
+func (ps *pollState) forgetFold(h string) {
+	if ps != nil {
+		delete(ps.folds, h)
+	}
+}
+
+// deleteFold deletes a folder's cursor as read.
+func (st *step) deleteFold(f *foldEntry) error {
+	if err := st.alive(); err != nil {
+		return err
+	}
+	ent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), f.key)
+	if errors.Is(err, store.ErrNotFound) {
+		f.gone = true
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	st.foldMu.Lock()
+	st.ps.forgetFold(strings.TrimPrefix(f.key, foldKey("")))
+	st.foldMu.Unlock()
+	if ent.Version != f.version {
+		return store.ErrConflict
+	}
+	if err := st.e.cfg.Entries.DeleteEntryAt(st.ctx, ent); err != nil {
+		return err
+	}
+	f.gone = true
+	return nil
+}
+
+// ---- away# entries ----
+
+// awayKey is the away# key of a claim: away# and the claim's key after
+// seen#.
+func awayKey(claimKey string) string {
+	return mailboxes.KeyAway + strings.TrimPrefix(claimKey, inbox.KeySeen)
+}
+
+// readAway reads an away# entry: nil when there is none, or when it does
+// not open (nothing can be decided of it, and it expires with its claim).
+func (st *step) readAway(key string) (*store.Entry, *Away, error) {
+	if err := st.alive(); err != nil {
+		return nil, nil, err
+	}
+	ent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), key)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	plain, err := envelope.OpenText(st.box.Box.Key, ent.Value, st.aad(PurposeAway, key))
+	if err != nil {
+		return ent, nil, nil
+	}
+	a, err := UnmarshalAway(plain)
+	if err != nil {
+		return ent, nil, nil
+	}
+	return ent, a, nil
+}
+
+// writeAway writes the away# entry of c naming its current copy with a
+// fresh generation, at the version of prev (nil: a new entry), and answers
+// the entry as written.
+func (st *step) writeAway(c *mailboxes.ProviderClaim, prev *store.Entry) (*store.Entry, error) {
+	if err := st.alive(); err != nil {
+		return nil, err
+	}
+	key := awayKey(c.Key)
+	plain, err := MarshalAway(&Away{Message: c.Message, Generation: random(16)})
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := envelope.SealText(st.box.Box.Key, plain, st.aad(PurposeAway, key))
+	if err != nil {
+		return nil, err
+	}
+	ent := &store.Entry{Partition: st.partition(), Key: key, Value: sealed, ExpiresAt: c.ExpiresAt.Add(ClaimLifeAfterCopy), UpdatedAt: st.e.now()}
+	if prev != nil {
+		ent.Version = prev.Version
+	}
+	if err := st.e.cfg.Entries.PutEntry(st.ctx, ent); err != nil {
+		return nil, err
+	}
+	return ent, nil
+}
+
+// deleteAway deletes an away# entry at the exact version and value read or
+// written (K1): a newer one stays.
+func (st *step) deleteAway(ent *store.Entry) error {
+	if err := st.alive(); err != nil {
+		return err
+	}
+	err := st.e.cfg.Entries.DeleteEntryAt(st.ctx, ent)
+	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
+		st.e.count("away_kept")
+		return nil
+	}
+	return err
+}
+
+// handoff deletes, once this step's end sync write has succeeded, the
+// away# entries it wrote for copies found in a folder included and live
+// (L1, O1).
+//
+// end calls it only after that write succeeded.
+func (st *step) handoff() {
+	for _, ent := range st.handoffs {
+		if st.deleteAway(ent) != nil {
+			return
+		}
+	}
+	st.handoffs = nil
+}
