@@ -521,6 +521,19 @@ var simPinned = []struct {
 		script: generate(35158, contracts.MailboxOutlook, 30),
 	},
 	{
+		// U11 (fresh seeds on 6b): an add-only round blanked the inbox's
+		// live position and its unit, and a live addition the snapshot
+		// refused by date was never decided.
+		name: "an add-only round keeps the live position", defect: "U11", want: "",
+		script: generate(40489, contracts.MailboxOutlook, 30),
+	},
+	{
+		// Fresh seeds on 6b: a folder still owed its round at the settle
+		// limit (passes from U2's narrowed mark here).
+		name: "a slow outlook life settles its rounds", defect: "U2", want: "",
+		script: generate(36206, contracts.MailboxOutlook, 30),
+	},
+	{
 		// D30: an enclave back after seven hours took its old walk for the
 		// listing, reset a folder and reconciled every claim again.
 		name: "an enclave back changes no folder on its outdated walk", defect: "D30", want: "",

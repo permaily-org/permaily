@@ -228,11 +228,30 @@ func (st *step) graphFolders() (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if fe.c != nil {
+		if fe.c != nil && fe.c.Delta != "" {
 			// A folder newly included or reparented: an add-only round,
-			// whose imports take over the excluded and gone claims (H4).
-			// Its new snapshot drops what changed since its last delta
-			// read: a reconciliation is owed from the round's end (R8).
+			// whose imports take over the excluded and gone claims (H4),
+			// over its live position kept: what the old delta served and
+			// a unit had not decided, and every removal, still come from
+			// it, so no reconciliation is owed (U11: a round that blanked
+			// the position lost a live addition its snapshot's admission
+			// refused by date, Outlook 40489).
+			fe.c.Backfill, fe.c.Round, fe.c.PassedOver = "", true, time.Time{}
+			if err := st.writeFold(fe); err != nil {
+				return false, err
+			}
+			st.mu.Lock()
+			if i, ok := st.folderOf(h); ok {
+				st.sync.Folders[i].Live = false
+				st.dirty = true
+			}
+			st.mu.Unlock()
+			continue
+		}
+		if fe.c != nil {
+			// Its first round not done: begun again whole. Its new
+			// snapshot drops what changed since its last read: a
+			// reconciliation is owed from the round's end (R8).
 			fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.RoundOwed, fe.c.PassedOver = "", "", nil, true, time.Time{}
 			if err := st.writeFold(fe); err != nil {
 				return false, err
@@ -552,7 +571,7 @@ func (st *step) graphRoundsDone() (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if fe.c != nil && fe.c.Role != roleGone && (fe.c.Delta == "" || fe.c.Backfill != "") {
+		if fe.c != nil && fe.c.Role != roleGone && (fe.c.Delta == "" || fe.c.Backfill != "" || fe.c.Round) {
 			return false, nil
 		}
 	}
@@ -649,7 +668,7 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	if fe.c == nil || fe.c.Role == roleGone {
 		return true, false, nil
 	}
-	round := fe.c.Delta == "" || fe.c.Backfill != ""
+	round := fe.c.Delta == "" || fe.c.Backfill != "" || fe.c.Round
 	scope := providers.Scope{Kind: contracts.MailboxOutlook, Folder: fe.c.FolderID}
 	var page providers.Page
 	link := fe.c.Delta
@@ -694,8 +713,8 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	// from the round's end, never inferred from the pages' content (D1,
 	// R8). Written with the unit's start, before any effect of this
 	// attempt. A reconciliation starts no round, so it cannot loop.
-	again := round && link == "" && fe.c.Unit != nil && (!kept || kp.unit != fe.c.Unit.Nonce)
-	behind := round && f.Live
+	again := round && !fe.c.Round && link == "" && fe.c.Unit != nil && (!kept || kp.unit != fe.c.Unit.Nonce)
+	behind := round && !fe.c.Round && f.Live
 	if err == nil && (again || behind) && !fe.c.RoundOwed {
 		fe.c.RoundOwed = true
 		fe.dirty = true
@@ -762,6 +781,18 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		page.Done = resumedFrom.AfterDone
 		page.Next.Link, page.Head.Link = resumedFrom.After, resumedFrom.After
 	}
+	if page.Done && fe.c.Round {
+		// An add-only round's end: its snapshot's own delta link is
+		// thrown away, the live position kept goes on (U11).
+		fe.c.Round, fe.c.Backfill = false, ""
+		st.mu.Lock()
+		if i, ok := st.folderOf(f.Folder); ok && st.sync.Folders[i].Included {
+			st.sync.Folders[i].Live = true
+			st.dirty = true
+		}
+		st.mu.Unlock()
+		return true, effected, nil
+	}
 	if page.Done {
 		fe.c.Delta, fe.c.Backfill = page.Head.Link, ""
 		if round && fe.c.RoundOwed {
@@ -799,7 +830,7 @@ func (st *step) graphReset(fe *foldEntry, f FolderState) error {
 	// blanks the folder's position (G4): a cut before the sync write that
 	// starts it leaves a fold# whose debt a later step pays (owedResets).
 	nonce := random(16)
-	fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.ResetIn, fe.c.OwedAt = "", "", nil, nonce, st.e.now()
+	fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.ResetIn, fe.c.OwedAt, fe.c.Round = "", "", nil, nonce, st.e.now(), false
 	if err := st.writeFold(fe); err != nil {
 		return err
 	}

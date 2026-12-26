@@ -417,6 +417,11 @@ type FolderCursor struct {
 	Role     string `json:"role,omitempty"`
 	Delta    string `json:"delta,omitempty"`
 	Backfill string `json:"backfill,omitempty"`
+	// Round says an add-only round is under way over a live position kept
+	// (Delta): its snapshot is paged in Backfill, and its own delta link
+	// is thrown away at its end, so what the old delta served and a unit
+	// had not yet decided is served again by it (the sixth review's U11).
+	Round bool `json:"round,omitempty"`
 	// IMAP: the folder's name, its UIDVALIDITY, the baseline UIDNEXT (the
 	// live stream from it, the backfill below), the UIDNEXT read up to, the
 	// HIGHESTMODSEQ, when a complete LIST first missed it, and when its

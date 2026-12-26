@@ -453,3 +453,47 @@ func TestFilingNewMailCostsTheInboxNoRound(t *testing.T) {
 		t.Fatalf("a filed message brought back was not copied: held=%v", w.holds(id))
 	}
 }
+
+// TestAnAddOnlyRoundKeepsTheLivePosition: a folder moved out at its delta
+// read and back gets its add-only round (U2); the round runs over its live
+// position kept, so no reconciliation is owed from its end and what the old
+// delta served comes from it still (the sixth review, U11: a round that
+// blanked the position lost a live addition its snapshot refused by date,
+// Outlook 40489).
+func TestAnAddOnlyRoundKeepsTheLivePosition(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	f := g.CreateFolder("inbox", "moving")
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	moved := false
+	g.Deliver(f, w.clock.Now(), providerstest.Message(1))
+	g.OnRequest(func(r graphtest.Request) {
+		if r.Op == graphtest.OpDelta && r.Folder == f && !moved {
+			moved = true
+			must(t, g.MoveFolder(f, g.WellKnownID("junkemail")))
+		}
+	})
+	w.poll(a, id)
+	g.OnRequest(nil)
+	must(t, g.MoveFolder(f, "inbox"))
+	before := a.Counts()
+	for range 18 {
+		w.clock.Advance(providersync.PollEvery)
+		w.poll(a, id)
+		for _, c := range readFolds(w, a, id) {
+			if c.FolderID == f && c.Delta == "" {
+				t.Fatal("the add-only round blanked the live position")
+			}
+		}
+	}
+	if n := a.Counts()["reset"] - before["reset"]; n != 0 {
+		t.Fatalf("%d reconciliations owed by an add-only round", n)
+	}
+	if !slices.Contains(w.holds(id), 1) {
+		t.Fatalf("the message was not copied: held=%v", w.holds(id))
+	}
+}

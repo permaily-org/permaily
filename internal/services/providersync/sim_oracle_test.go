@@ -1074,7 +1074,7 @@ func (o *simOracle) foldsOwe() bool {
 		if err != nil {
 			continue
 		}
-		if c.Name != "" && !c.BackfillDone || c.FolderID != "" && (c.Backfill != "" || c.Unit != nil) {
+		if c.Name != "" && !c.BackfillDone || c.FolderID != "" && (c.Backfill != "" || c.Round || c.Unit != nil) {
 			return true
 		}
 		if c.FolderID != "" && o.r.prov.graphFolderGone(c.FolderID) {
