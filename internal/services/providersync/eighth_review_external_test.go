@@ -120,9 +120,12 @@ func eighthResumeUnit(t *testing.T, legacy bool) {
 	}
 }
 
-// The stated joint limit of a provider's pace and a sustained store call
-// (the eighth review's W1, measured): at each row's pace and store call,
-// new mail is copied and the first import runs within the row's polls.
+// The eighth review's W1 table, past the ninth review's ruled limits
+// (storage at 100 ms with the provider at its limit, 500 ms with it within
+// 5 s a call, 2 s a command; TestTheJointLimit holds those): every row has
+// slower storage, or Graph at 24 s, so each is played as past the limit:
+// nothing lost, a poll that leaves its work undone never OK, and the copy
+// made once the condition ends. (The polls stay as the rows' horizons.)
 var eighthJointLimits = []struct {
 	kind  contracts.MailboxKind
 	pace  time.Duration // a call (Gmail, Graph) or a command (IMAP)
@@ -143,7 +146,7 @@ var eighthJointLimits = []struct {
 func TestEighthReviewSustainedStoreLimit(t *testing.T) {
 	for _, r := range eighthJointLimits {
 		t.Run(fmt.Sprintf("%s-%s-%s", r.kind, r.pace, r.store), func(t *testing.T) {
-			eighthJoint(t, r.kind, r.pace, r.store, r.polls, false, true)
+			eighthJoint(t, r.kind, r.pace, r.store, r.polls, false, false)
 		})
 	}
 }
@@ -151,7 +154,7 @@ func TestEighthReviewSustainedStoreLimit(t *testing.T) {
 func TestEighthReviewFirstImportStoreLimit(t *testing.T) {
 	for _, r := range eighthJointLimits {
 		t.Run(fmt.Sprintf("%s-%s-%s", r.kind, r.pace, r.store), func(t *testing.T) {
-			eighthJoint(t, r.kind, r.pace, r.store, r.polls, true, true)
+			eighthJoint(t, r.kind, r.pace, r.store, r.polls, true, false)
 		})
 	}
 }
