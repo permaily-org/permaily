@@ -73,6 +73,9 @@ type pollState struct {
 	// reconcileShared: the poll gave an owed reconciliation its turn
 	// before the folders' rotation.
 	reconcileShared bool
+	// foldList is the fold# listing under way, kept across the poll's steps
+	// (V1).
+	foldList *foldListing
 	// passedOver are the Graph folders whose fold# passed over additions
 	// for place, and when (owedResets): each owes its round once a listing
 	// begun after that places it included.

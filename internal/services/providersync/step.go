@@ -305,20 +305,27 @@ func (st *step) readFold(h string) (*foldEntry, error) {
 // poll kept is newer and stays; a write that meets another version
 // forgets it, and it is read again.
 func (st *step) listFolds() (map[string]bool, error) {
-	out := map[string]bool{}
-	after := ""
-	for range 3 {
+	// The listing's position is the poll's: a step cut while it lists goes
+	// on from it in the next, rather than from its first page (the seventh
+	// review, V1: 120 folders at 31 s a query never listed).
+	fl := st.ps.foldList
+	if fl == nil {
+		fl = &foldListing{keys: map[string]bool{}}
+		st.ps.foldList = fl
+	}
+	for fl.pages < 3 {
 		if err := st.alive(); err != nil {
 			return nil, err
 		}
-		page, err := st.e.cfg.Entries.ListEntries(st.ctx, st.partition(), mailboxes.KeyFold, after, 100)
+		page, err := st.e.cfg.Entries.ListEntries(st.ctx, st.partition(), mailboxes.KeyFold, fl.after, 100)
 		if err != nil {
 			return nil, err
 		}
+		fl.pages++
 		for _, ent := range page {
 			h := strings.TrimPrefix(ent.Key, mailboxes.KeyFold)
-			out[h] = true
-			after = ent.Key
+			fl.keys[h] = true
+			fl.after = ent.Key
 			plain, err := envelope.OpenText(st.box.Box.Key, ent.Value, st.aad(PurposeFold, ent.Key))
 			if err != nil {
 				continue // read on its own, and counted, by readFold
@@ -333,10 +340,19 @@ func (st *step) listFolds() (map[string]bool, error) {
 			st.foldMu.Unlock()
 		}
 		if len(page) < 100 {
-			return out, nil
+			break
 		}
 	}
-	return out, nil
+	st.ps.foldList = nil
+	return fl.keys, nil
+}
+
+// foldListing is a poll's listing of the fold# prefix under way: the last
+// key read, the keys so far and the pages read.
+type foldListing struct {
+	after string
+	keys  map[string]bool
+	pages int
 }
 
 // writeFold writes a folder's cursor at the version read or written.
