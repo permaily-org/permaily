@@ -3,7 +3,6 @@ package providersync
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
@@ -26,7 +25,7 @@ func (s *owedWrites) Transit(context.Context, mailboxes.ProviderBox, *mailboxes.
 }
 
 // TestOwedTakeoverOfAClaimFinishedSinceWritesNothing (6g, Gmail 69978, for
-// the engine's author; run with PROVIDERSYNC_SIM_FINDINGS=1): an enclave's
+// the engine's author): an enclave's
 // walk of the claims noted a claim left importing past TallyEvery and owed
 // it a takeover (oweFinish, D35, U6); the other enclave took it over and
 // stored it, and checked it again in a reconciliation; the first enclave's
@@ -36,9 +35,6 @@ func (s *owedWrites) Transit(context.Context, mailboxes.ProviderBox, *mailboxes.
 // no bound in time (only OwedTriesMax tries, one a poll of that enclave) and
 // is not judged again by the claim read now (leftOver).
 func TestOwedTakeoverOfAClaimFinishedSinceWritesNothing(t *testing.T) {
-	if os.Getenv("PROVIDERSYNC_SIM_FINDINGS") == "" {
-		t.Skip("an open finding of the engine's: PROVIDERSYNC_SIM_FINDINGS=1 runs it")
-	}
 	st, _ := boxStep(t, contracts.MailboxGmail)
 	o := providers.Occurrence{Kind: contracts.MailboxGmail, ID: "m1"}
 	stored := &mailboxes.ProviderClaim{Occurrence: o, State: mailboxes.ClaimStored, Message: "msg", ClaimedAt: st.e.now().Add(-9 * time.Hour), CheckedAt: st.e.now().Add(-3 * time.Hour)}

@@ -55,6 +55,17 @@ func (st *step) finishOwed() error {
 		if !st.mayStart() {
 			return nil
 		}
+		// The debt is judged again by the claim as it is now: one no longer
+		// importing (stored, gone, excluded by another worker since, or
+		// none) owes nothing; the walk owed a stale import (6g, Gmail
+		// 69978: a claim stored meanwhile by the other enclave was checked
+		// hours later, two writes in a quiet hour).
+		if c, err := st.imp().Read(st.ctx, st.box, o); errors.Is(err, store.ErrNotFound) || err == nil && c.State != mailboxes.ClaimImporting {
+			st.e.finished(st.id(), o)
+			continue
+		} else if err != nil {
+			return err
+		}
 		// Judged as a listed import is, if it is one: by the date its body
 		// says (Gmail) or its claim stored (Graph, IMAP), its place, its
 		// size and the person's own deletion (the eighth review's 44778:
