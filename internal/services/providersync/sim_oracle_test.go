@@ -66,6 +66,9 @@ type simClaimView struct {
 	// stored: a write of it marked a copy stored since it was last
 	// importing; a refusal it took away never comes back (S4).
 	stored bool
+	// importing counts its importing writes: the claim's first and each
+	// take-over (X10, probeImports).
+	importing int
 }
 
 type simItemView struct {
@@ -284,6 +287,7 @@ func (o *simOracle) claimWritten(op simOp) {
 	switch {
 	case c.State == mailboxes.ClaimImporting:
 		v.stored = false
+		v.importing++
 	case c.State == mailboxes.ClaimStored:
 		v.stored = true
 		// A claim turning stored holds its copy: its item is there at that

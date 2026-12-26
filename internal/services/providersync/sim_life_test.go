@@ -1093,18 +1093,74 @@ func (r *simRun) probe() {
 		// deadline before its body waits ClaimStale and is taken over by
 		// the next poll. Its bound: the first poll (PollEvery, its jitter,
 		// a pass), the next one after it (PollEvery and its jitter, past
-		// ClaimStale), and that poll's step.
-		cutBound := 2*(providersync.PollEvery+providersync.PollJitter) + r.script.PassEvery + mailboxes.IngestDeadline
+		// ClaimStale), that poll's rotation up to the probe's folder
+		// (probeRotation), and that poll's step.
+		rotation := r.probeRotation()
+		r.stats["probe_rotation_s"] = int(rotation / time.Second)
+		cutBound := 2*(providersync.PollEvery+providersync.PollJitter) + r.script.PassEvery + rotation + mailboxes.IngestDeadline
 		for time.Since(began) < cutBound && !held() && !r.oracle.stop() {
 			r.play(time.Now().Add(min(providersync.PollEvery, time.Until(began.Add(cutBound)))))
 		}
+		n := r.probeImports()
+		r.stats[fmt.Sprintf("probe_imports_%d", n)]++
+		if n > 2 {
+			// The stated cost is one take-over: the first poll after
+			// ClaimStale copies the import. A take-over cut again is no part
+			// of it, however soon the copy came (X10: Outlook 54600 on
+			// arm64, 56511 on amd64).
+			r.oracle.fail("slow", "P3", "the probe's import, cut by its step's time, was taken over and cut again: its claim was written importing %d times before its copy", n)
+			return
+		}
 		if held() {
 			r.oracle.gap("probe_import_cut_by_time")
+			r.stats["probe_cut_held_s"] = int(time.Since(began) / time.Second)
 			return
 		}
 		bound = cutBound
 	}
 	r.oracle.fail("slow", "P3", "a message that arrived on a healthy mailbox two hours after the faults stopped was not copied within %s", bound)
+}
+
+// probeImports is how many times the probe's claim was written importing
+// before its copy: its first claim, and each take-over.
+func (r *simRun) probeImports() int {
+	for _, v := range r.oracle.claims {
+		if oc := r.prov.occOf(v.occ); oc != nil && oc.n == r.msgN {
+			return v.importing
+		}
+	}
+	return 0
+}
+
+// probeRotation is the most the poll that takes a cut import over spends
+// before its rotation reaches the probe's folder, computed from the life
+// (X10: Outlook 54600, 58650 and 58946, fifty to a hundred folders under
+// the inbox, missed the cut bound by seconds). Only Graph paces a
+// mailbox's calls (GraphMailboxPerMinute); Gmail has no folders to turn
+// through, and an IMAP life's few folders at a healthy server's pace fit
+// in the step the bound already gives. The poll's work before the folder
+// is the record's stated two calls a folder the provider lists (its delta
+// and its share of the walk and the listings) at that pace, and each step
+// it spans leaves StepCutoff and a call unused. No further poll is
+// granted: the record's stated cost copies a cut import at the first poll
+// after ClaimStale, and a take-over that is cut again is no part of it.
+func (r *simRun) probeRotation() time.Duration {
+	if r.script.Kind != contracts.MailboxOutlook {
+		return 0
+	}
+	r.prov.mu.Lock()
+	folders := 0
+	for _, f := range r.prov.gfold {
+		if !f.gone {
+			folders++
+		}
+	}
+	r.prov.mu.Unlock()
+	pace := time.Minute / providersync.GraphMailboxPerMinute
+	work := time.Duration(2*folders) * pace
+	room := mailboxes.IngestDeadline - providersync.StepCutoff - pace
+	steps := (work + room - 1) / room
+	return work + time.Duration(steps)*(providersync.StepCutoff+pace)
 }
 
 // probeCut says the probe's own claim was written importing, holds no copy,

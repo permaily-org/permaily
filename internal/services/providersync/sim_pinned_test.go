@@ -10,12 +10,15 @@ import (
 // The simulation's findings, each shrunk to a short life and pinned
 // (docs/testing.md, "The simulation"). Each case says which rule of the
 // oracle its life breaks today: the test fails when that stops being so,
-// and the engine's fix then sets want to "" so the case guards it.
+// and the engine's fix then sets want to "" so the case guards it. A case
+// with later plays its life with the later models on (an IMAP server past
+// its stated pace, many Graph folders), as the long run played it.
 var simPinned = []struct {
 	name   string
 	defect string
 	want   string
 	script *simScript
+	later  bool
 }{
 	{
 		// D1: a Graph round read again from its first page forgets what an
@@ -565,6 +568,42 @@ var simPinned = []struct {
 		name: "an enclave back changes no folder on its outdated walk", defect: "D30", want: "",
 		script: generate(991, contracts.MailboxOutlook, 30),
 	},
+	{
+		// X10 (52001-60000 on 6d): the IMAP server's over-limit ended while
+		// every enclave was down, so the check waited for a restart and
+		// read the OK of a poll at the stated pace; it now reads the
+		// schedule when the server stops being slow.
+		name: "an over-limit's OK is judged when it ends", defect: "X10-over-limit", want: "", later: true,
+		script: generate(56417, contracts.MailboxIMAP, 30),
+	},
+	{
+		name: "an over-limit's OK is judged when it ends, again", defect: "X10-over-limit", want: "", later: true,
+		script: generate(52708, contracts.MailboxIMAP, 30),
+	},
+	{
+		name: "an over-limit's OK is judged when it ends, a third", defect: "X10-over-limit", want: "", later: true,
+		script: generate(59113, contracts.MailboxIMAP, 30),
+	},
+	{
+		name: "an over-limit's OK is judged when it ends, a fourth", defect: "X10-over-limit", want: "", later: true,
+		script: generate(59611, contracts.MailboxIMAP, 30),
+	},
+	{
+		// X10: two writes in the quiet hour, mended on 6e's base by
+		// d2a9c4c (a Graph delta item no claim holds is judged by its date).
+		name: "a graph life settles quiet", defect: "X10-not-quiet", want: "", later: true,
+		script: generate(53426, contracts.MailboxOutlook, 30),
+	},
+	{
+		name: "a graph life settles quiet, again", defect: "X10-not-quiet", want: "", later: true,
+		script: generate(58325, contracts.MailboxOutlook, 30),
+	},
+	// X10's Outlook 54600, 58650, 58946 and 56511 are not pinned: the take-over
+	// of a cut Graph import is cut again (the engine's, for the main
+	// author), and which of them shows it depends on the architecture's
+	// arithmetic (54600, 58650 and 58946 on arm64, 56511 on amd64);
+	// TestX10FindingGraphCutImportCutAgainAtTakeOver on
+	// tmp/310-6e-sim-findings plays the four.
 }
 
 func TestSimPinned(t *testing.T) {
@@ -575,7 +614,11 @@ func TestSimPinned(t *testing.T) {
 		t.Run(c.defect+" "+c.name, func(t *testing.T) {
 			// A pinned life plays as it did when pinned: the simulator's
 			// later models (an IMAP server's commands) are off for it.
-			res := runSim(t, withoutLater(c.script), false)
+			script := c.script
+			if !c.later {
+				script = withoutLater(script)
+			}
+			res := runSim(t, script, false)
 			got := ""
 			for _, f := range res.findings {
 				if c.want != "" && f.Rule == c.want {

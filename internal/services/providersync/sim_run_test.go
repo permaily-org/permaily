@@ -519,13 +519,22 @@ func imapCommands(desc string) int {
 // overLimitTold checks, as an IMAP server past IMAPSlowestCommand stops
 // being so, that no poll of that time was told OK: no session could open,
 // so nothing was read, and a poll that ended OK would have said otherwise
-// (U1, V2).
+// (U1, V2). It looks when the server stops being slow, through any
+// enclave's engine, crashed or not (the schedule is in the store): looked
+// at later, once an enclave restarted, the schedule tells the OK of a poll
+// that read at the stated pace, not of one under the limit (X10, 56417).
 func (r *simRun) overLimitTold() {
-	if r.script.Slow.Over == 0 || r.overChecked || r.mailbox == "" || len(r.live()) == 0 || r.oracle.stop() {
+	if r.script.Slow.Over == 0 || r.overChecked || r.mailbox == "" || len(r.enclaves) == 0 || r.oracle.stop() {
 		return
 	}
 	r.overChecked = true
-	sc, err := r.live()[0].eng.ScheduleOf(context.Background(), r.mailbox)
+	reader := r.enclaves[len(r.enclaves)-1]
+	if live := r.live(); len(live) > 0 {
+		reader = live[0]
+	} else {
+		r.stats["over_limit_none_live"]++
+	}
+	sc, err := reader.eng.ScheduleOf(context.Background(), r.mailbox)
 	if err != nil {
 		return
 	}
