@@ -227,7 +227,7 @@ func (e *Engine) scanShort(ctx context.Context, rb *readBudget) {
 	}
 	read := 0
 	// The minute of now, from its start, at every pass.
-	head, err := e.listDue(ctx, DuePartition(now), "", ScanEntriesMax/2, e.now().Add(DueReadFor))
+	head, err := e.listDue(ctx, DuePartition(now), "", ScanEntriesMax/2, DueReadFor)
 	if err != nil {
 		e.count("scan_failed")
 		return
@@ -238,7 +238,7 @@ func (e *Engine) scanShort(ctx context.Context, rb *readBudget) {
 	}
 	for read < ScanEntriesMax && !pos.minute.After(now) {
 		limit := ScanEntriesMax - read
-		page, err := e.listDue(ctx, DuePartition(pos.minute), pos.after, limit, e.now().Add(DueReadFor))
+		page, err := e.listDue(ctx, DuePartition(pos.minute), pos.after, limit, DueReadFor)
 		if err != nil {
 			e.count("scan_failed")
 			break
@@ -284,11 +284,13 @@ func (e *Engine) scanDeep(ctx context.Context, rb *readBudget) (done, read bool)
 	entries, failed := 0, false
 	for entries < ScanEntriesMax && !pos.minute.After(now) && e.now().Sub(start) < DeepScanFor {
 		limit := ScanEntriesMax - entries
-		deadline := e.now().Add(DueReadFor)
-		if end := start.Add(DeepScanFor); end.Before(deadline) {
-			deadline = end
+		left := DeepScanFor - e.now().Sub(start)
+		if left <= 0 {
+			// Its time ran out between the check and the read: its cap, no
+			// failure.
+			break
 		}
-		page, err := e.listDue(ctx, DuePartition(pos.minute), pos.after, limit, deadline)
+		page, err := e.listDue(ctx, DuePartition(pos.minute), pos.after, limit, min(DueReadFor, left))
 		if err != nil {
 			e.count("scan_failed")
 			failed = true
@@ -318,12 +320,18 @@ func (e *Engine) scanDeep(ctx context.Context, rb *readBudget) (done, read bool)
 	return done, !failed
 }
 
-// listDue reads a page of a due minute under a deadline of its own: a held
+// listDue reads a page of a due minute under a time of its own, for: a held
 // index read is counted as the scan's failure, and the rest of the pass
-// (dispatch, its retries) goes on (the tenth review, R10.5).
-func (e *Engine) listDue(ctx context.Context, partition, after string, limit int, deadline time.Time) ([]store.Entry, error) {
-	rctx, cancel := withDeadline(ctx, e.clock, deadline)
+// (dispatch, its retries) goes on (the tenth review, R10.5). The time is
+// the store's, not the engine's clock: a clock played forward by another
+// call (the fault sweeps) would end a read just begun, and nothing of the
+// index read decides by the engine's time.
+func (e *Engine) listDue(ctx context.Context, partition, after string, limit int, d time.Duration) ([]store.Entry, error) {
+	rctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
+	if err := rctx.Err(); err != nil {
+		return nil, err
+	}
 	return e.cfg.Entries.ListEntries(rctx, partition, "", after, limit)
 }
 
