@@ -473,6 +473,11 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 		ps.idle++
 		if ps.idle >= 2 {
 			more = false
+			// Nothing started, so nothing measured the pace anew: the next
+			// poll measures it again rather than wait KeepFor on a pace
+			// kept from a slower time (the ninth review, X1: Graph back at
+			// 5 s a call waited an hour on its pace kept at 24 s).
+			st.budget.forgetPace()
 		}
 	} else {
 		ps.idle = 0

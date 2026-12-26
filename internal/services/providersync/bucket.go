@@ -265,6 +265,13 @@ func (b *stepBudget) keepPace() {
 	keepIn(b.e, &b.e.keptParents, b.id+"\x00pace", keptPlace{class: providers.Class(per), at: b.e.now()})
 }
 
+// forgetPace forgets the pace kept for the mailbox: its next step measures.
+func (b *stepBudget) forgetPace() {
+	b.e.mu.Lock()
+	defer b.e.mu.Unlock()
+	delete(b.e.keptParents, b.id+"\x00pace")
+}
+
 // importMode charges the calls that follow to the import bucket too.
 func (b *stepBudget) importMode(on bool) {
 	b.mu.Lock()

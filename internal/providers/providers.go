@@ -282,7 +282,18 @@ type FolderWalk struct {
 	Requests int
 	Folders  int
 	State    any
+	// Known are the well-known folders an earlier walk of the mailbox
+	// found, which this one does not look up again (their ids never change,
+	// I2). One answered not found, or whose lookup failed, is not here and
+	// is looked up at every walk: it may appear later (the ninth review,
+	// X1). A known id only says which folder is the junk one, never where a
+	// message is.
+	Known []KnownFolder
 }
+
+// KnownFolder is a well-known folder a walk found: its name, its id and
+// its parent.
+type KnownFolder struct{ Name, ID, Parent string }
 
 // Root is the parent of the root's listing's folders, as the walk read
 // it; empty when none was listed.

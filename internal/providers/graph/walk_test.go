@@ -89,3 +89,46 @@ func TestAWalkSpansSessions(t *testing.T) {
 		t.Fatalf("parent on a closed session: %v", err)
 	}
 }
+
+// The ninth review, X1 (c): a walk given the well-known folders an earlier
+// walk found does not look them up again; one that was not found is looked
+// up at every walk, and the listing is the same.
+func TestAWalkKeepsTheWellKnownFoldersFound(t *testing.T) {
+	srv := graphtest.New(t)
+	r := rigOn(t, srv)
+	srv.CreateFolder("junkemail", "Rules")
+	walk := func(known []providers.KnownFolder) (*providers.FolderWalk, providers.FolderList) {
+		w := &providers.FolderWalk{Known: known}
+		if err := r.open().(providers.FolderWalker).Walk(bg, w, -1); err != nil || !w.Done {
+			t.Fatalf("walk: %v %+v", err, w)
+		}
+		l, err := r.open().(providers.FolderWalker).Listing(bg, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w, l
+	}
+	first, l1 := walk(nil)
+	var known []providers.KnownFolder
+	for _, f := range l1.Folders {
+		if f.WellKnown != "" {
+			known = append(known, providers.KnownFolder{Name: f.WellKnown, ID: f.ID, Parent: f.Parent})
+		}
+	}
+	missing := len(providers.GraphExcludedWellKnown) - len(known)
+	if len(known) == 0 {
+		t.Fatal("setup: no well-known folder found")
+	}
+	second, l2 := walk(known)
+	if second.Requests != first.Requests-len(known) {
+		t.Fatalf("a walk with %d well-known folders known sent %d requests, the first %d (%d not found, looked up again)", len(known), second.Requests, first.Requests, missing)
+	}
+	if len(l2.Folders) != len(l1.Folders) {
+		t.Fatalf("listings differ: %d and %d folders", len(l1.Folders), len(l2.Folders))
+	}
+	for _, f := range l1.Folders {
+		if l2.ClassOf(f.ID) != f.Class {
+			t.Errorf("folder %s: %d, then %d", f.ID, f.Class, l2.ClassOf(f.ID))
+		}
+	}
+}

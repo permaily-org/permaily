@@ -22,30 +22,51 @@ import (
 	"github.com/permaily-org/permaily/internal/store"
 )
 
-var ninthJointLimits = []struct {
+// jointRows are the joint limit of storage and provider (the ninth review,
+// X1, as ruled): storage at 100 ms a call with the provider at its own limit
+// (Gmail 24 s a call, Graph 20 s, IMAP 6 s a command), and storage at 500 ms
+// with the provider within 5 s a call (2 s a command). Each holds for 1, 4
+// and 100 messages in one unit, new mail and a first import, within a stated
+// number of polls: what the work gives, polls ≈ n·c / (C − o), c the calls
+// an import makes, C the calls a poll's PollBudget holds at the pace, o what
+// a poll spends besides (Graph: a delta read for each of its folders, eight
+// here, and discovery's share; Gmail and IMAP: a read or two), less the
+// store's share; the bound is 1.5 times the count measured plus two polls.
+// Graph between 20 and 25 s a call: an Outlook import needs its two calls in
+// one step, so new mail may wait (TestTheGraphBandWaitsAndRecovers).
+var jointRows = []struct {
 	kind  contracts.MailboxKind
 	pace  time.Duration // a call (Gmail, Graph) or a command (IMAP)
 	store time.Duration
-	polls int
+	// polls bounds new mail and a first import, for 1, 4 and 100
+	// messages: {new, first} each.
+	polls [3][2]int
 }{
-	{contracts.MailboxGmail, 24 * time.Second, 2 * time.Second, 144},
-	{contracts.MailboxGmail, 14 * time.Second, 3 * time.Second, 30},
-	{contracts.MailboxGmail, time.Second, 4 * time.Second, 30},
-	{contracts.MailboxOutlook, 24 * time.Second, 100 * time.Millisecond, 144},
-	{contracts.MailboxOutlook, 14 * time.Second, 2 * time.Second, 30},
-	{contracts.MailboxOutlook, time.Second, 3 * time.Second, 30},
-	{contracts.MailboxIMAP, providersync.IMAPSlowestCommand, 2 * time.Second, 144},
-	{contracts.MailboxIMAP, 3 * time.Second, 2 * time.Second, 30},
-	{contracts.MailboxIMAP, time.Second, 3 * time.Second, 30},
+	{contracts.MailboxGmail, 24 * time.Second, 100 * time.Millisecond, [3][2]int{{2, 2}, {2, 2}, {19, 20}}},
+	{contracts.MailboxGmail, 5 * time.Second, 500 * time.Millisecond, [3][2]int{{2, 2}, {2, 2}, {11, 10}}},
+	{contracts.MailboxOutlook, 20 * time.Second, 100 * time.Millisecond, [3][2]int{{4, 6}, {6, 11}, {106, 167}}},
+	{contracts.MailboxOutlook, 5 * time.Second, 500 * time.Millisecond, [3][2]int{{2, 2}, {2, 2}, {22, 19}}},
+	{contracts.MailboxIMAP, providersync.IMAPSlowestCommand, 100 * time.Millisecond, [3][2]int{{2, 2}, {2, 2}, {11, 11}}},
+	{contracts.MailboxIMAP, 2 * time.Second, 500 * time.Millisecond, [3][2]int{{2, 2}, {2, 2}, {8, 8}}},
 }
 
-func TestNinthJointSeveral(t *testing.T) {
-	for _, r := range ninthJointLimits {
-		for _, initial := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s-%s-%s-initial%t", r.kind, r.pace, r.store, initial), func(t *testing.T) { ninthJoint(t, r.kind, r.pace, r.store, r.polls, initial, true, 4) })
+// TestTheJointLimit plays each row's six cases within their stated polls.
+func TestTheJointLimit(t *testing.T) {
+	if testing.Short() || raceOn {
+		t.Skip("hours of played time; run without -short and -race")
+	}
+	for _, r := range jointRows {
+		for i, n := range []int{1, 4, 100} {
+			for k, initial := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s-%s-%s-%d-initial%t", r.kind, r.pace, r.store, n, initial), func(t *testing.T) {
+					t.Parallel()
+					ninthJoint(t, r.kind, r.pace, r.store, r.polls[i][k], initial, true, n)
+				})
+			}
 		}
 	}
 }
+
 func ninthJoint(t *testing.T, kind contracts.MailboxKind, pace, storeDelay time.Duration, polls int, initial, within bool, messages int) {
 	w := realWorld(t, kind)
 	if initial {
@@ -214,21 +235,6 @@ func TestNinthOracleIMAPAcceptsFreshNonEvidence(t *testing.T) {
 	if len(oracle.findings) == 0 {
 		t.Fatalf("deleting justified=%v after a fresh FactNone and no accepted evidence", v.justified)
 	}
-}
-
-func TestNinthJointLonger(t *testing.T) {
-	for _, initial := range []bool{false, true} {
-		t.Run(fmt.Sprintf("outlook-%t", initial), func(t *testing.T) {
-			ninthJoint(t, contracts.MailboxOutlook, 14*time.Second, 2*time.Second, 144, initial, true, 4)
-		})
-	}
-	t.Run("gmail-initial", func(t *testing.T) {
-		ninthJoint(t, contracts.MailboxGmail, time.Second, 4*time.Second, 144, true, true, 4)
-	})
-}
-
-func TestNinthJointLargerPage(t *testing.T) {
-	ninthJoint(t, contracts.MailboxOutlook, 24*time.Second, 100*time.Millisecond, 144, false, true, 100)
 }
 
 func TestNinthSimModelsPresent(t *testing.T) {

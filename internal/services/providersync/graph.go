@@ -140,8 +140,15 @@ func (st *step) runGraph() (bool, error) {
 		}
 		more = more || m
 	}
-	if err := st.refreshWalk(); err != nil {
-		return false, err
+	if !more {
+		// What the step's work left, once it has none left: a refresh walk
+		// at the end of every step took a slow Graph's calls from the
+		// poll's later steps, and at 20 s a call a poll copied one message
+		// (the ninth review, X1). Discovery's share at the poll's start
+		// still moves it every poll (H2).
+		if err := st.refreshWalk(); err != nil {
+			return false, err
+		}
 	}
 	done, err := st.graphRoundsDone()
 	if err != nil {

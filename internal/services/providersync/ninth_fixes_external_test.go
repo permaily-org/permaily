@@ -285,3 +285,138 @@ func TestAnImportPastTheDepthBoundEndsOnce(t *testing.T) {
 		t.Errorf("its claim was written %d times over 40 polls: refused and claimed again", writes)
 	}
 }
+
+// TestTheGraphBandWaitsAndRecovers (the ninth review, X1): Graph between 20
+// and 25 s a call (24 s here, storage at 100 ms), 100 new messages. An
+// Outlook import needs its two calls in one step, so mail may wait; nothing
+// is lost, a poll that copied nothing is not OK (X2), and once Graph is back
+// at 5 s a call the import goes on by itself: a copy within two polls (a
+// stalled poll measures the pace again, never waiting KeepFor on the one
+// kept) and every message within 22.
+func TestTheGraphBandWaitsAndRecovers(t *testing.T) {
+	if testing.Short() || raceOn {
+		t.Skip("hours of played time; run without -short and -race")
+	}
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	var arrivals []providers.Occurrence
+	for j := range 100 {
+		arrivals = append(arrivals, w.real.box.Add(t, providerstest.Message(19+j), w.clock.Now()))
+	}
+	previous := w.st.Interrupt
+	pace := 24 * time.Second
+	w.real.gr.OnRequest(func(graphtest.Request) { w.clock.Advance(pace) })
+	defer w.real.gr.OnRequest(nil)
+	slowStore := func(ctx context.Context, step store.Step, p, k string) error {
+		w.clock.Advance(100 * time.Millisecond)
+		return previous(ctx, step, p, k)
+	}
+	stored := func() int {
+		n := 0
+		for _, o := range arrivals {
+			if w.stored(a, id, o) {
+				n++
+			}
+		}
+		return n
+	}
+	poll := func() (int, providers.Outcome) {
+		before := stored()
+		w.st.Interrupt = slowStore
+		w.poll(a, id)
+		w.st.Interrupt = previous
+		sc, err := a.ScheduleOf(bg, id)
+		must(t, err)
+		if sc.NextDue.After(w.clock.Now()) {
+			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+		}
+		return stored() - before, sc.LastOutcome
+	}
+	for i := range 24 {
+		copied, outcome := poll()
+		if i > 0 && copied == 0 && outcome == providers.OutcomeOK {
+			// The first learns the parents' links: progress (W1).
+			t.Errorf("band poll %d copied nothing and ended OK", i)
+		}
+	}
+	for _, o := range arrivals {
+		if c := w.claim(a, id, o); c != nil && (c.State == mailboxes.ClaimGone || c.State == mailboxes.ClaimExcluded) {
+			t.Fatalf("a message lost in the band: %+v", c)
+		}
+	}
+	inBand := stored()
+	pace = 5 * time.Second
+	first := -1
+	for i := range 22 {
+		if copied, _ := poll(); copied > 0 && first < 0 {
+			first = i
+		}
+		if stored() == len(arrivals) {
+			break
+		}
+	}
+	t.Logf("in the band %d of 100 copied; back at 5 s, the first copy at poll %d, %d copied", inBand, first, stored())
+	if inBand < len(arrivals) && (first < 0 || first > 1) {
+		t.Errorf("back at 5 s a call, the first copy came at poll %d", first)
+	}
+	if stored() != len(arrivals) {
+		t.Errorf("back at 5 s a call, %d of 100 copied in 22 polls", stored())
+	}
+	held := w.holds(id)
+	if len(slices.Compact(slices.Clone(held))) != len(held) {
+		t.Errorf("a message copied twice: %v", held)
+	}
+}
+
+// TestAStalledPollMeasuresThePaceAgain (the ninth review, X1): Graph at
+// 24.9 s a call with storage at 100 ms, so an import's two calls never fit
+// and the polls send no request at all; then Graph is back at 5 s a call.
+// Two steps that started nothing forget the pace kept, so the next poll
+// measures it again and copies the message within two polls, not after
+// KeepFor (twelve polls).
+func TestAStalledPollMeasuresThePaceAgain(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	previous := w.st.Interrupt
+	pace := 24900 * time.Millisecond
+	requests := 0
+	w.real.gr.OnRequest(func(graphtest.Request) { requests++; w.clock.Advance(pace) })
+	defer w.real.gr.OnRequest(nil)
+	poll := func() {
+		w.st.Interrupt = func(ctx context.Context, step store.Step, p, k string) error {
+			w.clock.Advance(100 * time.Millisecond)
+			return previous(ctx, step, p, k)
+		}
+		w.clock.Advance(providersync.PollEvery)
+		w.poll(a, id)
+		w.st.Interrupt = previous
+	}
+	poll() // the pace measured before the message comes
+	o := w.real.gr.Add(t, providerstest.Message(1), w.clock.Now())
+	for range 4 {
+		poll()
+	}
+	if w.stored(a, id, o) {
+		t.Fatal("setup: the import fitted at 24.9 s a call")
+	}
+	// Without the pace forgotten these polls send no request at all, and
+	// the next ones at 5 s a call neither, until KeepFor.
+	requests = 0
+	pace = 5 * time.Second
+	for i := range 2 {
+		poll()
+		if w.stored(a, id, o) {
+			return
+		}
+		t.Logf("poll %d back at 5 s: %d requests", i, requests)
+	}
+	t.Fatal("back at 5 s a call, the message waited on the pace kept from the stall")
+}

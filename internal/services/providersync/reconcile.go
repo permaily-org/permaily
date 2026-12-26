@@ -367,6 +367,9 @@ type graphWalks struct {
 	// was forgotten, is no progress: W1).
 	began, lastBegan time.Time
 	done             bool
+	// known: the well-known folders the last listing found, given to
+	// each walk that begins so it does not look them up again (X1).
+	known []providers.KnownFolder
 	// at: the last step of this enclave that used them. Walks an enclave
 	// has not used within KeepFor are forgotten and walked again: a walk
 	// hours old taken for the listing reset folders another enclave had
@@ -398,7 +401,7 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 	}
 	if now := st.e.now(); !gw.at.IsZero() && now.Sub(gw.at) > KeepFor {
 		st.e.walkBytes -= walkBytesOf(gw)
-		gw.cur, gw.last = nil, nil
+		gw.cur, gw.last, gw.known = nil, nil, nil
 		st.e.counts["walk_stale"]++
 	}
 	gw.at = st.e.now()
@@ -413,8 +416,8 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 		if cur == nil {
 			// The walk is the enclave's from before its first request, so
 			// a deadline, a throttle or an error keeps what it read (G3).
-			cur = &providers.FolderWalk{}
 			st.e.mu.Lock()
+			cur = &providers.FolderWalk{Known: gw.known}
 			gw.cur, gw.began = cur, st.e.now()
 			st.e.mu.Unlock()
 		}
@@ -472,8 +475,15 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 	if err != nil {
 		return err
 	}
+	var known []providers.KnownFolder
+	for _, f := range l.Folders {
+		if f.WellKnown != "" {
+			known = append(known, providers.KnownFolder{Name: f.WellKnown, ID: f.ID, Parent: f.Parent})
+		}
+	}
 	st.e.mu.Lock()
 	began := gw.lastBegan
+	gw.known = known
 	st.e.mu.Unlock()
 	st.mu.Lock()
 	st.list, st.listBegan = &l, began
@@ -498,7 +508,7 @@ func (st *step) refreshWalk() error {
 		return nil
 	}
 	if gw.cur == nil {
-		gw.cur, gw.began = &providers.FolderWalk{}, st.e.now()
+		gw.cur, gw.began = &providers.FolderWalk{Known: gw.known}, st.e.now()
 	}
 	cur := gw.cur
 	before := walkBytesOf(gw)

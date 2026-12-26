@@ -85,6 +85,17 @@ func (s *source) Walk(ctx context.Context, w *providers.FolderWalk, max int) err
 	return s.settle(s.walk(ctx, w, max))
 }
 
+// knownFolder is a well-known folder an earlier walk found (I2): no
+// request; one not there is looked up.
+func knownFolder(known []providers.KnownFolder, name string) (id, parent string, ok bool, err error) {
+	for _, k := range known {
+		if k.Name == name && k.ID != "" {
+			return k.ID, k.Parent, true, nil
+		}
+	}
+	return "", "", false, nil
+}
+
 // Listing implements providers.FolderWalker.
 func (s *source) Listing(ctx context.Context, w *providers.FolderWalk) (providers.FolderList, error) {
 	done, err := s.enter()
@@ -133,9 +144,12 @@ func (s *source) walk(ctx context.Context, w *providers.FolderWalk, max int) err
 		if !st.reading && !st.start() {
 			if st.looked < len(providers.GraphExcludedWellKnown) {
 				name := providers.GraphExcludedWellKnown[st.looked]
-				id, parent, ok, err := s.lookup(ctx, name)
-				sent++
-				w.Requests++
+				id, parent, ok, err := knownFolder(w.Known, name)
+				if !ok {
+					id, parent, ok, err = s.lookup(ctx, name)
+					sent++
+					w.Requests++
+				}
 				if err != nil {
 					return err
 				}
