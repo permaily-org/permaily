@@ -133,7 +133,7 @@ func TestR113ADeadEnclavesMailboxWaitsItsLeaseAndAPass(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// The test looks once a second.
-			bound := 5*time.Minute + clockSkew + passEvery + time.Duration(ScanBack/time.Minute+2)*c.latency + DeepScanFor + time.Second
+			bound := 5*time.Minute + clockSkew + passEvery + (ScanBack/time.Minute+2)*c.latency + DeepScanFor + time.Second
 			got := r113Polled(t, c.latency, c.due, c.hide)
 			t.Logf("polled after %v (bound %v)", got, bound)
 			if got > bound {
