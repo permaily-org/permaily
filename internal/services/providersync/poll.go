@@ -28,6 +28,9 @@ const (
 
 // pollState is what one poll carries from step to step.
 type pollState struct {
+	// proved: the claims a step of this poll found proved under their
+	// unit's nonce, not read again by its later steps (X1).
+	proved  map[provedKey]bool
 	q       queued
 	started time.Time
 	until   time.Time // the lease's
@@ -713,4 +716,12 @@ func ReauthNotice(account, mailbox string, kind contracts.MailboxKind, breakID, 
 		Key:   notices.ReauthKey(account, mailbox, breakID),
 		Facts: notices.Facts{Provider: kind, Mailbox: mailbox, Break: breakID, Reason: reason},
 	}
+}
+
+// prove keeps that k was found proved, for the poll's later steps.
+func (ps *pollState) prove(k provedKey) {
+	if ps.proved == nil {
+		ps.proved = map[provedKey]bool{}
+	}
+	ps.proved[k] = true
 }

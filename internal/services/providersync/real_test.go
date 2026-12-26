@@ -400,7 +400,7 @@ func (w *world) holds(id string) []int {
 }
 
 var numbers = func() []int {
-	out := make([]int, 64)
+	out := make([]int, 200)
 	for i := range out {
 		out[i] = i + 1
 	}

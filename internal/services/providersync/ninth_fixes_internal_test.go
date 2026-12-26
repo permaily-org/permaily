@@ -1,11 +1,14 @@
 package providersync
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/store"
 )
 
 // TestAResumedUnitJudgesARefusalAgain (the ninth review, X8; Outlook
@@ -48,5 +51,61 @@ func TestAResumedUnitJudgesARefusalAgain(t *testing.T) {
 		if judged != c.judged {
 			t.Errorf("%s %q, marked %v, under its unit's nonce: judged again %v", c.state, c.why, c.marked, judged)
 		}
+	}
+}
+
+// TestAStepsWorkBeforeItsFirstEffectDoesNotGrowWithTheUnit (the ninth
+// review, X1 b): a unit's claims are read as its scan reaches them, a batch
+// only as far as the step's calls fit, and what a step of the poll found
+// proved under the unit's nonce is not read again by its later steps. A
+// page of 100 had every claim read at every step before any work, and at
+// 100 ms a store call and 24 s a Graph call no claim was ever written.
+func TestAStepsWorkBeforeItsFirstEffectDoesNotGrowWithTheUnit(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxOutlook)
+	reads := 0
+	var claim *mailboxes.ProviderClaim
+	st.e.cfg.Importer = &stubImporter{read: func() (*mailboxes.ProviderClaim, error) {
+		reads++
+		if claim == nil {
+			return nil, store.ErrNotFound
+		}
+		return claim, nil
+	}}
+	st.e.keptParents = map[string]keptPlace{}
+	st.budget = &stepBudget{e: st.e, kind: st.kind, id: st.id()}
+	// The pace an earlier step measured: one import's two calls fit, not
+	// two imports'.
+	st.e.keptParents[st.id()+"\x00pace"] = keptPlace{class: providers.Class(20 * time.Second), at: st.e.now()}
+	var u providers.Unit
+	for i := range 100 {
+		u.Changes = append(u.Changes, providers.Change{Occurrence: providers.Occurrence{Kind: contracts.MailboxOutlook, ID: fmt.Sprint("m", i)}})
+	}
+	scope := "test\x00scope"
+	batched := 0
+	run := func(start *UnitStart) unitResult {
+		res, err := st.runUnit(unitRun{scope: scope, u: u, start: start,
+			write: func(*UnitStart) error { return nil },
+			items: func(ch providers.Change, _ *mailboxes.ProviderClaim, _ bool) *work {
+				return &work{o: ch.Occurrence, op: opImport}
+			},
+			batch: func(ws []*work) error { batched = len(ws); return nil },
+		})
+		must(t, err)
+		return res
+	}
+	if res := run(nil); reads != 1 || batched != 1 || res.done {
+		t.Fatalf("a batch whose step fits one import read %d claims and batched %d (done %v)", reads, batched, res.done)
+	}
+	// Resumed, every claim stored under its nonce: the poll's first step
+	// reads each once, its later steps none.
+	claim = &mailboxes.ProviderClaim{State: mailboxes.ClaimStored, CheckedIn: "nonce"}
+	start := &UnitStart{ID: st.unitID(scope, u), Digest: st.unitDigest(u), Nonce: "nonce"}
+	reads = 0
+	if res := run(start); reads != 100 || !res.done {
+		t.Fatalf("first step: %d reads, done %v", reads, res.done)
+	}
+	reads = 0
+	if res := run(start); reads != 0 || !res.done {
+		t.Fatalf("a later step of the poll read %d claims found proved already", reads)
 	}
 }

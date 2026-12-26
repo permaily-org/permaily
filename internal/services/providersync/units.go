@@ -401,9 +401,16 @@ type unitResult struct {
 // runUnit works on one unit (ADR 0042, "Units and progress"): with the
 // same identity and digest as the stored start, an item whose claim holds
 // the start's nonce and is proved by it (provedFor) is not asked of the
-// provider again;
-// otherwise a new nonce, written as the unit's start before its first
-// effect. An effect that is not terminal keeps the unit for a later step.
+// provider again; otherwise a new nonce, written as the unit's start before
+// its first effect. An effect that is not terminal keeps the unit for a
+// later step. Each item's claim is read as the scan reaches it and its
+// effect follows at once (a batch: as many items as the step's calls fit),
+// and what the poll found proved under the nonce is not read again by its
+// later steps, so what a step does before its first effect does not grow
+// with the unit (the ninth review, X1: a step read every claim of a page of
+// 100 before any work, at every step, and at 100 ms a store call and 24 s
+// a Graph call no claim was ever written). Every claim is still read
+// before its own write.
 func (st *step) runUnit(r unitRun) (unitResult, error) {
 	id, dg := st.unitID(r.scope, r.u), st.unitDigest(r.u)
 	nonce, resumed := "", false
@@ -415,10 +422,49 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 		nonce, resumed = r.start.Nonce, true
 	}
 	res := unitResult{done: true}
+	since := st.e.now()
+	if resumed {
+		since = r.start.StartedAt
+	}
+	begun := false
+	// begin writes the unit's start, once, before its first effect.
+	begin := func() error {
+		if begun {
+			return nil
+		}
+		begun = true
+		if !resumed {
+			nonce = random(16)
+			start := &UnitStart{ID: id, Digest: dg, Nonce: nonce, StartedAt: since, After: r.after, AfterDone: r.afterDone}
+			if err := r.write(start); err != nil {
+				return err
+			}
+		}
+		res.effects, res.nonce = true, nonce
+		return nil
+	}
 	var todo []*work
+	calls := 0
 	for _, ch := range r.u.Changes {
 		if err := st.alive(); err != nil {
 			return unitResult{}, err
+		}
+		if resumed && st.ps.proved[provedKey{nonce, ch.Occurrence}] {
+			st.oweTally()
+			continue
+		}
+		if r.batch == nil && !st.mayStart() {
+			// No effect fits: the rest waits for a later step, unread.
+			if !begun {
+				return unitResult{}, nil
+			}
+			res.done = false
+			break
+		}
+		if r.batch != nil && len(todo) > 0 && !st.callsFit(calls+1) {
+			// The batch has what the step's calls fit: the rest unread.
+			res.done = false
+			break
 		}
 		c, err := st.imp().Read(st.ctx, st.box, ch.Occurrence)
 		if errors.Is(err, store.ErrNotFound) {
@@ -439,6 +485,7 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 			// Made terminal by an earlier step of this unit, which counted
 			// it, unless that step's end write was lost: a walk of the
 			// claims says.
+			st.ps.prove(provedKey{nonce, ch.Occurrence})
 			st.oweTally()
 			continue
 		}
@@ -446,57 +493,28 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 		if w == nil {
 			continue
 		}
-		todo = append(todo, w)
-	}
-	if len(todo) == 0 {
-		return res, nil
-	}
-	if !st.mayStart() {
-		return unitResult{}, nil
-	}
-	if !resumed {
-		nonce = random(16)
-		start := &UnitStart{ID: id, Digest: dg, Nonce: nonce, StartedAt: st.e.now(), After: r.after, AfterDone: r.afterDone}
-		if err := r.write(start); err != nil {
+		if r.batch != nil {
+			// A batch's items as far as the step's calls fit: the rest is
+			// read by a later step.
+			n := st.callsOf(w)
+			if w.op == opImport {
+				n = max(n, 2)
+			}
+			if len(todo) > 0 && !st.callsFit(calls+n) {
+				res.done = false
+				break
+			}
+			todo, calls = append(todo, w), calls+n
+			continue
+		}
+		if err := begin(); err != nil {
 			return unitResult{}, err
 		}
-	}
-	res.effects, res.nonce = true, nonce
-	since := st.e.now()
-	if resumed {
-		since = r.start.StartedAt
-	}
-	for _, w := range todo {
 		w.nonce, w.since = nonce, since
 		if w.pass == 0 {
 			w.pass = passUnit
 		}
-	}
-	if r.batch != nil {
-		if err := r.batch(todo); err != nil {
-			return unitResult{}, err
-		}
-		for _, w := range todo {
-			if w.settleOnly {
-				// Decided if it could be, never what holds its unit: the
-				// walk of the claims takes it over otherwise (U6).
-				continue
-			}
-			if !w.terminal {
-				res.done = false
-			}
-			if w.waited {
-				res.waiting = true
-			}
-		}
-		return res, nil
-	}
-	for _, w := range todo {
-		if !st.mayStart() {
-			res.done = false
-			break
-		}
-		err := st.one(w)
+		err = st.one(w)
 		if errors.Is(err, errWait) {
 			if !w.settleOnly {
 				res.done, res.waiting = false, true
@@ -510,5 +528,42 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 			res.done = false
 		}
 	}
+	if len(todo) == 0 {
+		return res, nil
+	}
+	if !st.mayStart() {
+		return unitResult{}, nil
+	}
+	if err := begin(); err != nil {
+		return unitResult{}, err
+	}
+	for _, w := range todo {
+		w.nonce, w.since = nonce, since
+		if w.pass == 0 {
+			w.pass = passUnit
+		}
+	}
+	if err := r.batch(todo); err != nil {
+		return unitResult{}, err
+	}
+	for _, w := range todo {
+		if w.settleOnly {
+			// Decided if it could be, never what holds its unit: the walk
+			// of the claims takes it over otherwise (U6).
+			continue
+		}
+		if !w.terminal {
+			res.done = false
+		}
+		if w.waited {
+			res.waiting = true
+		}
+	}
 	return res, nil
+}
+
+// provedKey is a claim found proved under a unit's nonce (provedFor).
+type provedKey struct {
+	nonce string
+	o     providers.Occurrence
 }
