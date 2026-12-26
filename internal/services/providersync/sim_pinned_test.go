@@ -679,6 +679,18 @@ var simPinned = []struct {
 		name: "an imap large listing is met whatever the class a second later", defect: "6h-large-listed", want: "", later: true,
 		script: generate(79272, contracts.MailboxIMAP, 30),
 	},
+	{
+		// 6i: a cut Graph import in a mailbox of many folders at 24 s a
+		// call waited for its folder's turn in the rotation, longer than its
+		// kept page lived; the oldest pending unit's folder now goes first
+		// (keptFirst, R15.3).
+		name: "a cut graph import's folder goes first", defect: "6i-oldest-unit-first", want: "", later: true,
+		script: generate(92082, contracts.MailboxOutlook, 30),
+	},
+	{
+		name: "a cut graph import's folder goes first, again", defect: "6i-oldest-unit-first", want: "", later: true,
+		script: generate(94117, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
