@@ -105,6 +105,9 @@ type Engine struct {
 	// logged).
 	limits     map[string]int
 	unreadable map[string]int
+	// refused: when a mailbox's last body read was refused with a 401
+	// (D33).
+	refused map[string]time.Time
 	// personDone are the claims the person deleted whose copy this
 	// enclave found gone (or deleted): looked at once.
 	personDone map[string]bool
@@ -150,6 +153,8 @@ type Engine struct {
 type heldToken struct {
 	token   providers.Secret
 	expires time.Time
+	// at: when it was refreshed.
+	at time.Time
 }
 
 var (
@@ -175,7 +180,7 @@ func New(cfg Config) (*Engine, error) {
 	return &Engine{
 		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
 		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
-		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{},
+		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, refused: map[string]time.Time{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{},
 		keptPages: map[string]keptPage{}, keptLinks: map[string]keptPlace{}, keptParents: map[string]keptPlace{},
 	}, nil
 }
@@ -450,6 +455,17 @@ func (e *Engine) rememberPerson(k string) {
 	e.personDone[k] = true
 }
 
+// bodyRefused notes a body's read refused with a 401 now, and answers the
+// one before it when it was lately (within two polls): a token refreshed
+// since then and refused again is no invalidated token (D33).
+func (e *Engine) bodyRefused(mailbox string, now time.Time) (time.Time, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	prev, ok := e.refused[mailbox]
+	e.refused[mailbox] = now
+	return prev, ok && now.Sub(prev) <= 2*PollEvery+PollJitter
+}
+
 // readOK forgets the failed reads of o.
 func (e *Engine) readOK(mailbox string, o providers.Occurrence) {
 	k := mailbox + "\x00" + string(o.Kind) + "\x00" + o.Scope() + "\x00" + o.Identifier()
@@ -599,6 +615,7 @@ func (e *Engine) forget(mailbox string) {
 	e.mu.Lock()
 	delete(e.accounts, mailbox)
 	delete(e.tokens, mailbox)
+	delete(e.refused, mailbox)
 	delete(e.seen, mailbox)
 	if gw := e.walks[mailbox]; gw != nil {
 		e.walkBytes -= walkBytesOf(gw)

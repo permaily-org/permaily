@@ -459,20 +459,22 @@ func TestA401OnEveryReadIsBounded(t *testing.T) {
 	for i := range 3 {
 		w.fake.Add(t, providerstest.Message(10+i), w.clock.Now())
 	}
-	before := w.tokens.count()
-	w.poll(a, id)
-	if n := w.tokens.count() - before; n > providersync.UnauthorizedRefreshes {
-		t.Fatalf("%d refreshes in a poll", n)
+	var outcomes []providers.Outcome
+	for range 4 {
+		before := w.tokens.count()
+		w.poll(a, id)
+		if n := w.tokens.count() - before; n > providersync.UnauthorizedRefreshes+1 {
+			t.Fatalf("%d refreshes in a poll", n)
+		}
+		s, _ := a.ScheduleOf(bg, id)
+		outcomes = append(outcomes, s.LastOutcome)
+		if g := w.grantOf(a, id); g.State == mailboxes.GrantBroken {
+			if g.BrokenWhy != providers.WhyUnauthorized {
+				t.Fatalf("broken for %s", g.BrokenWhy)
+			}
+			return
+		}
+		w.clock.Advance(providersync.PollEvery + providersync.PollJitter)
 	}
-	if s, _ := a.ScheduleOf(bg, id); s.LastOutcome != providers.OutcomeUnauthorized {
-		t.Fatalf("the poll ended %s", s.LastOutcome)
-	}
-	if g := w.grantOf(a, id); g.State == mailboxes.GrantBroken {
-		t.Fatal("broken after one poll")
-	}
-	w.clock.Advance(providersync.PollEvery + providersync.PollJitter)
-	w.poll(a, id)
-	if g := w.grantOf(a, id); g.State != mailboxes.GrantBroken || g.BrokenWhy != providers.WhyUnauthorized {
-		t.Fatalf("two polls ended unauthorized: grant %+v", g)
-	}
+	t.Fatalf("every body read refused for four polls, the grant still good: outcomes %v", outcomes)
 }

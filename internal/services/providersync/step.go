@@ -47,6 +47,8 @@ type step struct {
 	counted bool
 	// folds are the fold# entries this step read, by the folder's HMAC.
 	folds map[string]*foldEntry
+	// tokenAt: when the access token this step reads with was refreshed.
+	tokenAt time.Time
 	// begun: this step began a reconciliation, which checks every claim
 	// after this step's reads: one more owed now is paid by it.
 	begun bool

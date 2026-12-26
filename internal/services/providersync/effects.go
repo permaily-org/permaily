@@ -577,6 +577,15 @@ func (st *step) fetch(w *work) error {
 	st.budget.importMode(w.adm.listed)
 	got, err := st.source(w).Raw(st.ctx, w.o, *bp)
 	st.budget.importMode(false)
+	if errors.Is(err, providers.ErrUnauthorized) {
+		// A body refused with a token refreshed since the last body
+		// refused (lately): the poll ends unauthorized unless a later body
+		// is read (D33). One refused with an older token is its refresh's
+		// to mend (a token the provider invalidated).
+		if prev, ok := st.e.bodyRefused(st.id(), st.e.now()); ok && !st.tokenAt.Before(prev) {
+			st.ps.last401 = true
+		}
+	}
 	switch {
 	case errors.Is(err, providers.ErrNotFound) && st.kind != contracts.MailboxIMAP:
 		// A Gmail 404, a Graph ErrorItemNotFound: the very answer its

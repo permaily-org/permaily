@@ -38,8 +38,9 @@ type pollState struct {
 	// whose refresh still worked).
 	refreshed bool
 	// refreshes: the refreshes a 401 made this poll, at most
-	// UnauthorizedRefreshes; last401: a 401 no body read has followed, so
-	// the poll ends unauthorized, never OK (D33).
+	// UnauthorizedRefreshes; last401: a body's read was refused with a
+	// 401 and no body read since succeeded, so the poll ends unauthorized,
+	// never OK (D33).
 	refreshes int
 	last401   bool
 	box401    *mailboxes.ProviderBox
@@ -198,7 +199,8 @@ func (e *Engine) release(ctx context.Context, q queued, se *schedEntry, ps *poll
 	}
 	next := ps.started.Add(PollEvery + jitter(q.mailbox))
 	if ps.last401 && ps.outcome == providers.OutcomeOK {
-		// A 401 no body read followed: the mail stopped (D33). Right after
+		// A body's read refused and none read since: the mail stopped
+		// (D33). Right after
 		// a poll that ended so, the grant is broken, at its current
 		// version (a refresh may have rotated it since).
 		ps.outcome = providers.OutcomeUnauthorized
@@ -460,6 +462,7 @@ func (e *Engine) accessToken(ctx context.Context, st *step, g *mailboxes.Grant, 
 	held, ok := e.tokens[id]
 	e.mu.Unlock()
 	if ok && held.expires.Sub(now) > tokenMargin {
+		st.tokenAt = held.at
 		return held.token, true
 	}
 	if e.cfg.Tokens == nil {
@@ -499,8 +502,9 @@ func (e *Engine) accessToken(ctx context.Context, st *step, g *mailboxes.Grant, 
 		*g = next
 	}
 	e.mu.Lock()
-	e.tokens[id] = heldToken{token: got.AccessToken, expires: got.ExpiresAt}
+	e.tokens[id] = heldToken{token: got.AccessToken, expires: got.ExpiresAt, at: now}
 	e.mu.Unlock()
+	st.tokenAt = now
 	return got.AccessToken, true
 }
 
@@ -557,7 +561,7 @@ func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, s
 		e.breakGrant(ctx, st.box, g, f.Why)
 	case errors.Is(err, providers.ErrUnauthorized):
 		e.dropToken(st.box.Box.MailboxID)
-		ps.last401, ps.box401 = true, &st.box
+		ps.box401 = &st.box
 		if ps.refreshed && st.budget != nil && st.budget.made() < 2 || ps.refreshes >= UnauthorizedRefreshes {
 			// A fresh token refused at its first call, or a 401 past this
 			// poll's refreshes: the poll ends unauthorized, never OK; right
