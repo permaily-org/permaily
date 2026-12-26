@@ -88,8 +88,9 @@ func (st *step) run() (bool, error) {
 	}
 	werr := st.end()
 	if werr != nil {
+		// The fold# texts kept stay: a write that failed forgot its own,
+		// and the next write of one gone stale meets its version (U3).
 		st.lostCounts()
-		st.ps.folds = nil
 	}
 	if werr != nil && err == nil && !errors.Is(werr, errSyncLost) {
 		err = werr

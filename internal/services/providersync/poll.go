@@ -581,7 +581,6 @@ func (e *Engine) dropToken(mailbox string) {
 // from.
 func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, sched *Schedule, err error) {
 	ps := st.ps
-	ps.folds = nil
 	if st.ctx != nil && st.ctx.Err() != nil && !errors.Is(err, errPanicked) && !errors.Is(err, providers.ErrTimeout) {
 		// The step's own deadline passed while a call was under way (an
 		// adapter may answer it as its own cancellation): the step ran out

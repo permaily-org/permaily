@@ -297,7 +297,13 @@ func (st *step) readFold(h string) (*foldEntry, error) {
 	return f, nil
 }
 
-// listFolds lists every fold# entry's HMAC (at most MaxFolders, two pages).
+// listFolds lists every fold# entry (at most MaxFolders, three pages of a
+// query each) and keeps each one's text for the poll's steps, so a folder's
+// cursor is read by its listing's page, not by a read of its own: at a
+// slow store eighty folders' reads, one by one, took every step of a poll
+// and the inbox waited (the sixth review, U3). What a later write of the
+// poll kept is newer and stays; a write that meets another version
+// forgets it, and it is read again.
 func (st *step) listFolds() (map[string]bool, error) {
 	out := map[string]bool{}
 	after := ""
@@ -310,8 +316,21 @@ func (st *step) listFolds() (map[string]bool, error) {
 			return nil, err
 		}
 		for _, ent := range page {
-			out[strings.TrimPrefix(ent.Key, mailboxes.KeyFold)] = true
+			h := strings.TrimPrefix(ent.Key, mailboxes.KeyFold)
+			out[h] = true
 			after = ent.Key
+			plain, err := envelope.OpenText(st.box.Box.Key, ent.Value, st.aad(PurposeFold, ent.Key))
+			if err != nil {
+				continue // read on its own, and counted, by readFold
+			}
+			if _, err := UnmarshalFold(plain); err != nil {
+				continue
+			}
+			st.foldMu.Lock()
+			if t, ok := st.ps.foldText(h); !ok || t.version < ent.Version {
+				st.ps.keepFold(h, foldText{plain: plain, version: ent.Version})
+			}
+			st.foldMu.Unlock()
 		}
 		if len(page) < 100 {
 			return out, nil
