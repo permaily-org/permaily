@@ -877,7 +877,24 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				}
 				return nil
 			}
-			if !f.Included || (c != nil && c.State == mailboxes.ClaimStored) {
+			if !f.Included {
+				// Passed over, unless a claim of it is left unfinished: an
+				// import or a check its worker left, which this unit is
+				// the one event to name again, is decided now on its own
+				// reads, a refusal keeping a published copy, never a
+				// removal without evidence (the sixth review, U6).
+				if c == nil || c.Deleted {
+					return nil
+				}
+				switch c.State {
+				case mailboxes.ClaimImporting:
+					return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: true, graphLive: true, date: ch.Date}, size: ch.Size, settleOnly: true}
+				case mailboxes.ClaimChecking:
+					return &work{o: ch.Occurrence, op: opCheck, settleOnly: true}
+				}
+				return nil
+			}
+			if c != nil && c.State == mailboxes.ClaimStored {
 				return nil
 			}
 			if round {

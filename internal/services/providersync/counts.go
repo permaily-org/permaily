@@ -234,13 +234,13 @@ func (st *step) walkPages(ctx context.Context) error {
 		for i := range page {
 			t.add(page[i].Counts())
 			t.After = page[i].Key
-			if c := &page[i]; !c.Deleted && c.State == mailboxes.ClaimDeleting && st.e.now().Sub(c.ClaimedAt) >= mailboxes.ClaimStale {
+			if c := &page[i]; !c.Deleted && st.leftOver(c) {
 				// A claim its worker left unfinished, which no event may
 				// name again (its message deleted or moved where no unit
 				// reads it): this step takes it over (finishOwed), so a
 				// deletion stopped after its commit is finished, and an
 				// import's published copy decided, within TallyEvery and
-				// the walk (D35).
+				// the walk (D35, U6).
 				st.e.oweFinish(st.id(), c.Occurrence)
 			}
 		}
@@ -268,4 +268,20 @@ func (st *step) walkPages(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// leftOver says the walk of the claims takes c over: a deletion committed
+// and stale (D35), or an import or a check stale for a whole TallyEvery,
+// so its own unit, and the reconciliation, had their turns first (an
+// import taken over as soon as it was stale broke one still under way:
+// Outlook 6284; the sixth review, U6).
+func (st *step) leftOver(c *mailboxes.ProviderClaim) bool {
+	age := st.e.now().Sub(c.ClaimedAt)
+	switch c.State {
+	case mailboxes.ClaimDeleting:
+		return age >= mailboxes.ClaimStale
+	case mailboxes.ClaimImporting, mailboxes.ClaimChecking:
+		return age >= TallyEvery
+	}
+	return false
 }

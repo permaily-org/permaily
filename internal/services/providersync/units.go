@@ -26,7 +26,20 @@ import (
 // time stays owed; any other is forgotten once tried (the walk finds it
 // again if it is still unfinished).
 func (st *step) finishOwed() error {
-	for _, o := range st.e.owedFinishes(st.id()) {
+	owed := st.e.owedFinishes(st.id())
+	if len(owed) > 0 && st.kind == contracts.MailboxOutlook && st.list == nil {
+		// A Graph import is placed with the step's listing: read first,
+		// or its takeover found its parent unplaced and waited, every
+		// walk (the sixth review, U6).
+		if err := st.listFolders(); err != nil {
+			if errors.Is(err, errDiscovering) {
+				return nil
+			}
+			return err
+		}
+		st.ps.list = st.list
+	}
+	for _, o := range owed {
 		if !st.mayStart() {
 			return nil
 		}
@@ -408,6 +421,11 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 			return unitResult{}, err
 		}
 		for _, w := range todo {
+			if w.settleOnly {
+				// Decided if it could be, never what holds its unit: the
+				// walk of the claims takes it over otherwise (U6).
+				continue
+			}
 			if !w.terminal {
 				res.done = false
 			}
@@ -424,13 +442,15 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 		}
 		err := st.one(w)
 		if errors.Is(err, errWait) {
-			res.done, res.waiting = false, true
+			if !w.settleOnly {
+				res.done, res.waiting = false, true
+			}
 			continue
 		}
 		if err != nil {
 			return unitResult{}, err
 		}
-		if !w.terminal {
+		if !w.terminal && !w.settleOnly {
 			res.done = false
 		}
 	}

@@ -91,6 +91,9 @@ type work struct {
 	unplaced bool
 	// placeRefused: refused (or rejected) for its place, read in the step.
 	placeRefused bool
+	// settleOnly: a claim an excluded folder's unit found left unfinished,
+	// decided if it can be, never what holds the unit (U6).
+	settleOnly bool
 	// since is when its unit began (its unit's start, a reconciliation's),
 	// openedAt when its claim write in this step was done: what a link of
 	// a folder's ancestry must be read after to refuse, or remove (S2).
