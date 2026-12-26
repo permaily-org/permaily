@@ -679,7 +679,31 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	if fe.c == nil || fe.c.Role == roleGone {
 		return true, false, nil
 	}
-	round := fe.c.Delta == "" || fe.c.Backfill != "" || fe.c.Round
+	if fe.c.Round && fe.c.Delta != "" && fe.c.Unit == nil && !st.ps.liveRead[f.Folder] {
+		// An add-only round over a live position kept: a page of the live
+		// delta first, once a poll, then the round's share, so new mail
+		// does not wait behind a long round (the ninth review, X4). U11's
+		// order holds: a removal the old delta brings is decided as any
+		// (a round's import of that message ends gone on its body's
+		// not-found), one message in both is one claim, and a reset of
+		// either clears both (graphReset).
+		if st.ps.liveRead == nil {
+			st.ps.liveRead = map[string]bool{}
+		}
+		st.ps.liveRead[f.Folder] = true
+		done, effected, err := st.graphPage(fe, f, true)
+		if err != nil || effected || !done {
+			return false, effected, err
+		}
+	}
+	return st.graphPage(fe, f, false)
+}
+
+// graphPage reads one page of a folder and works on its units: the round's
+// (or the first) when there is one, else the live delta's; live reads the
+// live delta during an add-only round, moving only its position.
+func (st *step) graphPage(fe *foldEntry, f FolderState, live bool) (done, effected bool, err error) {
+	round := !live && (fe.c.Delta == "" || fe.c.Backfill != "" || fe.c.Round)
 	scope := providers.Scope{Kind: contracts.MailboxOutlook, Folder: fe.c.FolderID}
 	var page providers.Page
 	link := fe.c.Delta
@@ -690,6 +714,9 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	// pending, is not read again for KeepFor: its unit replays from it
 	// (H7). Every claim and every effect's evidence is read in the step.
 	pk := st.id() + "\x00" + f.Folder
+	if live {
+		pk += "\x00live"
+	}
 	kp, kept := st.e.keptPageOf(pk)
 	kept = kept && kp.round == round && kp.link == link
 	pageAt := kp.at
@@ -791,6 +818,14 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	if resumedFrom != nil {
 		page.Done = resumedFrom.AfterDone
 		page.Next.Link, page.Head.Link = resumedFrom.After, resumedFrom.After
+	}
+	if live {
+		// The live position moves; the round's stays where it is.
+		fe.c.Delta = page.Next.Link
+		if page.Done {
+			fe.c.Delta = page.Head.Link
+		}
+		return true, effected, nil
 	}
 	if page.Done && fe.c.Round {
 		// An add-only round's end: its snapshot's own delta link is

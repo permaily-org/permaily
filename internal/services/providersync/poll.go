@@ -104,6 +104,9 @@ type pollState struct {
 	// first is the Graph folder whose import a step deferred for its
 	// time: the next step begins with it.
 	first string
+	// liveRead: the folders whose live delta this poll read during their
+	// add-only round (X4).
+	liveRead map[string]bool
 	// gmailRead: the poll read Gmail's history to its end.
 	gmailRead bool
 	// folds are the fold# entries as this poll last read or wrote them,

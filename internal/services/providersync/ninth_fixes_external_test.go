@@ -2,6 +2,7 @@ package providersync_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/emersion/go-imap/v2"
 
 	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/envelope"
+	inboxpkg "github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/graph/graphtest"
 	"github.com/permaily-org/permaily/internal/providers/imap/imaptest"
@@ -129,5 +132,93 @@ func TestAPollThatPutsOffItsWorkIsNotOK(t *testing.T) {
 		if sc.LastOutcome == providers.OutcomeOK {
 			t.Errorf("poll %d left its import undone and ended OK: counts=%v", i, a.Counts())
 		}
+	}
+}
+
+// ninthRound is a mailbox whose inbox owes an add-only round over its live
+// position kept, long at 14 s a call (4,000 old messages its admission
+// refuses), with a message copied before the round began.
+func ninthRound(t *testing.T) (w *world, a *enclave, id, inbox, kept string) {
+	w = realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	for i := range 4000 {
+		g.Deliver("inbox", w.clock.Now().Add(-30*24*time.Hour), providerstest.Message(1000+i))
+	}
+	a = w.enclave()
+	w.fill()
+	id = w.connect(a)
+	w.settle(a, id, 12)
+	kept = g.Deliver("inbox", w.clock.Now(), providerstest.Message(2))
+	w.settle(a, id, 2)
+	if !slices.Contains(w.holds(id), 2) {
+		t.Fatal("setup: the message before the round was not copied")
+	}
+	inbox = g.WellKnownID("inbox")
+	for key, f := range readFolds(w, a, id) {
+		if f.FolderID == inbox {
+			f.Round, f.Backfill = true, ""
+			box := w.box(a, id)
+			ent, err := w.st.Memory.GetEntry(bg, inboxpkg.Partition(id), key)
+			must(t, err)
+			plain, err := providersync.MarshalFold(f)
+			must(t, err)
+			ent.Value, err = envelope.SealText(box.Box.Key, plain, envelope.AAD(providersync.PurposeFold, id, key))
+			must(t, err)
+			must(t, w.st.Memory.PutEntry(bg, ent))
+		}
+	}
+	return w, a, id, inbox, kept
+}
+
+// TestALiveReadDuringARoundKeepsU11sOrder (the ninth review, X4): while an
+// add-only round runs, each poll reads the live delta first, and U11's
+// order holds: a message removed after the round's snapshot began loses its
+// copy, a message new during the round is copied once (it is in the live
+// delta and may be in the round's later pages), and a reset in the middle
+// ends with both still so.
+func TestALiveReadDuringARoundKeepsU11sOrder(t *testing.T) {
+	for _, reset := range []bool{false, true} {
+		t.Run(fmt.Sprint("reset-", reset), func(t *testing.T) {
+			w, a, id, inbox, kept := ninthRound(t)
+			g := w.real.gr
+			roundPages := 0
+			arrived := ""
+			g.OnRequest(func(r graphtest.Request) {
+				w.clock.Advance(14 * time.Second)
+				if r.Op == graphtest.OpDelta && r.Folder == inbox && !strings.Contains(r.RawQuery, "deltatoken") {
+					if roundPages++; roundPages == 2 {
+						arrived = g.Deliver("inbox", w.clock.Now(), providerstest.Message(1))
+						g.Purge(kept)
+					}
+				}
+			})
+			for i := range 4 {
+				if reset && i == 2 {
+					g.ExpireDeltaTokens()
+				}
+				w.poll(a, id)
+				w.clock.Advance(providersync.PollEvery)
+			}
+			g.OnRequest(nil)
+			if arrived == "" {
+				t.Fatal("setup: nothing arrived during the round")
+			}
+			held := w.holds(id)
+			if n := len(slices.DeleteFunc(slices.Clone(held), func(n int) bool { return n != 1 })); n != 1 {
+				t.Errorf("the message new during the round is held %d times, not once: %v", n, held)
+			}
+			for range 30 {
+				w.poll(a, id)
+				w.clock.Advance(providersync.PollEvery)
+			}
+			held = w.holds(id)
+			if slices.Contains(held, 2) {
+				t.Errorf("the message removed during the round kept its copy: %v", held)
+			}
+			if n := len(slices.DeleteFunc(slices.Clone(held), func(n int) bool { return n != 1 })); n != 1 {
+				t.Errorf("after the round, the new message is held %d times: %v", n, held)
+			}
+		})
 	}
 }
