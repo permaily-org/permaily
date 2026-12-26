@@ -297,6 +297,14 @@ func (e *Engine) scanShort(ctx context.Context, rb *readBudget) {
 	e.mu.Unlock()
 }
 
+// deepPending says a deep pass was cut, by its caps or an error, and goes
+// on from its position at the next pass.
+func (e *Engine) deepPending() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.deep.started
+}
+
 // scanDeep walks the due minutes of the last DueLife oldest first from its
 // own position, at most ScanEntriesMax entries and DeepScanFor of index
 // reads, moving past every entry it examines, whether it took it, found

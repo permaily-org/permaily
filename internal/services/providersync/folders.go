@@ -67,7 +67,8 @@ func (st *step) folderOf(h string) (int, bool) {
 }
 
 // reconcileFolders brings sync.folders up to this step's discovery:
-// folders new to it added (only baselined, never a loss); a folder's class
+// folders new to it added (only baselined, never a loss), and those gone
+// from it that never had a cursor dropped; a folder's class
 // followed; a fold# without its cursor given it, or deleted when a
 // complete discovery no longer lists the folder; a cursor whose fold# is
 // gone is a lost checkpoint, which resets. It answers the HMACs of
@@ -84,6 +85,31 @@ func (st *step) reconcileFolders() (toBaseline []providers.Folder, lost bool, er
 	if s.PartialFolders != !l.Complete {
 		s.PartialFolders = !l.Complete
 		st.dirty = true
+	}
+	if l.Complete || len(s.Folders) >= providers.MaxFolders {
+		// A folder that never got a cursor (an excluded one) and that
+		// discovery no longer lists leaves the list before the new ones
+		// enter it: nothing else retires it, and in a long-lived mailbox
+		// the deleted ones filled MaxFolders, so a new included folder was
+		// refused for good (the thirteenth review, R13.1). The row holds
+		// nothing: listed again, the folder is a new one, as any folder
+		// without a cursor; so an incomplete discovery (a folder too deep,
+		// for ever) drops them too, only once their room is needed, since
+		// what it lists may change from one to the next. One with a cursor
+		// is retired by its own read (markGoneFolders, imapMissing).
+		kept := make([]FolderState, 0, len(s.Folders))
+		for _, f := range s.Folders {
+			if _, listed := byHMAC[f.Folder]; listed || f.Cursor {
+				kept = append(kept, f)
+			}
+		}
+		if len(kept) < len(s.Folders) {
+			s.Folders = kept
+			if s.NextFolder > len(kept) {
+				s.NextFolder = 0
+			}
+			st.dirty = true
+		}
 	}
 	for _, f := range l.Folders {
 		h := st.folderHMAC(f.ID)

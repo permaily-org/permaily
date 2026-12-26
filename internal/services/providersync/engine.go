@@ -423,7 +423,13 @@ func (e *Engine) Run(ctx context.Context) {
 		}
 		if now.Sub(lastRepair) >= RepairEvery {
 			lastRepair = now
+			pending := e.deepPending()
 			e.Repair(ctx)
+			if pending && !e.deepPending() {
+				// The repair's own passes ended the deep pass: the next in
+				// an hour, not now again.
+				lastDeep = e.now()
+			}
 			e.pruneIdle(now)
 			e.logCounts()
 		}

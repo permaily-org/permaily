@@ -42,10 +42,11 @@ func (e *Engine) Repair(ctx context.Context) {
 			// ordinary pass that Run would make meanwhile, for the mail due
 			// since and the leases that ended (the twelfth review, R12.1:
 			// 2,000 overdue mailboxes at 500 ms a read, first poll after 34
-			// minutes).
+			// minutes), a deep pass left unfinished going on in them as in
+			// Run's (the thirteenth, R13.2).
 			e.dispatch(ctx)
 			if e.now().Sub(passed) >= passEvery {
-				e.Pass(ctx, false)
+				e.Pass(ctx, e.deepPending())
 				passed = e.now()
 			}
 		}
@@ -99,6 +100,11 @@ func (e *Engine) repairOne(parent context.Context, id string) {
 			}
 		}
 		if err == nil && ent != nil {
+			// Its account, read here, so the admission counts it before
+			// the mailbox's first poll in this enclave (R13.3).
+			e.mu.Lock()
+			e.accounts[id], e.seen[id] = box.Account, now
+			e.mu.Unlock()
 			e.weigh(ctx, *ent, se)
 		}
 	}
