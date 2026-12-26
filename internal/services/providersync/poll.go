@@ -77,8 +77,9 @@ type pollState struct {
 	// before the folders' rotation.
 	reconcileShared bool
 	// foldList is the fold# listing under way, kept across the poll's steps
-	// (V1).
-	foldList *foldListing
+	// (V1); foldBytes what the kept fold# texts hold (FoldTextBytes).
+	foldList  *foldListing
+	foldBytes int
 	// passedOver are the Graph folders whose fold# passed over additions
 	// for place, and when (owedResets): each owes its round once a listing
 	// begun after that places it included.
@@ -202,7 +203,7 @@ func (e *Engine) recoverStep(ps *pollState, more *bool) {
 	if p := recover(); p != nil {
 		e.panicked()
 		ps.fail(errPanicked)
-		ps.folds = nil
+		ps.folds, ps.foldBytes = nil, 0
 		*more = false
 	}
 }

@@ -173,14 +173,17 @@ func TestTheFolderCursorsCodec(t *testing.T) {
 			t.Errorf("imap, %s: %v", name, err)
 		}
 	}
-	// Each field within its bound, the whole past 8 KiB: JSON writes a
-	// quote as two bytes.
+	// Each field within its bound, every byte of its links one JSON writes
+	// as two: still within MaxFoldBytes, which is derived from the fields'
+	// bounds (the eighth review, W3: a round's three valid links passed
+	// the old 8 KiB).
 	angled := "https://graph.microsoft.com/v1.0/me/mailFolders('AQMkInbox')/messages/delta?$deltatoken="
 	angled += strings.Repeat(`"`, providers.MaxLinkBytes-len(angled))
-	past := graphCursor()
-	past.Delta, past.Backfill = angled, angled
-	if _, err := MarshalFold(past); !errors.Is(err, ErrCodec) {
-		t.Errorf("past 8 KiB: %v", err)
+	worst := graphCursor()
+	worst.Delta, worst.Backfill = angled, angled
+	worst.Unit = &UnitStart{ID: strings.Repeat("a", 64), Digest: strings.Repeat("b", 64), Nonce: strings.Repeat("c", 32), StartedAt: time.Unix(1_800_000_000, 0), After: angled, AfterDone: true}
+	if _, err := MarshalFold(worst); err != nil {
+		t.Errorf("three worst links within their bounds: %v", err)
 	}
 	if c, err := UnmarshalFold([]byte(strings.Repeat(" ", MaxFoldBytes+1))); err == nil {
 		t.Errorf("read past its bound: %+v", c)

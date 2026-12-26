@@ -394,7 +394,8 @@ func (ps *pollState) foldText(h string) (foldText, bool) {
 	return t, ok
 }
 
-// keepFold keeps a fold# entry for the poll's later steps.
+// keepFold keeps a fold# entry for the poll's later steps, within
+// FoldTextBytes in all: past it, an entry is read on its own when used.
 func (ps *pollState) keepFold(h string, t foldText) {
 	if ps == nil {
 		return
@@ -402,15 +403,28 @@ func (ps *pollState) keepFold(h string, t foldText) {
 	if ps.folds == nil {
 		ps.folds = map[string]foldText{}
 	}
+	old := len(ps.folds[h].plain)
+	if ps.foldBytes-old+len(t.plain) > FoldTextBytes {
+		ps.forgetFold(h)
+		return
+	}
+	ps.foldBytes += len(t.plain) - old
 	ps.folds[h] = t
 }
 
 // forgetFold drops one, after a write that failed or a delete.
 func (ps *pollState) forgetFold(h string) {
 	if ps != nil {
+		ps.foldBytes -= len(ps.folds[h].plain)
 		delete(ps.folds, h)
 	}
 }
+
+// FoldTextBytes bounds the fold# texts a poll keeps across its steps: they
+// take the place of the fold listing page's decoded share in the poll's
+// page reservation (PageBytes, 4 MiB a page decoded), however large
+// MaxFoldBytes is (W3).
+const FoldTextBytes = 4 << 20
 
 // deleteFold deletes a folder's cursor as read.
 func (st *step) deleteFold(f *foldEntry) error {

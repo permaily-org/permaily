@@ -155,9 +155,19 @@ const (
 	// the encodings; a codec refuses a value past its bound rather than
 	// write it (T123).
 	MaxSyncBytes     = 16 << 10
-	MaxFoldBytes     = 8 << 10
+	MaxFoldBytes     = 3*2*providers.MaxLinkBytes + 2*providers.MaxIDBytes + foldFixedBytes
 	MaxAwayBytes     = 512
 	MaxScheduleBytes = 1 << 10
+	// foldFixedBytes is a fold#'s fields but its links and folder id: its
+	// role, unit (id, digest, nonce, times), positions, marks and the
+	// JSON around them. MaxFoldBytes is Graph's worst, from it: three
+	// links at MaxLinkBytes (the delta, the round's page and the unit's
+	// after), every byte of a link and of the folder id at most two once
+	// encoded (a quote or a backslash; HTML's characters are not escaped),
+	// so it cannot fall behind a link added (the eighth review, W3). An
+	// IMAP cursor's name (MaxFolderBytes) and two positions (MaxKeyBytes)
+	// are less.
+	foldFixedBytes = 2 << 10
 )
 
 // ScheduleShard is the shard of a mailbox's schedule entry, from its
