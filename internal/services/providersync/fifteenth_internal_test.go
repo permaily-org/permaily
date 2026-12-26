@@ -76,7 +76,7 @@ func TestFifteenthReserveAtOrdinaryAndSlowPaces(t *testing.T) {
 	}
 	st.e.writePace.Store(int64(100 * time.Millisecond))
 	st.reserveWrites()
-	if st.cutoff() != 20400*time.Millisecond {
+	if st.cutoff() != 21900*time.Millisecond { // 204 writes, and the wait for Graph's rate
 		t.Fatalf("slow-row reserve: %v", st.cutoff())
 	}
 	st.e.writePace.Store(int64(500 * time.Millisecond))
