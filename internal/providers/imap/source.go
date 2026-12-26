@@ -99,8 +99,11 @@ func (s *session) fault(ctx context.Context, err error) error {
 		return ctx.Err()
 	}
 	if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
-		// The connection's deadline was the call's, and met it first.
-		if parent != nil && parent.Err() == nil {
+		// The connection's deadline was the call's, and met it first: the
+		// call's own bound only when its deadline is earlier than its
+		// caller's, decided by the deadlines, not by which timer has run
+		// (a connection's deadline is met an instant before either).
+		if parent != nil && providers.OwnBound(parent, ctx) {
 			return providers.ErrTimeout
 		}
 		return context.DeadlineExceeded

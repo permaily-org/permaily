@@ -326,8 +326,14 @@ func (s *source) transportFailure(ctx, tctx context.Context, err error) error {
 		return providers.ErrTimeout
 	case errors.Is(err, providers.ErrEgressRefused):
 		return providers.ErrEgressRefused
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded) && providers.OwnBound(ctx, tctx):
+		// The transport met the call's own deadline, earlier than its
+		// caller's: decided by the deadlines, not by which timer has run.
 		return providers.ErrTimeout
+	case errors.Is(err, context.DeadlineExceeded):
+		// The caller's deadline, met by the transport an instant before
+		// its timer: the caller's end, not the provider's timeout.
+		return context.DeadlineExceeded
 	}
 	return providers.ErrUnavailable
 }

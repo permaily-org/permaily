@@ -2,29 +2,51 @@ package providers
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 )
 
-// R3 (the fourth review of #310): a call's context is bounded at its
-// timeout on the step's clock when the step gives one, on the wall clock
-// otherwise.
-func TestCallContext(t *testing.T) {
-	asked := time.Duration(0)
-	played := WithCallClock(context.Background(), func(p context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-		asked = d
+// A call's context tells its own bound from its caller's end: by its cause
+// once ended, by the deadlines before (the sixth review's U1).
+func TestACallsOwnBound(t *testing.T) {
+	// Its own bound first: ended with ErrTimeout as its cause.
+	cctx, cancel := CallContext(context.Background(), time.Millisecond)
+	defer cancel()
+	if !OwnBound(context.Background(), cctx) {
+		t.Fatal("a call with no caller's deadline: not its own bound")
+	}
+	<-cctx.Done()
+	if !TimedOut(cctx) || !OwnBound(context.Background(), cctx) {
+		t.Fatal("a call past its own bound: not timed out")
+	}
+	// Its caller's deadline first: the caller's end, before and after.
+	parent, pcancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer pcancel()
+	cctx2, cancel2 := CallContext(parent, time.Hour)
+	defer cancel2()
+	if OwnBound(parent, cctx2) {
+		t.Fatal("a caller's earlier deadline taken for the call's own bound")
+	}
+	<-cctx2.Done()
+	if TimedOut(cctx2) || OwnBound(parent, cctx2) {
+		t.Fatal("a caller's end taken for the call's own bound")
+	}
+	// A caller's later deadline: the call's own bound, before it ends.
+	later, lcancel := context.WithTimeout(context.Background(), time.Hour)
+	defer lcancel()
+	cctx3, cancel3 := CallContext(later, time.Minute)
+	defer cancel3()
+	if !OwnBound(later, cctx3) {
+		t.Fatal("a call's earlier bound not its own")
+	}
+	// A call's context of a step's clock with no deadline of its own: only
+	// its cause decides.
+	clocked := WithCallClock(context.Background(), func(p context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 		return context.WithCancel(p)
 	})
-	ctx, cancel := CallContext(played, CallTimeout)
-	defer cancel()
-	if asked != CallTimeout || ctx.Err() != nil {
-		t.Fatalf("the step's clock was asked %v: %v", asked, ctx.Err())
+	cctx4, cancel4 := CallContext(clocked, time.Minute)
+	if OwnBound(clocked, cctx4) {
+		t.Fatal("a call with no deadline taken for its own bound")
 	}
-	wall, stop := CallContext(context.Background(), time.Nanosecond)
-	defer stop()
-	<-wall.Done()
-	if !errors.Is(wall.Err(), context.DeadlineExceeded) {
-		t.Fatalf("on the wall clock: %v", wall.Err())
-	}
+	cancel4()
 }

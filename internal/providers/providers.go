@@ -1192,3 +1192,23 @@ func CallContext(ctx context.Context, d time.Duration) (context.Context, context
 func TimedOut(ctx context.Context) bool {
 	return ctx.Err() != nil && errors.Is(context.Cause(ctx), ErrTimeout)
 }
+
+// OwnBound says a call's context cctx, made from parent by CallContext,
+// ends at its own bound rather than at parent's end: by their causes once
+// one has ended, else by their deadlines (the call's earlier than
+// parent's, or parent with none), never by which timer has run, since a
+// connection's deadline may be met an instant before either.
+func OwnBound(parent, cctx context.Context) bool {
+	if TimedOut(cctx) {
+		return true
+	}
+	if cctx.Err() != nil || parent.Err() != nil {
+		return false
+	}
+	cd, ok := cctx.Deadline()
+	if !ok {
+		return false
+	}
+	pd, ok := parent.Deadline()
+	return !ok || cd.Before(pd)
+}

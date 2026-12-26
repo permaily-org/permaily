@@ -234,3 +234,31 @@ func (c *parted) Read(p []byte) (int, error) {
 	}
 	return n, nil
 }
+
+// A call whose caller's deadline is earlier than the call's own bound,
+// on a silent command: the connection's deadline, the caller's, may be met
+// an instant before either context's timer has run, and the call ends as
+// its caller's end (context.DeadlineExceeded, a step out of its time),
+// never as the call's own timeout, a failure backed off from (the sixth
+// review's U1, as CI's race job found it). Decided by the deadlines, so it
+// holds every time; CI repeats it.
+func TestACallerDeadlineBeforeTheBoundIsTheCallers(t *testing.T) {
+	for range 20 {
+		h := &scripted{answer: func(tag, line string) string {
+			if strings.HasPrefix(line, "EXAMINE") {
+				return hang
+			}
+			return standard
+		}}
+		s, _, err := open(t, h, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		_, err = s.Baseline(ctx, inbox)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, providers.ErrTimeout) {
+			t.Fatalf("a caller's deadline before the call's bound: %v", err)
+		}
+	}
+}
