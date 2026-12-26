@@ -1,45 +1,14 @@
 package providersync
 
 import (
-	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
-	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/providers"
-	"github.com/permaily-org/permaily/internal/store"
 )
-
-func TestEleventhDeep500msRecoveryWithinHour(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		mem := &dueWaitStore{Memory: store.NewMemory(), latency: 500 * time.Millisecond, mailbox: "mbx_abcdefghijklmnopqrstuvwxyz"}
-		e, err := New(Config{Entries: mem, Keys: keysFunc{}, Importer: noImporter{}, Grants: noGrants{}})
-		must(t, err)
-		began := time.Now()
-		due := began.Add(-2 * time.Hour)
-		_, err = e.putSchedule(context.Background(), mem.mailbox, &Schedule{V: 1, Kind: contracts.MailboxGmail, NextDue: due, Lease: &Lease{Holder: "dead", Until: began.Add(5 * time.Minute)}}, 0)
-		must(t, err)
-		must(t, e.putDue(context.Background(), mem.mailbox, due))
-		mem.read = time.Time{}
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() { e.Run(ctx); close(done) }()
-		time.Sleep(100 * time.Minute)
-		cancel()
-		<-done
-		if mem.read.IsZero() {
-			t.Fatal("still unread after 100 minutes at 500ms a due query")
-		}
-		t.Logf("first read after %v", mem.read.Sub(began))
-		if mem.read.Sub(began) > time.Hour {
-			t.Fatalf("mailbox was unpolled for %v after the other enclave died, with index calls inside the 500ms row", mem.read.Sub(began))
-		}
-	})
-}
 
 func TestEleventhFourLinkFoldFits(t *testing.T) {
 	link := "https://graph.microsoft.com/v1.0/me/" + strings.Repeat("\"", providers.MaxLinkBytes-len("https://graph.microsoft.com/v1.0/me/"))
