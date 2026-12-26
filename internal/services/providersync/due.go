@@ -227,7 +227,7 @@ func (e *Engine) scanShort(ctx context.Context, rb *readBudget) {
 	}
 	read := 0
 	// The minute of now, from its start, at every pass.
-	head, err := e.cfg.Entries.ListEntries(ctx, DuePartition(now), "", "", ScanEntriesMax/2)
+	head, err := e.listDue(ctx, DuePartition(now), "", ScanEntriesMax/2, e.now().Add(DueReadFor))
 	if err != nil {
 		e.count("scan_failed")
 		return
@@ -238,7 +238,7 @@ func (e *Engine) scanShort(ctx context.Context, rb *readBudget) {
 	}
 	for read < ScanEntriesMax && !pos.minute.After(now) {
 		limit := ScanEntriesMax - read
-		page, err := e.cfg.Entries.ListEntries(ctx, DuePartition(pos.minute), "", pos.after, limit)
+		page, err := e.listDue(ctx, DuePartition(pos.minute), pos.after, limit, e.now().Add(DueReadFor))
 		if err != nil {
 			e.count("scan_failed")
 			break
@@ -284,7 +284,11 @@ func (e *Engine) scanDeep(ctx context.Context, rb *readBudget) (done, read bool)
 	entries, failed := 0, false
 	for entries < ScanEntriesMax && !pos.minute.After(now) && e.now().Sub(start) < DeepScanFor {
 		limit := ScanEntriesMax - entries
-		page, err := e.cfg.Entries.ListEntries(ctx, DuePartition(pos.minute), "", pos.after, limit)
+		deadline := e.now().Add(DueReadFor)
+		if end := start.Add(DeepScanFor); end.Before(deadline) {
+			deadline = end
+		}
+		page, err := e.listDue(ctx, DuePartition(pos.minute), pos.after, limit, deadline)
 		if err != nil {
 			e.count("scan_failed")
 			failed = true
@@ -300,10 +304,27 @@ func (e *Engine) scanDeep(ctx context.Context, rb *readBudget) (done, read bool)
 		}
 	}
 	done = pos.minute.After(now)
+	if done {
+		// Ended: the next deep pass begins at the oldest retained minute
+		// again. Kept, its position was a minute that an hour later is no
+		// longer after now, and every older minute went unread for good: a
+		// mailbox whose only due minute this pass passed over while another
+		// enclave's lease held it was never polled again (6f, Gmail 63644).
+		pos = scanPos{}
+	}
 	e.mu.Lock()
 	e.deep = pos
 	e.mu.Unlock()
 	return done, !failed
+}
+
+// listDue reads a page of a due minute under a deadline of its own: a held
+// index read is counted as the scan's failure, and the rest of the pass
+// (dispatch, its retries) goes on (the tenth review, R10.5).
+func (e *Engine) listDue(ctx context.Context, partition, after string, limit int, deadline time.Time) ([]store.Entry, error) {
+	rctx, cancel := withDeadline(ctx, e.clock, deadline)
+	defer cancel()
+	return e.cfg.Entries.ListEntries(rctx, partition, "", after, limit)
 }
 
 // consider holds a due entry's mailbox ready when it is due and fits: an
@@ -391,6 +412,10 @@ const ScheduleReadFor = 15 * time.Second
 // later (X3). At 100 ms a due query a pass reads 150 minutes, so the whole
 // DueLife takes 29 passes, about 15 minutes; at 10 ms, 3 passes.
 const DeepScanFor = passEvery
+
+// DueReadFor bounds one read of the due index (R10.5): a store call past
+// it is past the stated slowest storage (5 s a call) as well.
+const DueReadFor = 5 * time.Second
 
 // readBudget is what is left of a pass's ScheduleReadFor.
 type readBudget struct{ left time.Duration }
