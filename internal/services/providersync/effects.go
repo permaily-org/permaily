@@ -94,6 +94,9 @@ type work struct {
 	// settleOnly: a claim an excluded folder's unit found left unfinished,
 	// decided if it can be, never what holds the unit (U6).
 	settleOnly bool
+	// parentFirst: its kept place is excluded, so its parent is read again
+	// before any body, as a live addition's is.
+	parentFirst bool
 	// since is when its unit began (its unit's start, a reconciliation's),
 	// openedAt when its claim write in this step was done: what a link of
 	// a folder's ancestry must be read after to refuse, or remove (S2).
@@ -464,9 +467,17 @@ func (st *step) placeFirst(w *work, per time.Duration) error {
 		parent = ev.Parent
 		st.keepParent(w, parent)
 	}
-	_, settled, err := st.placeOf(w, parent, st.sinceOf(w))
+	class, settled, err := st.placeOf(w, parent, st.sinceOf(w))
 	if err != nil {
 		return err
+	}
+	if settled && class == providers.ClassExcluded && fits(1) {
+		// Placed excluded: refused on its parent read again now, before
+		// any body, as a live addition is (J7): one call, not two. Two,
+		// its refusal never fit a slow step once its place was past
+		// MaxFolderDepth (Outlook 29985).
+		w.parentFirst = true
+		return nil
 	}
 	if !settled || !fits(2) {
 		st.e.count("import_deferred")
@@ -542,7 +553,7 @@ func (st *step) fetch(w *work) error {
 			}
 		}
 	}
-	if w.adm.graphLive {
+	if w.adm.graphLive || w.parentFirst {
 		// A live addition's parent before its body (J7, choice 50); one an
 		// earlier step of this enclave read, within KeepFor, is not read
 		// again (H7): the parent read after the body decides.

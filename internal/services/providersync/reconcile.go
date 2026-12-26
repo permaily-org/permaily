@@ -582,7 +582,13 @@ func (st *step) ancestry(w *work, folder string, since time.Time, strict bool) (
 	// walk follows the links; fresh: only links read at or after since.
 	walk := func(fresh bool) (class providers.Class, oldest time.Time, missing string) {
 		cur := folder
+		seen := map[string]bool{}
 		for depth := 0; depth <= providers.MaxFolderDepth && root != ""; depth++ {
+			if seen[cur] {
+				// A folder its own ancestor: no place.
+				return providers.ClassUnknown, oldest, ""
+			}
+			seen[cur] = true
 			if list.WellKnownOf(cur) != "" {
 				return providers.ClassExcluded, oldest, ""
 			}
@@ -603,6 +609,15 @@ func (st *step) ancestry(w *work, folder string, since time.Time, strict bool) (
 				return providers.ClassUnknown, oldest, ""
 			}
 			cur = l.value
+		}
+		if root != "" {
+			// A chain past MaxFolderDepth: a folder no listing lists, so
+			// not imported (partial_folders), as a refusal for its place
+			// that keeps a published copy. Unknown, its import waited at
+			// every takeover and held its unit, and the messages behind
+			// it were never copied (found by the slow lives on fresh
+			// seeds, Outlook 29985: one claim taken over 9,351 times).
+			return providers.ClassExcluded, oldest, ""
 		}
 		return providers.ClassUnknown, oldest, ""
 	}

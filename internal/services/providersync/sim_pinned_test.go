@@ -506,11 +506,10 @@ var simPinned = []struct {
 		script: generate(25198, contracts.MailboxIMAP, 30),
 	},
 	{
-		// Fresh seeds on 6a9cde0: an import nine links deep taken over at
-		// every poll for a month, the inbox's unit and three messages
-		// behind it never copied; passes from U4's commit, its cause still
-		// traced.
-		name: "a deep import behind the inbox's unit ends", defect: "fresh", want: "",
+		// D44 (fresh seeds on 6a9cde0): a message in a folder past
+		// MaxFolderDepth, its import unplaced at every takeover for a
+		// month, held the inbox's unit and three messages behind it.
+		name: "a message past the depth bound holds no unit", defect: "D44", want: "",
 		script: generate(29985, contracts.MailboxOutlook, 30),
 	},
 	{

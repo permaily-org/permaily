@@ -2,6 +2,7 @@ package providersync_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -266,5 +267,58 @@ func TestSixthReviewSlowFoldReadsStarveInbox(t *testing.T) {
 	}
 	if !w.stored(a, id, o) {
 		t.Fatalf("slow fold prerequisites starve inbox: %+v counts=%v", w.claim(a, id, o), a.Counts())
+	}
+}
+
+// TestAMessagePastTheDepthBoundHoldsNoUnit: a message moved, while its
+// unit is read, into a folder one link past MaxFolderDepth, which no
+// listing places, is not copied (as partial_folders says) and its claim
+// ends: before, its import ended unplaced at every takeover and held the
+// unit, and the message behind it was never copied (found by the slow
+// lives on fresh seeds, Outlook 29985: one claim taken over 9,351 times).
+func TestAMessagePastTheDepthBoundHoldsNoUnit(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	deep := "inbox"
+	for i := 2; i <= providers.MaxFolderDepth+1; i++ {
+		deep = g.CreateFolder(deep, fmt.Sprintf("d%d", i))
+	}
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	first := g.Deliver("inbox", w.clock.Now(), providerstest.Message(1))
+	g.Deliver("inbox", w.clock.Now(), providerstest.Message(2))
+	// At a slow Graph's pace the unit's page is kept (H7), so its replay
+	// names the moved message again.
+	inbox := g.WellKnownID("inbox")
+	read, moved := false, false
+	g.OnRequest(func(r graphtest.Request) {
+		w.clock.Advance(21 * time.Second)
+		switch {
+		case r.Op == graphtest.OpDelta && r.Folder == inbox && !read:
+			read = true
+		case read && !moved:
+			// The request after the inbox's page: the page named it.
+			moved = true
+			g.Move(first, deep)
+		}
+	})
+	for range 24 {
+		w.poll(a, id)
+		if sc, err := a.ScheduleOf(bg, id); err == nil && sc.NextDue.After(w.clock.Now()) {
+			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+		}
+	}
+	g.OnRequest(nil)
+	if !moved {
+		t.Fatal("setup: the move was not made")
+	}
+	if !slices.Contains(w.holds(id), 2) {
+		t.Fatalf("the message behind one past the depth bound was not copied: held=%v counts=%v", w.holds(id), a.Counts())
+	}
+	if c := w.claim(a, id, providers.Occurrence{Kind: contracts.MailboxOutlook, ID: first}); c != nil && !c.Terminal() {
+		t.Fatalf("the claim of a message past the depth bound is still %s", c.State)
 	}
 }
