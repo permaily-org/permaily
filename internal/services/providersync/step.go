@@ -370,6 +370,9 @@ func (st *step) writeFold(f *foldEntry) error {
 	}
 	ent := &store.Entry{Partition: st.partition(), Key: f.key, Value: sealed, Version: f.version, UpdatedAt: st.e.now()}
 	h := strings.TrimPrefix(f.key, foldKey(""))
+	st.foldMu.Lock()
+	before, had := st.ps.foldText(h)
+	st.foldMu.Unlock()
 	if err := st.e.cfg.Entries.PutEntry(st.ctx, ent); err != nil {
 		st.foldMu.Lock()
 		st.ps.forgetFold(h)
@@ -377,7 +380,11 @@ func (st *step) writeFold(f *foldEntry) error {
 		return err
 	}
 	f.version, f.dirty = ent.Version, false
-	st.ps.progressed.Store(true)
+	if !had || positionsMoved(before.plain, f.c) {
+		// A cursor or a unit moved: durable progress; a time written
+		// again (a presence check's) is none (W1).
+		st.ps.progressed.Store(true)
+	}
 	st.foldMu.Lock()
 	st.ps.keepFold(h, foldText{plain: plain, version: ent.Version})
 	st.foldMu.Unlock()
@@ -536,4 +543,24 @@ func (st *step) handoff() {
 		}
 	}
 	st.handoffs = nil
+}
+
+// positionsMoved says the cursor c moves a position the text before held:
+// a round's page, a unit, a UID, a backlog, a backfill's end, a role.
+func positionsMoved(before []byte, c *FolderCursor) bool {
+	b, err := UnmarshalFold(before)
+	if err != nil {
+		return true
+	}
+	unit := func(u *UnitStart) string {
+		if u == nil {
+			return ""
+		}
+		return u.ID + u.Digest + u.Nonce
+	}
+	// A Graph delta link is new at every read, changes or none: no
+	// progress by itself (what its changes ended is, as claims).
+	return b.Backfill != c.Backfill || b.Round != c.Round || unit(b.Unit) != unit(c.Unit) ||
+		b.UIDValidity != c.UIDValidity || b.UIDNext != c.UIDNext || b.Backlog != c.Backlog || b.BackfillDone != c.BackfillDone ||
+		b.Role != c.Role
 }

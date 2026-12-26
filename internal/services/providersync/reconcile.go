@@ -361,8 +361,11 @@ const (
 // progress and the last done.
 type graphWalks struct {
 	cur, last *providers.FolderWalk
-	// began: when cur's first request was sent, and last's.
+	// began: when cur's first request was sent, and last's; done: a walk
+	// of this mailbox ended in this enclave once (a walk again, after one
+	// was forgotten, is no progress: W1).
 	began, lastBegan time.Time
+	done             bool
 	// at: the last step of this enclave that used them. Walks an enclave
 	// has not used within KeepFor are forgotten and walked again: a walk
 	// hours old taken for the listing reset folders another enclave had
@@ -430,11 +433,19 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 			if err != nil {
 				return err
 			}
+			// The first walk's requests move its discovery toward its end
+			// (W1).
+			st.e.mu.Lock()
+			first := !gw.done
+			st.e.mu.Unlock()
+			if first {
+				st.ps.progressed.Store(true)
+			}
 		}
 		st.e.mu.Lock()
 		if cur.Done {
 			last, cur = cur, nil
-			gw.lastBegan = gw.began
+			gw.lastBegan, gw.done = gw.began, true
 			st.e.counts["folders_walked"]++
 		}
 		gw.cur, gw.last = cur, last
@@ -510,7 +521,7 @@ func (st *step) refreshWalk() error {
 	}
 	if cur.Done {
 		st.e.mu.Lock()
-		gw.last, gw.cur, gw.lastBegan = cur, nil, gw.began
+		gw.last, gw.cur, gw.lastBegan, gw.done = cur, nil, gw.began, true
 		st.e.mu.Unlock()
 		st.e.count("folders_walked")
 	}
@@ -642,6 +653,15 @@ func (st *step) ancestry(w *work, folder string, since time.Time, strict bool) (
 		}
 		if err != nil {
 			return providers.ClassUnknown, false, err
+		}
+		st.e.mu.Lock()
+		prev, known := st.e.keptLinks[st.id()+"\x00"+missing]
+		st.e.mu.Unlock()
+		if !known || prev.value != p {
+			// A link learnt anew moves a place toward its end: a deep
+			// place read a link a poll is no stalled import (W1); one read
+			// again, the same, is none.
+			st.ps.progressed.Store(true)
 		}
 		keepIn(st.e, &st.e.keptLinks, st.id()+"\x00"+missing, keptPlace{value: p, at: st.e.now()})
 	}

@@ -53,7 +53,38 @@ func (t tallying) around(c *mailboxes.ProviderClaim, f func() error) error {
 	before := c.Counts()
 	err := f()
 	t.st.tally(c.Key, c.Counts().Less(before))
+	if err == nil {
+		t.st.ps.noteClaim(c)
+	}
 	return err
+}
+
+// noteClaim notes a claim the poll wrote: ended (a copy published, a
+// refusal, a gone), durable progress; left importing, checking or deleting,
+// work the poll left undone until a later write ends it (W1: a claim taken
+// over at every poll and never ended is no progress).
+func (ps *pollState) noteClaim(c *mailboxes.ProviderClaim) {
+	if ps == nil || c == nil {
+		return
+	}
+	ps.claimsMu.Lock()
+	defer ps.claimsMu.Unlock()
+	if ps.open == nil {
+		ps.open = map[string]bool{}
+	}
+	if c.Terminal() || c.Deleted {
+		delete(ps.open, c.Key)
+		ps.progressed.Store(true)
+		return
+	}
+	ps.open[c.Key] = true
+}
+
+// claimsOpen says the poll left a claim it wrote unfinished.
+func (ps *pollState) claimsOpen() bool {
+	ps.claimsMu.Lock()
+	defer ps.claimsMu.Unlock()
+	return len(ps.open) > 0
 }
 
 // acquired counts a claim's acquisition: only a takeover of a gone or
@@ -61,6 +92,9 @@ func (t tallying) around(c *mailboxes.ProviderClaim, f func() error) error {
 func (t tallying) acquired(c *mailboxes.ProviderClaim, err error) (*mailboxes.ProviderClaim, error) {
 	if err == nil && c.Acquired == mailboxes.AcquiredFresh {
 		t.st.tally(c.Key, c.Counts().Less(c.Replaced))
+	}
+	if err == nil {
+		t.st.ps.noteClaim(c)
 	}
 	return c, err
 }

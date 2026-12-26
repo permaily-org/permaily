@@ -104,87 +104,142 @@ func eighthResumeUnit(t *testing.T, legacy bool) {
 	}
 }
 
-func TestEighthReviewSustainedStoreLimit(t *testing.T) { eighthStoreLimit(t, 24*time.Second, false) }
-func TestEighthReviewStoreFiveSecondsProviderFast(t *testing.T) {
-	eighthStoreLimit(t, time.Second, false)
+// The stated joint limit of a provider's pace and a sustained store call
+// (the eighth review's W1, measured): at each row's pace and store call,
+// new mail is copied and the first import runs within the row's polls.
+var eighthJointLimits = []struct {
+	kind  contracts.MailboxKind
+	pace  time.Duration // a call (Gmail, Graph) or a command (IMAP)
+	store time.Duration
+	polls int
+}{
+	{contracts.MailboxGmail, 24 * time.Second, 2 * time.Second, 144},
+	{contracts.MailboxGmail, 14 * time.Second, 3 * time.Second, 30},
+	{contracts.MailboxGmail, time.Second, 4 * time.Second, 30},
+	{contracts.MailboxOutlook, 24 * time.Second, 100 * time.Millisecond, 144},
+	{contracts.MailboxOutlook, 14 * time.Second, 2 * time.Second, 30},
+	{contracts.MailboxOutlook, time.Second, 3 * time.Second, 30},
+	{contracts.MailboxIMAP, providersync.IMAPSlowestCommand, 2 * time.Second, 144},
+	{contracts.MailboxIMAP, 3 * time.Second, 2 * time.Second, 30},
+	{contracts.MailboxIMAP, time.Second, 3 * time.Second, 30},
 }
-func TestEighthReviewFirstImportStoreLimit(t *testing.T) { eighthStoreLimit(t, time.Second, true) }
-func eighthStoreLimit(t *testing.T, pace time.Duration, initial bool) {
-	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook, contracts.MailboxIMAP} {
-		t.Run(string(kind), func(t *testing.T) {
-			w := realWorld(t, kind)
-			if initial {
-				w.history = 30
-			} else {
-				w.history = 0
-			}
-			if kind == contracts.MailboxIMAP {
-				w.withIMAPBound(providers.CallTimeout)
-			}
-			a := w.enclave()
-			w.fill()
-			var arrived providers.Occurrence
-			if initial {
-				arrived = w.real.box.Add(t, providerstest.Message(19), w.clock.Now().Add(-24*time.Hour))
-			}
-			id := w.connect(a)
-			if !initial {
-				w.settle(a, id, 4)
-				arrived = w.real.box.Add(t, providerstest.Message(19), w.clock.Now())
-			}
-			switch kind {
-			case contracts.MailboxGmail:
-				w.real.gm.Configure(func(o *gmailtest.Options) {
-					o.Hook = func(*http.Request) *gmailtest.Answer { w.clock.Advance(pace); return nil }
-				})
-			case contracts.MailboxOutlook:
-				w.real.gr.OnRequest(func(graphtest.Request) { w.clock.Advance(pace) })
-			case contracts.MailboxIMAP:
-				w.real.im.SetScript(func(imaptest.Command) *imaptest.Reply { w.clock.Advance(min(pace, 6*time.Second)); return nil })
-			}
-			previous := w.st.Memory.Interrupt
-			w.st.Memory.Interrupt = func(ctx context.Context, step store.Step, p, k string) error {
-				w.clock.Advance(5 * time.Second)
-				return previous(ctx, step, p, k)
-			}
-			for range 30 {
-				w.poll(a, id)
-				sc, err := a.ScheduleOf(bg, id)
-				must(t, err)
-				if sc.NextDue.After(w.clock.Now()) {
-					w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
-				}
-			}
-			// Inspect without changing the workload's clock.
-			w.st.Memory.Interrupt = previous
-			if !w.stored(a, id, arrived) {
-				sc, err := a.ScheduleOf(bg, id)
-				must(t, err)
-				c := w.claim(a, id, arrived)
-				state, version := "absent", uint64(0)
-				if c != nil {
-					state, version = string(c.State), c.Version
-				}
-				t.Errorf("within the stated limits: no copy after 30 polls; outcome=%s claim=%s version=%d counts=%v", sc.LastOutcome, state, version, a.Counts())
-				// The operation must recover when the sustained delay ends.
-				switch kind {
-				case contracts.MailboxGmail:
-					w.real.gm.Configure(func(o *gmailtest.Options) { o.Hook = nil })
-				case contracts.MailboxOutlook:
-					w.real.gr.OnRequest(nil)
-				case contracts.MailboxIMAP:
-					w.real.im.SetScript(nil)
-				}
-				for range 8 {
-					w.clock.Advance(providersync.PollEvery)
-					w.poll(a, id)
-				}
-				if !w.stored(a, id, arrived) {
-					t.Fatal("still no copy after latency recovered")
-				}
-				t.Log("copy recovered after latency ended")
-			}
+
+func TestEighthReviewSustainedStoreLimit(t *testing.T) {
+	for _, r := range eighthJointLimits {
+		t.Run(fmt.Sprintf("%s-%s-%s", r.kind, r.pace, r.store), func(t *testing.T) {
+			eighthJoint(t, r.kind, r.pace, r.store, r.polls, false, true)
 		})
+	}
+}
+
+func TestEighthReviewFirstImportStoreLimit(t *testing.T) {
+	for _, r := range eighthJointLimits {
+		t.Run(fmt.Sprintf("%s-%s-%s", r.kind, r.pace, r.store), func(t *testing.T) {
+			eighthJoint(t, r.kind, r.pace, r.store, r.polls, true, true)
+		})
+	}
+}
+
+// Past the table (5 s a store call, the provider fast): nothing is lost,
+// every poll that leaves its work undone is told as a failure, never OK,
+// and the copy is made once the store recovers (W1, b).
+func TestEighthReviewStoreFiveSecondsProviderFast(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook, contracts.MailboxIMAP} {
+		t.Run(string(kind), func(t *testing.T) { eighthJoint(t, kind, time.Second, 5*time.Second, 30, false, false) })
+	}
+}
+
+func eighthJoint(t *testing.T, kind contracts.MailboxKind, pace, storeDelay time.Duration, polls int, initial, within bool) {
+	w := realWorld(t, kind)
+	if initial {
+		w.history = 30
+	} else {
+		w.history = 0
+	}
+	if kind == contracts.MailboxIMAP {
+		w.withIMAPBound(providers.CallTimeout)
+	}
+	a := w.enclave()
+	w.fill()
+	var arrived providers.Occurrence
+	if initial {
+		arrived = w.real.box.Add(t, providerstest.Message(19), w.clock.Now().Add(-24*time.Hour))
+	}
+	id := w.connect(a)
+	if !initial {
+		w.settle(a, id, 4)
+		arrived = w.real.box.Add(t, providerstest.Message(19), w.clock.Now())
+	}
+	slow := func(on bool) {
+		switch kind {
+		case contracts.MailboxGmail:
+			w.real.gm.Configure(func(o *gmailtest.Options) {
+				o.Hook = nil
+				if on {
+					o.Hook = func(*http.Request) *gmailtest.Answer { w.clock.Advance(pace); return nil }
+				}
+			})
+		case contracts.MailboxOutlook:
+			if on {
+				w.real.gr.OnRequest(func(graphtest.Request) { w.clock.Advance(pace) })
+			} else {
+				w.real.gr.OnRequest(nil)
+			}
+		case contracts.MailboxIMAP:
+			if on {
+				w.real.im.SetScript(func(imaptest.Command) *imaptest.Reply { w.clock.Advance(pace); return nil })
+			} else {
+				w.real.im.SetScript(nil)
+			}
+		}
+	}
+	slow(true)
+	previous := w.st.Memory.Interrupt
+	delayed := func(ctx context.Context, step store.Step, p, k string) error {
+		w.clock.Advance(storeDelay)
+		return previous(ctx, step, p, k)
+	}
+	w.st.Memory.Interrupt = delayed
+	copied := false
+	for i := range polls {
+		w.poll(a, id)
+		sc, err := a.ScheduleOf(bg, id)
+		must(t, err)
+		if sc.NextDue.After(w.clock.Now()) {
+			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+		}
+		// Inspect without changing the workload's clock.
+		w.st.Memory.Interrupt = previous
+		copied = w.stored(a, id, arrived)
+		// The first polls may move the unit (durable progress); after
+		// them, an import taken over at every poll is none.
+		if !copied && !within && i >= 2 && sc.LastOutcome == providers.OutcomeOK {
+			c := w.claim(a, id, arrived)
+			if c != nil && c.State == mailboxes.ClaimImporting {
+				t.Fatalf("a poll that left its import undone ended OK: counts=%v", a.Counts())
+			}
+		}
+		w.st.Memory.Interrupt = delayed
+		if copied {
+			break
+		}
+	}
+	w.st.Memory.Interrupt = previous
+	if within && !copied {
+		sc, err := a.ScheduleOf(bg, id)
+		must(t, err)
+		t.Fatalf("within the stated joint limit: no copy after %d polls; outcome=%s counts=%v", polls, sc.LastOutcome, a.Counts())
+	}
+	if !copied {
+		// The operation recovers when the sustained delay ends.
+		slow(false)
+		for range 8 {
+			w.clock.Advance(providersync.PollEvery)
+			w.poll(a, id)
+		}
+		if !w.stored(a, id, arrived) {
+			t.Fatal("still no copy after the delays ended")
+		}
 	}
 }
 

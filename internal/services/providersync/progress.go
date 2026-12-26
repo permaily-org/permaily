@@ -6,10 +6,12 @@ import (
 	"github.com/permaily-org/permaily/internal/providers"
 )
 
-// A poll's progress (the seventh review, V2): a provider call that read
-// mail or folders completed, or a cursor, a unit or a claim moved. A poll
-// with none of it read nothing, whatever its steps returned, and ends as a
-// timeout (poll_no_progress), backed off from and shown.
+// A poll's progress (the seventh review, V2; the eighth, W1): durable, a
+// claim ended or a copy published (tallying), a cursor or a unit moved (a
+// fold# written); a read that completed counts only when the poll left
+// nothing undone. A poll with none of it ends as a timeout
+// (poll_no_progress), backed off from and shown: a claim taken over at
+// every poll and never ended is no progress.
 
 // progressSource marks the poll's progress at each call that completes.
 type progressSource struct {
@@ -17,9 +19,11 @@ type progressSource struct {
 	ps *pollState
 }
 
+// mark notes a read that completed: progress only when the poll then
+// leaves nothing undone (W1).
 func (p progressSource) mark(err error) {
 	if err == nil {
-		p.ps.progressed.Store(true)
+		p.ps.readOK.Store(true)
 	}
 }
 
@@ -66,6 +70,8 @@ type progressWalker struct {
 	w providers.FolderWalker
 }
 
+// A walk's request and a parent read are reads like any: the first walk's
+// requests count (walkFolders), and a link learnt anew (ancestry).
 func (p progressWalker) Walk(ctx context.Context, fw *providers.FolderWalk, max int) error {
 	err := p.w.Walk(ctx, fw, max)
 	p.mark(err)

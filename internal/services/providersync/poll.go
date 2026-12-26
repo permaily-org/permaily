@@ -1,6 +1,8 @@
 package providersync
 
 import (
+	"sync"
+
 	"sync/atomic"
 
 	"context"
@@ -54,7 +56,12 @@ type pollState struct {
 	// (U1, V2).
 	cut        int
 	progressed atomic.Bool
-	domain     string
+	// readOK: a read completed; open: the claims the poll wrote and left
+	// unfinished (V2, W1).
+	readOK   atomic.Bool
+	claimsMu sync.Mutex
+	open     map[string]bool
+	domain   string
 	// broke: this poll wrote the grant broken (or found it so).
 	broke bool
 	// again: the step failed in a way the next step retries (a 401 met
@@ -159,7 +166,7 @@ func (e *Engine) poll(ctx context.Context, q queued) string {
 			break
 		}
 	}
-	if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.progressed.Load() {
+	if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.last401 && !ps.progressed.Load() && (!ps.readOK.Load() || ps.claimsOpen()) {
 		// No call read mail or folders and nothing moved: nothing was
 		// read, whatever the provider and however its steps ended. It
 		// ends as a timeout, backed off from and shown (CheckedAt stays,
