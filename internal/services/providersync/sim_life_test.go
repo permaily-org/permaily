@@ -401,7 +401,10 @@ func addLater(g *rand.Rand, sc *simScript, kind contracts.MailboxKind, end time.
 	if g.IntN(4) == 0 {
 		add = append(add, simStep{At: 20*time.Minute + time.Duration(g.Int64N(int64(end))), Op: "reconnect", Added: true})
 	}
-	if kind == contracts.MailboxOutlook && g.IntN(6) == 0 {
+	if kind == contracts.MailboxOutlook && g.IntN(6) == 0 && sc.Slow.Pace == 0 {
+		// Not in a slow life: a hundred folders at 14 to 24 seconds a call
+		// is past the stated cost of the slow lives (twenty-odd folders),
+		// a question for the owner, not a finding.
 		add = append(add, simStep{At: time.Minute, Op: "folders", D: 40 + g.IntN(60), Added: true})
 	}
 	sc.Steps = append(sc.Steps, add...)

@@ -31,6 +31,13 @@ var errEndWrite = errors.New("providersync: the step's end write failed")
 // time stays owed; any other is forgotten once tried (the walk finds it
 // again if it is still unfinished).
 func (st *step) finishOwed() error {
+	if st.ps.owedTried {
+		// Once a poll, at its first step: a claim owed that cannot end
+		// never takes every step's first call from the live mail (the
+		// eighth review's 45268).
+		return nil
+	}
+	st.ps.owedTried = true
 	owed := st.e.owedFinishes(st.id())
 	if len(owed) > 0 && st.kind == contracts.MailboxOutlook && st.list == nil {
 		// A Graph import is placed with the step's listing: read first,
@@ -48,10 +55,23 @@ func (st *step) finishOwed() error {
 		if !st.mayStart() {
 			return nil
 		}
-		w := &work{o: o, op: opCheck, pass: passUnit}
+		// Judged as a listed import is, if it is one: by the date its body
+		// says (Gmail) or its claim stored (Graph, IMAP), its place, its
+		// size and the person's own deletion (the eighth review's 44778:
+		// a takeover with no date stored a message outside the window).
+		w := &work{o: o, op: opCheck, pass: passUnit, adm: admitInfo{listed: true}, owed: true}
 		err := st.one(w)
-		st.e.finished(st.id(), o)
-		if err != nil && !errors.Is(err, errWait) {
+		switch {
+		case w.terminal:
+			st.e.finished(st.id(), o)
+		case err == nil || errors.Is(err, errWait):
+			// It waited for time, its place or its own young claim: owed
+			// still, tried again at the next poll from what was kept (the
+			// eighth review's 45268: forgotten after one try, its next try
+			// a TallyEvery later began from nothing, 181 times).
+			st.e.triedFinish(st.id(), o)
+		default:
+			st.e.finished(st.id(), o)
 			return err
 		}
 	}

@@ -535,6 +535,23 @@ var simPinned = []struct {
 		script: generate(36206, contracts.MailboxOutlook, 30),
 	},
 	{
+		// Fresh seeds on 6c: a takeover the walk owed, of a claim with no
+		// date, stored a message outside the window.
+		name: "a walk's takeover is judged by its date", defect: "W-admission", want: "",
+		script: generate(44778, contracts.MailboxGmail, 30),
+	},
+	{
+		// Fresh seeds on 6c: a claim the walk owed, forgotten after one
+		// try that only ran out of time, its next try a TallyEvery later
+		// from nothing, 181 times.
+		name: "a claim owed stays owed while it waits", defect: "W-owed", want: "",
+		script: generate(45268, contracts.MailboxOutlook, 30),
+	},
+	{
+		name: "a claim owed stays owed while it waits, again", defect: "W-owed", want: "",
+		script: generate(49143, contracts.MailboxOutlook, 30),
+	},
+	{
 		// D30: an enclave back after seven hours took its old walk for the
 		// listing, reset a folder and reconciled every claim again.
 		name: "an enclave back changes no folder on its outdated walk", defect: "D30", want: "",

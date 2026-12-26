@@ -76,6 +76,8 @@ type pollState struct {
 	// reconcileShared: the poll gave an owed reconciliation its turn
 	// before the folders' rotation.
 	reconcileShared bool
+	// owedTried: the poll's first step tried the claims the walk owes.
+	owedTried bool
 	// foldList is the fold# listing under way, kept across the poll's steps
 	// (V1); foldBytes what the kept fold# texts hold (FoldTextBytes).
 	foldList  *foldListing

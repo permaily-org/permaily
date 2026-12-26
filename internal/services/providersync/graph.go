@@ -946,7 +946,11 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				}
 				switch c.State {
 				case mailboxes.ClaimImporting:
-					return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: true, graphLive: true, date: ch.Date}, size: ch.Size, settleOnly: true}
+					// Judged as a listed import, by its date, unless its claim
+					// was told live: passed over, it was never told live here
+					// (the eighth review's 49293: taken as live, one dated
+					// outside the window was stored).
+					return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, date: ch.Date}, size: ch.Size, settleOnly: true}
 				case mailboxes.ClaimChecking:
 					return &work{o: ch.Occurrence, op: opCheck, settleOnly: true}
 				}

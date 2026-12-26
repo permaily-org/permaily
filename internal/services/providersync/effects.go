@@ -93,6 +93,8 @@ type work struct {
 	// its parent then parent.
 	placeRefused bool
 	parent       string
+	// owed: a takeover the walk of the claims owed (finishOwed).
+	owed bool
 	// settleOnly: a claim an excluded folder's unit found left unfinished,
 	// decided if it can be, never what holds the unit (U6).
 	settleOnly bool
@@ -662,7 +664,7 @@ func (st *step) fetch(w *work) error {
 		}
 		class, date, evidence = c, w.adm.date, st.gone(ev)
 		w.parent = ev.Parent
-		if date.IsZero() && !w.adm.listed {
+		if date.IsZero() && (!w.adm.listed || w.owed) {
 			// No listing dated it (a reconciliation or a pass finishing a
 			// stale import): the date its claim stored (G8, replacing F5's
 			// Date header, which a sender writes).
