@@ -3,6 +3,12 @@ package providersync_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/envelope"
 	inboxpkg "github.com/permaily-org/permaily/internal/inbox"
@@ -14,11 +20,6 @@ import (
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/services/providersync"
 	"github.com/permaily-org/permaily/internal/store"
-	"net/http"
-	"slices"
-	"strings"
-	"testing"
-	"time"
 )
 
 var ninthJointLimits = []struct {
