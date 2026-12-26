@@ -25,10 +25,11 @@ type seventhSlowFoldList struct {
 type seventhSlowSync struct {
 	store.Entries
 	clock *playClock
+	on    bool
 }
 
-func (s seventhSlowSync) GetEntry(ctx context.Context, p, k string) (*store.Entry, error) {
-	if k == mailboxes.KeySync {
+func (s *seventhSlowSync) GetEntry(ctx context.Context, p, k string) (*store.Entry, error) {
+	if s.on && k == mailboxes.KeySync {
 		s.clock.Advance(40 * time.Second)
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -37,22 +38,42 @@ func (s seventhSlowSync) GetEntry(ctx context.Context, p, k string) (*store.Entr
 	return s.Entries.GetEntry(ctx, p, k)
 }
 
+// A store past the stated limit (5 s a call, sustained; here 40 s a sync
+// read): nothing is lost, every poll that read no mail is told as a
+// failure, never OK, and all of it recovers once the store does (the
+// seventh review, V2 and its storage ruling; the review's test asked for
+// the copy under the slow store, which the ruling places past the limit).
 func TestSeventhReviewNoProgressStillOK(t *testing.T) {
 	w, _, id, _, arrived, counts := slowIMAPWorld(t, providersync.IMAPSlowestCommand)
-	a := w.enclaveWith(func(c *providersync.Config) { c.Entries = seventhSlowSync{Entries: w.st, clock: w.clock} })
+	slow := &seventhSlowSync{Entries: w.st, clock: w.clock, on: true}
+	a := w.enclaveWith(func(c *providersync.Config) { c.Entries = slow })
 	w.fill()
-	for range 8 {
-		w.poll(a, id)
+	next := func() {
 		sc, err := a.ScheduleOf(bg, id)
 		must(t, err)
 		if sc.NextDue.After(w.clock.Now()) {
 			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
 		}
 	}
-	if !w.stored(a, id, arrived) {
+	for range 8 {
+		w.poll(a, id)
+		next()
+		if w.stored(a, id, arrived) {
+			continue
+		}
 		sc, err := a.ScheduleOf(bg, id)
 		must(t, err)
-		t.Fatalf("no progress but outcome=%s failures=%d commands=%v counts=%v", sc.LastOutcome, sc.Failures, counts, a.Counts())
+		if sc.LastOutcome == providers.OutcomeOK {
+			t.Fatalf("no progress but outcome=%s failures=%d commands=%v counts=%v", sc.LastOutcome, sc.Failures, counts, a.Counts())
+		}
+	}
+	slow.on = false
+	for range 8 {
+		w.poll(a, id)
+		next()
+	}
+	if !w.stored(a, id, arrived) {
+		t.Fatalf("not copied once the store recovered: counts=%v", a.Counts())
 	}
 }
 

@@ -1,6 +1,8 @@
 package providersync
 
 import (
+	"sync/atomic"
+
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -48,9 +50,10 @@ type pollState struct {
 	// read with, what its outcome counts against (U5).
 	auth time.Time
 	// cut counts the poll's steps that ran out of their time; progressed
-	// says one ended (U1).
+	// says a call read mail or folders, or a cursor, unit or claim moved
+	// (U1, V2).
 	cut        int
-	progressed bool
+	progressed atomic.Bool
 	domain     string
 	// broke: this poll wrote the grant broken (or found it so).
 	broke bool
@@ -153,12 +156,14 @@ func (e *Engine) poll(ctx context.Context, q queued) string {
 			break
 		}
 	}
-	if ps.outcome == providers.OutcomeOK && ps.cut > 0 && !ps.progressed {
-		// Every step ran out of its time inside a call or its reads, and
-		// none ended: nothing was read, whatever the provider. It ends as
-		// a timeout, backed off from and shown (CheckedAt stays, the
-		// backoff is the view's), never OK for ever (the sixth review,
-		// U1: a slow IMAP server's every command at 24 seconds).
+	if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.progressed.Load() {
+		// No call read mail or folders and nothing moved: nothing was
+		// read, whatever the provider and however its steps ended. It
+		// ends as a timeout, backed off from and shown (CheckedAt stays,
+		// the backoff is the view's), never OK for ever (the sixth review,
+		// U1: a slow IMAP server's every command at 24 seconds; the
+		// seventh, V2: a step cut by mayStart, or one that returned with
+		// nothing read, counted as progress).
 		ps.outcome = providers.OutcomeTimeout
 		e.count("poll_no_progress")
 	}
@@ -432,7 +437,7 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 	}
 	defer func() { _ = src.Close() }()
 	defer st.budget.keepPace()
-	st.src = src
+	st.src = withProgress(src, ps)
 	more, err = st.run()
 	if err != nil {
 		e.stepFailed(ctx, st, g, sched, err)
@@ -441,7 +446,6 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 	if ps.outcome == providers.OutcomeOK || ps.outcome == "" {
 		ps.outcome = providers.OutcomeOK
 	}
-	ps.progressed = true
 	// A step that ended well read with its token: a later 401 is a new one.
 	ps.refreshed = false
 	return more
@@ -584,6 +588,13 @@ func (e *Engine) dropToken(mailbox string) {
 // from.
 func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, sched *Schedule, err error) {
 	ps := st.ps
+	if errors.Is(err, errEndWrite) && ps.progressed.Load() {
+		// The step moved something durable and lost its end write: not
+		// the provider's failure; the next step writes it again (V2).
+		e.count("end_write_lost")
+		ps.again = true
+		return
+	}
 	if st.ctx != nil && st.ctx.Err() != nil && !errors.Is(err, errPanicked) && !errors.Is(err, providers.ErrTimeout) {
 		// The step's own deadline passed while a call was under way (an
 		// adapter may answer it as its own cancellation): the step ran out

@@ -1,6 +1,8 @@
 package providersync
 
 import (
+	"fmt"
+
 	"errors"
 	"maps"
 	"slices"
@@ -11,6 +13,9 @@ import (
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/store"
 )
+
+// errEndWrite is a step's end write that failed (V2).
+var errEndWrite = errors.New("providersync: the step's end write failed")
 
 // finishOwed takes over the claims this enclave owes a decision: a
 // deletion it committed and could not end (its last write failed), and the
@@ -106,7 +111,7 @@ func (st *step) run() (bool, error) {
 		st.lostCounts()
 	}
 	if werr != nil && err == nil && !errors.Is(werr, errSyncLost) {
-		err = werr
+		err = fmt.Errorf("%w: %w", errEndWrite, werr)
 	}
 	if err != nil {
 		return false, err

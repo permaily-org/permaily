@@ -377,6 +377,7 @@ func (st *step) writeFold(f *foldEntry) error {
 		return err
 	}
 	f.version, f.dirty = ent.Version, false
+	st.ps.progressed.Store(true)
 	st.foldMu.Lock()
 	st.ps.keepFold(h, foldText{plain: plain, version: ent.Version})
 	st.foldMu.Unlock()
