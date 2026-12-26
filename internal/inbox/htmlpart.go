@@ -77,17 +77,19 @@ var errNoHTML = errors.New("inbox: no HTML part")
 // findHTML walks raw for its HTML part: the last text/html of a
 // multipart/alternative, else the first inline text/html; and the parts of
 // the multipart/related it is in, by Content-ID. It keeps the limits of
-// "What a message may hold" and checks ctx before every entity.
+// "What a message may hold", as walkParts does, and checks ctx before every
+// entity.
 func findHTML(ctx context.Context, raw []byte) (*htmlPart, error) {
 	head, cut := boundHeader(raw)
 	if cut {
 		return nil, errNoHTML
 	}
+	head, over := boundMIME(head)
 	h, body, err := readHeader(head)
 	if err != nil {
 		return nil, errNoHTML
 	}
-	f := &htmlFinder{ctx: ctx}
+	f := &htmlFinder{ctx: ctx, over: over}
 	part, err := f.entity(h, body, 0)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -103,6 +105,7 @@ func findHTML(ctx context.Context, raw []byte) (*htmlPart, error) {
 
 type htmlFinder struct {
 	ctx        context.Context
+	over       bool // the message was cut before an entity past a limit
 	parts      int
 	inlineRead int
 }
@@ -143,7 +146,7 @@ func (f *htmlFinder) entity(h message.Header, body io.Reader, depth int) (*htmlP
 			break
 		}
 		if err != nil {
-			if found != nil {
+			if found != nil && (!f.over || !related && !alternative) {
 				break // what was found before the break stands
 			}
 			return nil, err

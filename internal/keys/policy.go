@@ -26,6 +26,9 @@ const (
 	policyTTL      = 30 * time.Second
 	policyErrorTTL = 5 * time.Second
 	policyInterval = time.Minute
+	// policyTimeout bounds one reading, which does not end with the request
+	// that asked for it.
+	policyTimeout = 10 * time.Second
 	// maxHistory and maxGaps bound what /status carries.
 	maxHistory = 32
 	maxGaps    = 32
@@ -40,9 +43,10 @@ const (
 // it could not read, so a policy that was changed and changed back while
 // nobody was verifying still shows.
 type PolicyReader struct {
-	api    PolicyAPI
-	keyARN string
-	now    func() time.Time
+	api     PolicyAPI
+	keyARN  string
+	now     func() time.Time
+	timeout time.Duration
 
 	mu      sync.Mutex
 	status  attestation.KMSStatus
@@ -61,7 +65,7 @@ type PolicyReader struct {
 
 // NewPolicyReader creates a reader for the key pinned in the image.
 func NewPolicyReader(api PolicyAPI, keyARN string) *PolicyReader {
-	return &PolicyReader{api: api, keyARN: keyARN, now: time.Now}
+	return &PolicyReader{api: api, keyARN: keyARN, now: time.Now, timeout: policyTimeout}
 }
 
 // Run reads the policy every policyInterval until ctx is done, so the history
@@ -80,7 +84,9 @@ func (p *PolicyReader) Run(ctx context.Context) {
 }
 
 // Status returns the key policy and grant count, at most policyTTL old, with
-// the history since this enclave started.
+// the history since this enclave started. A reading is everyone's: its answer
+// is kept for the next callers and a failure becomes a gap of the history, so
+// it ends within p.timeout and not with the ctx of the one who asked.
 func (p *PolicyReader) Status(ctx context.Context) (attestation.KMSStatus, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -93,7 +99,9 @@ func (p *PolicyReader) Status(ctx context.Context) (attestation.KMSStatus, error
 			return p.snapshot(), p.err
 		}
 	}
-	st, err := p.read(ctx)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
+	defer cancel()
+	st, err := p.read(rctx)
 	p.observe(err == nil, st)
 	p.status, p.err = st, err
 	p.readAt, p.hasRead = p.now(), true

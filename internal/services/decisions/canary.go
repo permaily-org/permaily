@@ -38,6 +38,10 @@ const staleDays = 2
 // canaryFresh is how long /status uses the state it read.
 const canaryFresh = time.Minute
 
+// canaryRead bounds one read of the state, which does not end with the
+// request that asked for it.
+const canaryRead = 10 * time.Second
+
 // errCanaryFailed is a run that did not complete.
 var errCanaryFailed = errors.New("decisions: the canary's check did not complete")
 
@@ -111,6 +115,9 @@ type canaryRun struct {
 	doc              *canaryDoc
 	readAt           time.Time
 	canaryUnreadable bool
+	// reading is the read of the state /status started, closed when it
+	// ends; nil while none runs. There is one at a time, whoever asks.
+	reading chan struct{}
 	// failedDay is the day this enclave's latest run did not complete, ""
 	// when it did.
 	failedDay string
@@ -152,8 +159,12 @@ func (s *Service) canaryDays() (checked, change string) {
 }
 
 // readCanary reads the state, and makes it when make is set and no
-// enclave of this baseline has.
+// enclave of this baseline has. What it finds, a failure included, is what
+// /status says to everyone until the next read, so it ends within canaryRead
+// and not with ctx.
 func (s *Service) readCanary(ctx context.Context, makeIt bool) (*canaryDoc, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), canaryRead)
+	defer cancel()
 	name := s.canaryName()
 	now := s.now()
 	doc, err := changeRecord(ctx, s, name, purposeCanary, func(d *canaryDoc, found bool) bool {
@@ -430,18 +441,50 @@ func (s *Service) renewLease(ctx context.Context) {
 	s.lease, s.leaseUntil = &renewed, next
 }
 
+// refreshCanary reads the state again for /status when what this enclave
+// read is old, unless a read already runs: then what was read last stands,
+// and only a caller of an enclave that read nothing yet waits for that read,
+// until its own ctx ends. It reports whether a read has ended, so that no
+// state is known not to be made rather than not read yet.
+func (s *Service) refreshCanary(ctx context.Context) (known bool) {
+	s.canaryMu.Lock()
+	if s.doc != nil && s.now().Sub(s.readAt) < canaryFresh {
+		s.canaryMu.Unlock()
+		return true
+	}
+	if running := s.reading; running != nil {
+		known = s.doc != nil || s.canaryUnreadable
+		s.canaryMu.Unlock()
+		if known {
+			return true
+		}
+		select {
+		case <-running:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	done := make(chan struct{})
+	s.reading = done
+	s.canaryMu.Unlock()
+	defer func() {
+		s.canaryMu.Lock()
+		s.reading = nil
+		s.canaryMu.Unlock()
+		close(done)
+	}()
+	_, _ = s.readCanary(ctx, false)
+	return true
+}
+
 // canaryStatus is the canary's part of /status: the first of unreadable,
 // stale, changed, failed, same and none that applies.
 func (s *Service) canaryStatus(ctx context.Context) *attestation.CanaryStatus {
 	if s.canary == nil || s.model == nil {
 		return nil
 	}
-	s.canaryMu.Lock()
-	stale := s.doc == nil || s.now().Sub(s.readAt) >= canaryFresh
-	s.canaryMu.Unlock()
-	if stale {
-		_, _ = s.readCanary(ctx, false)
-	}
+	known := s.refreshCanary(ctx)
 	s.canaryMu.Lock()
 	defer s.canaryMu.Unlock()
 	st := &attestation.CanaryStatus{Baseline: s.canary.Baseline}
@@ -456,7 +499,7 @@ func (s *Service) canaryStatus(ctx context.Context) *attestation.CanaryStatus {
 		}
 	}
 	switch {
-	case s.canaryUnreadable:
+	case s.canaryUnreadable, doc == nil && !known:
 		st.State = attestation.CanaryUnreadable
 	case doc == nil:
 		st.State = attestation.CanaryNone
