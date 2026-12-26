@@ -8,11 +8,14 @@ import (
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/graph/graphtest"
 	"github.com/permaily-org/permaily/internal/providers/providerstest"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 	"github.com/permaily-org/permaily/internal/services/providersync"
+	"github.com/permaily-org/permaily/internal/services/providersync/providersynctest"
+	"github.com/permaily-org/permaily/internal/store"
 )
 
 func TestFifthReviewEnumerationFinishIsNotAdmissionTime(t *testing.T) {
@@ -612,5 +615,88 @@ func TestAWaitingUnitDoesNotHideNewMail(t *testing.T) {
 	w.poll(a, id)
 	if !w.stored(a, id, y) {
 		t.Fatalf("new mail waited behind a unit waiting on a younger claim: %+v; %v", w.claim(a, id, y), a.Counts())
+	}
+}
+
+// TestADeletionStoppedBeforeItsCopysDeleteIsFinished: the orchestrator's
+// case. A stale import over a published copy ends deleting (its message
+// deleted at the provider: Graph's ErrorItemNotFound, Gmail's 404) and its
+// enclave stops before Reader.Delete: the copy is still readable. The other
+// enclave alone goes on: the unit the deletion came from was not passed (an
+// effect not terminal holds it), so its replay names the claim again, which
+// is taken over once stale and finished, the copy gone, within a poll past
+// ClaimStale. Where no event names the message any more, the walk of the
+// claims finds it (TestTheWalkFinishesAStoppedDeletion), within TallyEvery
+// and the walk (D35).
+func TestADeletionStoppedBeforeItsCopysDeleteIsFinished(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			w.fake.SetCapabilities(providers.Capabilities{NotFoundIsEvidence: true, WellKnownIsEvidence: true})
+			a, b := w.enclave(), w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 2)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+			mark := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2})
+			done := pollIn(a, id)
+			mark.Wait(t)
+			mark.Fail(providersynctest.ErrCut)
+			<-done
+			if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimImporting || len(w.messages(id)) != 1 {
+				t.Fatalf("want importing over a published copy: %+v, %d copies", c, len(w.messages(id)))
+			}
+			w.fake.Delete(t, o)
+			w.clock.Advance(mailboxes.ClaimStale + time.Second)
+			del := w.st.Cut(providersynctest.Match{Step: store.StepDeleteRaw})
+			done = pollIn(a, id)
+			del.Wait(t)
+			del.Fail(providersynctest.ErrCut)
+			<-done
+			if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimDeleting || len(w.messages(id)) != 1 {
+				t.Fatalf("want deleting over a readable copy: %+v, %d copies", c, len(w.messages(id)))
+			}
+			// A stops for good.
+			w.clock.Advance(mailboxes.ClaimStale + time.Second)
+			for range 2 {
+				w.poll(b, id)
+				w.clock.Advance(providersync.PollEvery)
+			}
+			if c := w.claim(b, id, o); c == nil || c.State != mailboxes.ClaimGone || len(w.messages(id)) != 0 {
+				t.Fatalf("a deletion stopped before its copy's delete stays: %+v, %d copies", c, len(w.messages(id)))
+			}
+		})
+	}
+}
+
+// TestAnImportOverAPublishedCopyWhoseMessageGoesIsEnded: the orchestrator's
+// question on D34. A's import published its copy and stopped before
+// marking it stored; B's unit meets the claim younger than ClaimStale and
+// waits, its delta page dropped (D34); the message is then deleted at the
+// provider. B's next read, from the same link, names the message again
+// (its removal), so the claim is taken over once stale and ended on that
+// evidence, its copy deleted.
+func TestAnImportOverAPublishedCopyWhoseMessageGoesIsEnded(t *testing.T) {
+	w, a, b, id := graphWorld(t)
+	w.fake.SetCapabilities(providers.Capabilities{NotFoundIsEvidence: true, WellKnownIsEvidence: true})
+	w.settle(a, id, 3)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	mark := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2})
+	done := pollIn(a, id)
+	mark.Wait(t)
+	mark.Fail(providersynctest.ErrCut)
+	<-done
+	if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimImporting || len(w.messages(id)) != 1 {
+		t.Fatalf("want importing over a published copy: %+v, %d copies", c, len(w.messages(id)))
+	}
+	w.poll(b, id) // the claim is young: B's unit waits, its page dropped
+	w.fake.Delete(t, o)
+	w.clock.Advance(mailboxes.ClaimStale + time.Second)
+	for range 2 {
+		w.poll(b, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	if c := w.claim(b, id, o); c == nil || c.State != mailboxes.ClaimGone || len(w.messages(id)) != 0 {
+		t.Fatalf("an import over a published copy whose message went stays: %+v, %d copies; %v", c, len(w.messages(id)), b.Counts())
 	}
 }

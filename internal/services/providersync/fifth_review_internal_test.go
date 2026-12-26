@@ -280,3 +280,34 @@ func TestARewindOnceInARow(t *testing.T) {
 		t.Fatal("a visit not cut did not forget the last folder")
 	}
 }
+
+// TestTheWalkFinishesAStoppedDeletion: D35, durable (the orchestrator's
+// case): a deletion stopped after its commit, its copy perhaps still
+// there, that no later event names. The walk of the claims, which every
+// enclave runs at least every TallyEvery, finds its claim deleting past
+// ClaimStale, and the step finishes it, with no provider call. Kept only
+// in an enclave's memory, it was lost when that enclave stopped.
+func TestTheWalkFinishesAStoppedDeletion(t *testing.T) {
+	o := providers.Occurrence{Kind: contracts.MailboxGmail, ID: "m1"}
+	imp := &stubImporter{}
+	st := stepOf(t, imp)
+	now := st.e.now()
+	stale := mailboxes.ProviderClaim{Occurrence: o, State: mailboxes.ClaimDeleting, ClaimedAt: now.Add(-mailboxes.ClaimStale - time.Second)}
+	young := mailboxes.ProviderClaim{Occurrence: providers.Occurrence{Kind: contracts.MailboxGmail, ID: "m2"}, State: mailboxes.ClaimDeleting, ClaimedAt: now}
+	imp.list = func() ([]mailboxes.ProviderClaim, error) { return []mailboxes.ProviderClaim{young, stale}, nil }
+	imp.read = func() (*mailboxes.ProviderClaim, error) { c := stale; return &c, nil }
+	imp.claim = []func() (*mailboxes.ProviderClaim, error){func() (*mailboxes.ProviderClaim, error) {
+		c := stale
+		c.Acquired = mailboxes.HeldDeleting
+		return &c, nil
+	}}
+	st.sync = &SyncState{Tally: &Tally{StartedAt: now}}
+	must(t, st.walkPages(st.ctx))
+	if got := st.e.owedFinishes(st.id()); len(got) != 1 || got[0] != o {
+		t.Fatalf("the walk owes %v", got)
+	}
+	must(t, st.finishOwed())
+	if imp.finished != 1 || len(st.e.owedFinishes(st.id())) != 0 {
+		t.Fatalf("finished %d, still owed %v", imp.finished, st.e.owedFinishes(st.id()))
+	}
+}

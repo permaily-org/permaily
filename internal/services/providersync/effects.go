@@ -281,6 +281,7 @@ func (st *step) reject(w *work, to mailboxes.ClaimState, why string) error {
 	if cw.To == mailboxes.ClaimDeleting {
 		checked, reconciled := st.proofs(w)
 		if err := imp.FinishIn(st.ctx, st.box, w.c, checked, reconciled); err != nil {
+			st.e.oweFinish(st.id(), w.o)
 			return err
 		}
 	}
@@ -1016,6 +1017,7 @@ func (st *step) commit(w *work, ev providers.Evidence) error {
 		}
 		checked, reconciled := st.proofs(w)
 		if err := imp.FinishIn(st.ctx, st.box, c, checked, reconciled); err != nil {
+			st.e.oweFinish(st.id(), w.o)
 			return err
 		}
 		st.e.count("deleted")

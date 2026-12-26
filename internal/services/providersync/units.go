@@ -12,6 +12,34 @@ import (
 	"github.com/permaily-org/permaily/internal/store"
 )
 
+// finishOwed takes over the claims this enclave owes a decision: a
+// deletion it committed and could not end (its last write failed), and the
+// claims the walk of the claims found left unfinished by their worker past
+// ClaimStale. No later event may name their message (deleted, or moved
+// where no unit reads it), so without this a claim stayed deleting, or an
+// import over a published copy importing, until it expired, the copy of a
+// message the provider no longer has readable meanwhile (found by the
+// simulation on fresh seeds, Outlook 5885; the orchestrator's case of a
+// stop before the copy's delete). Each is opened as any check is: a
+// deleting one finished (no provider call), a checking one decided on its
+// evidence, an importing one taken over stale. One whose turn finds no
+// time stays owed; any other is forgotten once tried (the walk finds it
+// again if it is still unfinished).
+func (st *step) finishOwed() error {
+	for _, o := range st.e.owedFinishes(st.id()) {
+		if !st.mayStart() {
+			return nil
+		}
+		w := &work{o: o, op: opCheck, pass: passUnit}
+		err := st.one(w)
+		st.e.finished(st.id(), o)
+		if err != nil && !errors.Is(err, errWait) {
+			return err
+		}
+	}
+	return nil
+}
+
 // run is the kind's work of one step, between its reads and its end
 // writes; it says whether the poll goes on.
 func (st *step) run() (bool, error) {
@@ -40,6 +68,9 @@ func (st *step) run() (bool, error) {
 		st.e.count("tally_failed")
 	}
 	err = st.stopHistory()
+	if err == nil {
+		err = st.finishOwed()
+	}
 	switch {
 	case err != nil:
 	case st.kind == contracts.MailboxGmail:

@@ -108,6 +108,9 @@ type Engine struct {
 	// refused: when a mailbox's last body read was refused with a 401
 	// (D33).
 	refused map[string]time.Time
+	// owedFinish: deletions this enclave committed and could not end, by
+	// mailbox (finishOwed).
+	owedFinish map[string]map[providers.Occurrence]bool
 	// personDone are the claims the person deleted whose copy this
 	// enclave found gone (or deleted): looked at once.
 	personDone map[string]bool
@@ -180,7 +183,7 @@ func New(cfg Config) (*Engine, error) {
 	return &Engine{
 		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
 		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
-		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, refused: map[string]time.Time{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{},
+		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, refused: map[string]time.Time{}, owedFinish: map[string]map[providers.Occurrence]bool{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{},
 		keptPages: map[string]keptPage{}, keptLinks: map[string]keptPlace{}, keptParents: map[string]keptPlace{},
 	}, nil
 }
@@ -455,12 +458,54 @@ func (e *Engine) rememberPerson(k string) {
 	e.personDone[k] = true
 }
 
+// oweFinish remembers a deletion committed whose finish failed.
+func (e *Engine) oweFinish(mailbox string, o providers.Occurrence) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.owedFinish == nil {
+		e.owedFinish = map[string]map[providers.Occurrence]bool{}
+	}
+	m := e.owedFinish[mailbox]
+	if m == nil {
+		if len(e.owedFinish) >= memoMax {
+			e.owedFinish = map[string]map[providers.Occurrence]bool{}
+			e.counts["memo_forgotten"]++
+		}
+		m = map[providers.Occurrence]bool{}
+		e.owedFinish[mailbox] = m
+	}
+	if len(m) < memoMax {
+		m[o] = true
+	}
+}
+
+// owedFinishes are a mailbox's deletions owed their finish.
+func (e *Engine) owedFinishes(mailbox string) []providers.Occurrence {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []providers.Occurrence
+	for o := range e.owedFinish[mailbox] {
+		out = append(out, o)
+	}
+	return out
+}
+
+// finished forgets a deletion owed its finish.
+func (e *Engine) finished(mailbox string, o providers.Occurrence) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.owedFinish[mailbox], o)
+}
+
 // bodyRefused notes a body's read refused with a 401 now, and answers the
 // one before it when it was lately (within two polls): a token refreshed
 // since then and refused again is no invalidated token (D33).
 func (e *Engine) bodyRefused(mailbox string, now time.Time) (time.Time, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.refused == nil {
+		e.refused = map[string]time.Time{}
+	}
 	prev, ok := e.refused[mailbox]
 	e.refused[mailbox] = now
 	return prev, ok && now.Sub(prev) <= 2*PollEvery+PollJitter
@@ -616,6 +661,7 @@ func (e *Engine) forget(mailbox string) {
 	delete(e.accounts, mailbox)
 	delete(e.tokens, mailbox)
 	delete(e.refused, mailbox)
+	delete(e.owedFinish, mailbox)
 	delete(e.seen, mailbox)
 	if gw := e.walks[mailbox]; gw != nil {
 		e.walkBytes -= walkBytesOf(gw)

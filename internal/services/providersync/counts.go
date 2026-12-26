@@ -234,6 +234,15 @@ func (st *step) walkPages(ctx context.Context) error {
 		for i := range page {
 			t.add(page[i].Counts())
 			t.After = page[i].Key
+			if c := &page[i]; !c.Deleted && c.State == mailboxes.ClaimDeleting && st.e.now().Sub(c.ClaimedAt) >= mailboxes.ClaimStale {
+				// A claim its worker left unfinished, which no event may
+				// name again (its message deleted or moved where no unit
+				// reads it): this step takes it over (finishOwed), so a
+				// deletion stopped after its commit is finished, and an
+				// import's published copy decided, within TallyEvery and
+				// the walk (D35).
+				st.e.oweFinish(st.id(), c.Occurrence)
+			}
 		}
 		st.dirty = true
 		done := len(page) < tallyPage
