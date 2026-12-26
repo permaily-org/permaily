@@ -164,7 +164,7 @@ var simMutants = []simMutant{
 		{"../../inbox/deliver.go", "\tif s.State == SeenStored && s.Provider != nil {\n\t\ts.Provider.Refused = \"\"\n\t}\n", ""},
 	}},
 	{"pace-overruns", "a call started that does not fit the step at its pace", []simEdit{
-		{"step.go", "if st.alive() != nil || st.ctx.left()-StepCutoff < per {", "if st.alive() != nil || st.ctx.left() < StepCutoff+0*per {"},
+		{"step.go", "if st.alive() != nil || st.ctx.left()-st.cutoff() < per {", "if st.alive() != nil || st.ctx.left() < st.cutoff()+0*per {"},
 	}},
 	{"stored-without-copy", "a takeover marks stored a claim whose copy is not there", []simEdit{
 		{"../mailboxes/provider_service.go", "history, err := s.reader.History(ctx, b.Box, c.Message)\n\tif errors.Is(err, contracts.ErrNotFound) {\n\t\treturn false, nil\n\t}", "history, err := s.reader.History(ctx, b.Box, c.Message)\n\tif errors.Is(err, contracts.ErrNotFound) {\n\t\terr = nil\n\t}"},

@@ -1098,13 +1098,14 @@ func TestForgetDropsOneMailbox(t *testing.T) {
 		limits: map[string]int{"m": 1, "m\x00fold#1": 2, "n": 3}, unreadable: map[string]int{"m\x00x": 1, "n\x00x": 1},
 		personDone: map[string]bool{"m\x00k": true, "n\x00k": true}, walks: map[string]*graphWalks{"m": {last: &providers.FolderWalk{Folders: 3}}},
 		seen: map[string]time.Time{"m": clock.Now(), "n": clock.Now()}, budgets: newBudgets(clock, clock.Now()),
+		ready: &admission{domainOf: map[string]string{"m": "d", "n": "d"}},
 	}
 	e.walkBytes = walkBytesOf(e.walks["m"])
 	e.budgets.mailboxBucket("m", contracts.MailboxGmail)
 	e.budgets.importBucket("m")
 	e.forget("m")
 	if len(e.accounts) != 1 || len(e.tokens) != 0 || len(e.limits) != 1 || len(e.unreadable) != 1 || len(e.personDone) != 1 ||
-		len(e.walks) != 0 || e.walkBytes != 0 || len(e.seen) != 1 || len(e.budgets.mailbox) != 0 || len(e.budgets.imports) != 0 {
+		len(e.walks) != 0 || e.walkBytes != 0 || len(e.seen) != 1 || len(e.budgets.mailbox) != 0 || len(e.budgets.imports) != 0 || len(e.ready.domainOf) != 1 {
 		t.Fatalf("after forgetting m: %+v", e)
 	}
 }

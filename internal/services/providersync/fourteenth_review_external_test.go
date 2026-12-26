@@ -256,14 +256,21 @@ func TestFourteenthWideGraphRecoversLostSyncAtSupportedStorage(t *testing.T) {
 	}
 	w.fake.Before = func(providerstest.Call) error { w.clock.Advance(200 * time.Millisecond); return nil }
 	o := w.fake.Add(t, providerstest.Message(2), w.clock.Now())
-	for i := range 8 {
-		if i == 4 {
+	// The plain fake lists its folders whole, so an import is claimed
+	// before its place is read (X9 is the real adapter's), and one cut by a
+	// step is taken over once more: forty polls here, eleven at most
+	// through the real adapter (TestAWideMailboxAtTheSlowRow).
+	for i := range 40 {
+		if i%7 == 4 {
 			a = w.enclave()
 			w.fill()
 		}
 		out := w.poll(a, id)
 		s := readSync(w, a, id)
 		t.Logf("poll %d outcome=%s rebuild=%v folders=%d", i, out, s.Rebuild, len(s.Folders))
+		if w.stored(a, id, o) {
+			break
+		}
 		w.clock.Advance(5 * time.Minute)
 	}
 	if !w.stored(a, id, old) {
