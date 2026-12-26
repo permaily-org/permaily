@@ -412,6 +412,20 @@ type unitResult struct {
 // a Graph call no claim was ever written). Every claim is still read
 // before its own write.
 func (st *step) runUnit(r unitRun) (unitResult, error) {
+	res, err := st.unitSteps(r)
+	if err == nil && !res.done && !res.waiting && (st.cut.Load() || r.start != nil && r.start.StartedAt.Before(st.ps.started)) {
+		// Due work put off because it did not fit the step, before any
+		// claim too, or a unit an earlier poll left that this one did not
+		// finish: undone, so a read alone is no OK poll (the ninth review,
+		// X2). Waits by design (another worker's young claim, a place
+		// whose links are being read) are not.
+		st.ps.undone.Store(true)
+	}
+	return res, err
+}
+
+// unitSteps is runUnit's work.
+func (st *step) unitSteps(r unitRun) (unitResult, error) {
 	id, dg := st.unitID(r.scope, r.u), st.unitDigest(r.u)
 	nonce, resumed := "", false
 	if r.start != nil && r.start.ID == id && r.start.Digest == dg && (r.after == "" || r.start.After != "") {

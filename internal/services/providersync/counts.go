@@ -80,6 +80,17 @@ func (ps *pollState) noteClaim(c *mailboxes.ProviderClaim) {
 	ps.open[c.Key] = true
 }
 
+// markLost forgets a claim whose mark met another version (I6): its other
+// writer's to end, a wait by design, not work this poll left undone (X2).
+func (ps *pollState) markLost(c *mailboxes.ProviderClaim) {
+	if ps == nil || c == nil {
+		return
+	}
+	ps.claimsMu.Lock()
+	defer ps.claimsMu.Unlock()
+	delete(ps.open, c.Key)
+}
+
 // claimsOpen says the poll left a claim it wrote unfinished.
 func (ps *pollState) claimsOpen() bool {
 	ps.claimsMu.Lock()

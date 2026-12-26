@@ -313,6 +313,7 @@ func (st *step) refuse(w *work, to mailboxes.ClaimState, why string) error {
 		kept, err := st.imp().Keep(st.ctx, st.box, w.c, w.nonce)
 		switch {
 		case errors.Is(err, mailboxes.ErrMarkLost):
+			st.ps.markLost(w.c)
 			return errWait
 		case err != nil:
 			return st.refused(w, err)
@@ -736,6 +737,7 @@ func (st *step) fetch(w *work) error {
 	case errors.Is(err, mailboxes.ErrMarkLost):
 		// A mark that met another version (no fallback, I6): not
 		// terminal, the unit is taken again.
+		st.ps.markLost(w.c)
 		return errWait
 	}
 	return st.refused(w, err)

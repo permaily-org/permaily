@@ -43,8 +43,9 @@ type step struct {
 	sync    *SyncState
 	syncVer uint64
 	syncOK  bool
-	// syncPos is the sync state's positions as last read or written (W1).
-	syncPos string
+	// syncPos is the sync state's positions as last read or written (W1);
+	// syncUnit its unit's.
+	syncPos, syncUnit string
 	// cut says mayStart said no: the step's time ran out with work left;
 	// both sides of a Graph step's turns set it (an atomic: the race
 	// detector found the two writes, the deep import's test under -race).
@@ -209,22 +210,20 @@ func (st *step) readSync() (found bool, err error) {
 		return false, nil
 	}
 	st.sync = s
-	st.syncPos = syncPositions(s)
+	st.syncPos, st.syncUnit = syncPositions(s), unitKey(s.Unit)
 	return true, nil
 }
 
 // syncPositions is what of the sync state moves a mailbox's work forward:
-// Gmail's live position and unit, a reset's or a backfill's page, the
-// reconciliation's, the walk's and the pass's positions (W1).
+// Gmail's live position, a reset's or a backfill's page, the
+// reconciliation's, the walk's and the pass's positions (W1); its unit is
+// unitMoved's.
 func syncPositions(s *SyncState) string {
 	if s == nil {
 		return ""
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|", s.GmailHistory)
-	if u := s.Unit; u != nil {
-		b.WriteString(u.ID + u.Nonce)
-	}
 	if r := s.Resync; r != nil {
 		fmt.Fprintf(&b, "|r%s%s%d", r.Page.Link, r.Page.PageToken, r.Page.HistoryID)
 	}
@@ -272,9 +271,9 @@ func (st *step) writeSync() error {
 		return err
 	}
 	st.syncVer, st.dirty = ent.Version, false
-	if p := syncPositions(st.sync); p != st.syncPos {
+	if p, u := syncPositions(st.sync), unitKey(st.sync.Unit); p != st.syncPos || unitMoved(st.syncUnit, u) {
 		// A position of the sync state moved: durable progress (W1).
-		st.syncPos = p
+		st.syncPos, st.syncUnit = p, u
 		st.progress()
 	}
 	return nil
@@ -597,17 +596,27 @@ func positionsMoved(before []byte, c *FolderCursor) bool {
 	if err != nil {
 		return true
 	}
-	unit := func(u *UnitStart) string {
-		if u == nil {
-			return ""
-		}
-		return u.ID + u.Digest + u.Nonce
-	}
 	// A Graph delta link is new at every read, changes or none: no
 	// progress by itself (what its changes ended is, as claims).
-	return b.Backfill != c.Backfill || b.Round != c.Round || unit(b.Unit) != unit(c.Unit) ||
+	return b.Backfill != c.Backfill || b.Round != c.Round || unitMoved(unitKey(b.Unit), unitKey(c.Unit)) ||
 		b.UIDValidity != c.UIDValidity || b.UIDNext != c.UIDNext || b.Backlog != c.Backlog || b.BackfillDone != c.BackfillDone ||
 		b.Role != c.Role
+}
+
+// unitKey is a unit start's identity ("" for none).
+func unitKey(u *UnitStart) string {
+	if u == nil {
+		return ""
+	}
+	return u.ID + u.Digest + u.Nonce
+}
+
+// unitMoved says a stored unit ended or gave way to another: progress. A
+// unit begun, its start written where none was, is none by itself: its
+// effects are (the ninth review, X2: a unit begun whose import never fit
+// its step made the poll OK).
+func unitMoved(before, after string) bool {
+	return before != "" && before != after
 }
 
 // progress notes the poll's durable progress (W1).

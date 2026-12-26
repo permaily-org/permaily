@@ -61,7 +61,10 @@ type pollState struct {
 	progressed atomic.Bool
 	// readOK: a read completed; open: the claims the poll wrote and left
 	// unfinished (V2, W1).
-	readOK   atomic.Bool
+	readOK atomic.Bool
+	// undone: due work the poll put off for its steps' time, or a unit an
+	// earlier poll left that it did not finish (X2).
+	undone   atomic.Bool
 	claimsMu sync.Mutex
 	open     map[string]bool
 	domain   string
@@ -71,6 +74,8 @@ type pollState struct {
 	// once, refreshed by the next step).
 	again bool
 	steps int
+	// idle counts the poll's steps in a row cut before any call started.
+	idle int
 	// stopDue: the mailbox ended; its schedule and due minute go.
 	ended bool
 	// list is the poll's folder discovery (IMAP's LIST once a poll, Graph's
@@ -169,7 +174,7 @@ func (e *Engine) poll(ctx context.Context, q queued) string {
 			break
 		}
 	}
-	if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.last401 && !ps.progressed.Load() && (!ps.readOK.Load() || ps.claimsOpen()) {
+	if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.last401 && !ps.progressed.Load() && (!ps.readOK.Load() || ps.claimsOpen() || ps.undone.Load()) {
 		// No call read mail or folders and nothing moved: nothing was
 		// read, whatever the provider and however its steps ended. It
 		// ends as a timeout, backed off from and shown (CheckedAt stays,
@@ -455,6 +460,18 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 	if err != nil {
 		e.stepFailed(ctx, st, g, sched, err)
 		return ps.takeAgain()
+	}
+	if st.cut.Load() && st.budget.sent() == 0 {
+		// Cut before any call could start: the next step, given the same
+		// time, starts none either. Two in a row end the poll (found with
+		// the ninth review's X2: a Graph import that never fit its step
+		// played 400 steps a poll, each reading the store again).
+		ps.idle++
+		if ps.idle >= 2 {
+			more = false
+		}
+	} else {
+		ps.idle = 0
 	}
 	if ps.outcome == providers.OutcomeOK || ps.outcome == "" {
 		ps.outcome = providers.OutcomeOK

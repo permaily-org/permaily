@@ -218,6 +218,13 @@ type stepBudget struct {
 // perCall is the time a call of this step has taken on average, from its
 // first charge to now (its latency and the step's own work between): zero
 // before two calls.
+// sent is how many calls the step charged.
+func (b *stepBudget) sent() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls
+}
+
 func (b *stepBudget) perCall() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
