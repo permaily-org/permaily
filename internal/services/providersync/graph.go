@@ -1093,7 +1093,11 @@ func (st *step) graphPlaced(w *work) (bool, error) {
 		return false, nil
 	case class == providers.ClassExcluded && w.prior != nil && !w.prior.Deleted &&
 		(w.prior.State == mailboxes.ClaimExcluded || w.prior.State == mailboxes.ClaimGone):
-		w.terminal = true
+		// Refused for its place as any other: the folder's own place leaves
+		// its mark on the fold# that moves past it (the tenth review, R10.1:
+		// a folder under junk at the delta read and back before discovery
+		// looked, the delta moved past the message with no passed_over).
+		w.terminal, w.placeRefused, w.parent = true, true, w.listedParent
 		return false, nil
 	}
 	return true, nil
