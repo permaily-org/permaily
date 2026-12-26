@@ -174,10 +174,13 @@ type simProvider struct {
 	// asked: the oracle's sequence at each answer about an occurrence
 	// (an Evidence, a body's read), what the engine read, not what was
 	// true (the seventh review's audit, b); seqNow the oracle's sequence.
-	asked  map[string][]uint64
-	seqNow atomic.Uint64
-	kind   contracts.MailboxKind
-	sched  *simSched
+	asked map[string][]uint64
+	// folderAsked: what IMAP answers reported of a folder itself, each a
+	// fact about every occurrence of an older epoch in it (noteFolder).
+	folderAsked map[string][]simFolderAnswer
+	seqNow      atomic.Uint64
+	kind        contracts.MailboxKind
+	sched       *simSched
 	// slice bounds an IMAP enumeration's page, the server's own (simSlow).
 	slice int
 	// commands: an IMAP call charges the budget a command at a time, as
@@ -376,31 +379,45 @@ func (p *simProvider) noteAsked(k string) {
 	p.asked[k] = append(p.asked[k], p.seqNow.Load())
 }
 
-// noteFolder records an answer about an IMAP folder: an EXAMINE's
-// UIDVALIDITY read in the call.
-func (p *simProvider) noteFolder(folder string) {
+// simFolderAnswer is what one IMAP answer reported of its folder: the
+// UIDVALIDITY it carried, or that the folder does not exist.
+type simFolderAnswer struct {
+	seq      uint64
+	validity uint32
+	gone     bool
+}
+
+// noteFolder records what an IMAP answer reported of its folder itself: a
+// UIDVALIDITY (validity), or NONEXISTENT (gone). Only an answer that told
+// one of them is recorded; a FactNone, a reset or a failed call told
+// neither (X6, the ninth review). The caller holds p.mu.
+func (p *simProvider) noteFolder(folder string, validity uint32, gone bool) {
 	if p.kind != contracts.MailboxIMAP {
 		return
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.noteAsked("folder\x00" + folder)
+	if p.folderAsked == nil {
+		p.folderAsked = map[string][]simFolderAnswer{}
+	}
+	p.folderAsked[folder] = append(p.folderAsked[folder], simFolderAnswer{seq: p.seqNow.Load(), validity: validity, gone: gone})
 }
 
-// askedSince says the engine read an answer about the occurrence of key k
-// at or after the oracle's sequence seq: about it, or, for IMAP, about its
-// folder (an EXAMINE's UIDVALIDITY, in any call, is evidence for its
-// epoch).
+// askedSince says the engine read an accepted answer about the occurrence
+// of key k at or after the oracle's sequence seq: about it, or, for IMAP,
+// about its folder, when that answer reported the folder nonexistent or a
+// UIDVALIDITY greater than the occurrence's own epoch. A folder answered
+// at the occurrence's epoch, or answered with no fact, is no evidence for
+// it (X6).
 func (p *simProvider) askedSince(k string, seq uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	keys := []string{k}
-	if oc := p.occ[k]; oc != nil && p.kind == contracts.MailboxIMAP {
-		keys = append(keys, "folder\x00"+oc.o.Folder)
+	for _, s := range p.asked[k] {
+		if s >= seq {
+			return true
+		}
 	}
-	for _, key := range keys {
-		for _, s := range p.asked[key] {
-			if s >= seq {
+	if oc := p.occ[k]; oc != nil && p.kind == contracts.MailboxIMAP {
+		for _, a := range p.folderAsked[oc.o.Folder] {
+			if a.seq >= seq && (a.gone || a.validity > oc.o.UIDValidity) {
 				return true
 			}
 		}
@@ -1223,9 +1240,6 @@ func (s *simSource) Folders(ctx context.Context) (providers.FolderList, error) {
 func (s *simSource) Baseline(ctx context.Context, sc providers.Scope) (providers.Position, error) {
 	cost := map[contracts.MailboxKind]int{contracts.MailboxGmail: 1, contracts.MailboxOutlook: 0, contracts.MailboxIMAP: 1}[s.p.kind]
 	done, err := s.begin(ctx, cost, "baseline "+sc.Folder)
-	if err == nil {
-		defer s.p.noteFolder(sc.Folder)
-	}
 	if err != nil {
 		return providers.Position{}, err
 	}
@@ -1239,8 +1253,10 @@ func (s *simSource) Baseline(ctx context.Context, sc providers.Scope) (providers
 	case contracts.MailboxIMAP:
 		f, ok := p.ifold[sc.Folder]
 		if !ok || f.gone {
+			p.noteFolder(sc.Folder, 0, true)
 			return providers.Position{}, providers.ErrNotFound
 		}
+		p.noteFolder(sc.Folder, f.validity, false)
 		return providers.Position{UIDValidity: f.validity, UIDNext: f.next, ModSeq: p.seq}, nil
 	}
 	return providers.Position{}, nil
@@ -1252,9 +1268,6 @@ func (s *simSource) Live(ctx context.Context, r providers.LiveRequest) (provider
 		cost = 2
 	}
 	done, err := s.begin(ctx, cost, fmt.Sprintf("live %s from %d:%d", r.Scope.Folder, r.From.UIDValidity, r.From.UIDNext))
-	if err == nil {
-		defer s.p.noteFolder(r.Scope.Folder)
-	}
 	if err != nil {
 		return providers.Page{}, err
 	}
@@ -1457,11 +1470,15 @@ func (p *simProvider) imapSlice(name string, from providers.Position, below uint
 	}
 	f, ok := p.ifold[name]
 	if !ok || f.gone {
+		p.noteFolder(name, 0, true)
 		return providers.Page{}, providers.ErrNotFound
 	}
 	if from.UIDValidity != f.validity {
+		// A reset names no UIDVALIDITY: the engine reads the new one
+		// with a baseline.
 		return providers.Page{}, providers.ErrReset
 	}
+	p.noteFolder(name, f.validity, false)
 	first := max(from.UIDNext, 1)
 	end := f.next
 	if !live && below != 0 {
@@ -1505,9 +1522,6 @@ func (s *simSource) Enumerate(ctx context.Context, r providers.EnumerateRequest)
 		cost = 5
 	}
 	done, err := s.begin(ctx, cost, fmt.Sprintf("enumerate %s from %d:%d below %d", r.Scope.Folder, r.From.UIDValidity, r.From.UIDNext, r.Below))
-	if err == nil {
-		defer s.p.noteFolder(r.Scope.Folder)
-	}
 	if err != nil {
 		return providers.Page{}, err
 	}
@@ -1574,9 +1588,6 @@ func (s *simSource) Evidence(ctx context.Context, sc providers.Scope, os []provi
 		cost = 1 + (len(os)+providers.IMAPSearchUIDs-1)/providers.IMAPSearchUIDs
 	}
 	done, fate, err := s.beginFate(ctx, cost, "evidence "+sc.Folder)
-	if err == nil {
-		defer s.p.noteFolder(sc.Folder)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -1629,6 +1640,16 @@ func (s *simSource) Evidence(ctx context.Context, sc providers.Scope, os []provi
 		}
 		if fate.none {
 			e = providers.Evidence{Occurrence: o}
+		}
+		if p.kind == contracts.MailboxIMAP && e.Fact == providers.FactNotFound {
+			// What this answer reported of the folder itself (X6): its
+			// absence, or its greater UIDVALIDITY; never a FactNone.
+			switch e.Proof {
+			case providers.ProofNonexistent:
+				p.noteFolder(o.Folder, 0, true)
+			case providers.ProofGreaterValidity:
+				p.noteFolder(o.Folder, e.UIDValidity, false)
+			}
 		}
 		if p.accepted(e) {
 			// What the engine was told, an accepted fact, not what is

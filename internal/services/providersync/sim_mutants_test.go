@@ -79,8 +79,8 @@ var simMutants = []simMutant{
 		{"effects.go", "case mailboxes.ClaimStored:\n\t\treturn st.checking(w)", "case mailboxes.ClaimStored:\n\t\tw.opened = true\n\t\treturn nil"},
 		{"../mailboxes/providers.go", "(w.To == ClaimDeleting && c.Occurrence.Kind == contracts.MailboxIMAP)", "w.To == ClaimDeleting"},
 	}},
-	{"no-fact-is-gone", "evidence: no answer read as gone", []simEdit{
-		{"effects.go", "if st.gone(ev) {", "if st.gone(ev) || ev.Fact == providers.FactNone {"},
+	{"no-fact-is-gone", "evidence: no answer read as gone (for IMAP, X6: a FactNone of the message's folder taken for evidence)", []simEdit{
+		{"effects.go", "\tif st.gone(ev) {\n\t\tif err := imp.Transit(st.ctx, st.box, c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting", "\tif st.gone(ev) || ev.Fact == providers.FactNone {\n\t\tif err := imp.Transit(st.ctx, st.box, c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting"},
 	}},
 	{"refusal-deletes", "F1: a refusal ends a stale import through Rejection (deleting)", []simEdit{
 		{"effects.go", "if w.c != nil && w.c.Acquired == mailboxes.AcquiredStale && w.c.State == mailboxes.ClaimImporting {", "if false {"},
