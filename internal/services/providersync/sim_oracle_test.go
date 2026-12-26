@@ -989,7 +989,7 @@ func (o *simOracle) foldWritten(op simOp) {
 	if b == nil {
 		return
 	}
-	ent, err := o.r.st.Memory.GetEntry(context.Background(), op.partition, op.key)
+	ent, err := o.r.st.GetEntry(context.Background(), op.partition, op.key)
 	if err != nil {
 		return
 	}
@@ -1025,7 +1025,7 @@ func (o *simOracle) foldsOwe() bool {
 		included[f.Folder] = f.Included
 	}
 	part := inbox.Partition(o.r.mailbox)
-	ents, err := o.r.st.Memory.ListEntries(context.Background(), part, mailboxes.KeyFold, "", 1000)
+	ents, err := o.r.st.ListEntries(context.Background(), part, mailboxes.KeyFold, "", 1000)
 	if err != nil {
 		return false
 	}

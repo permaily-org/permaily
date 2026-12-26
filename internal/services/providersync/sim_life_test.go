@@ -1010,7 +1010,7 @@ func (r *simRun) probe() {
 		// ClaimStale), and that poll's step.
 		cutBound := 2*(providersync.PollEvery+providersync.PollJitter) + r.script.PassEvery + mailboxes.IngestDeadline
 		for time.Since(began) < cutBound && !held() && !r.oracle.stop() {
-			r.play(time.Now().Add(min(providersync.PollEvery, began.Add(cutBound).Sub(time.Now()))))
+			r.play(time.Now().Add(min(providersync.PollEvery, time.Until(began.Add(cutBound)))))
 		}
 		if held() {
 			r.oracle.gap("probe_import_cut_by_time")
