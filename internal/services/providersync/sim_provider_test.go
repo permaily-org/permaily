@@ -337,6 +337,19 @@ func (p *simProvider) graphMove(id, folder string) {
 	}
 }
 
+// graphParentOf is the folder a Graph message of the occurrence key is in
+// now; empty for any other.
+func (p *simProvider) graphParentOf(k string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if oc := p.occ[k]; oc != nil {
+		if m := p.msgs[oc.o.ID]; m != nil {
+			return m.parent
+		}
+	}
+	return ""
+}
+
 // graphTouch marks a message read: a delta change in its folder.
 func (p *simProvider) graphTouch(id string) {
 	p.mu.Lock()

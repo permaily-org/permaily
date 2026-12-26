@@ -775,13 +775,13 @@ func (o *simOracle) expect(oc *simOcc, c mailboxes.ProviderClaim, view contracts
 	if c.Key != "" && !c.ReceivedAt.IsZero() && c.State == mailboxes.ClaimStored && c.ExpiresAt.Before(time.Now().Add(time.Hour)) {
 		return expEither, "retention_passing"
 	}
-	return o.admission(oc, view)
+	return o.admission(oc, c, view)
 }
 
 // admission is what the admission rule says of an occurrence the engine
 // may read: bound to admit it, free to, or bound not to.
-func (o *simOracle) admission(oc *simOcc, view contracts.MailboxSync) (simExpect, string) {
-	exp, why := o.admissionByDate(oc, view)
+func (o *simOracle) admission(oc *simOcc, c mailboxes.ProviderClaim, view contracts.MailboxSync) (simExpect, string) {
+	exp, why := o.admissionByDate(oc, c, view)
 	if exp == expMustNot && oc.everLive {
 		// Told as live in an included place before a move to another: a
 		// copy made then stays, the move no evidence ("Deletions"). It
@@ -792,9 +792,16 @@ func (o *simOracle) admission(oc *simOcc, view contracts.MailboxSync) (simExpect
 	return exp, why
 }
 
-func (o *simOracle) admissionByDate(oc *simOcc, view contracts.MailboxSync) (simExpect, string) {
+func (o *simOracle) admissionByDate(oc *simOcc, c mailboxes.ProviderClaim, view contracts.MailboxSync) (simExpect, string) {
 	sc := o.r.script
-	if o.heldN[oc.n] && time.Now().After(oc.arrived.AddDate(0, 0, o.retentionMin()).Add(-24*time.Hour)) {
+	// A copy's retention runs from when it was made, not from the
+	// message's arrival (the sixth review, U8): its claim's ReceivedAt
+	// when the claim says it, else the arrival, the earliest it was made.
+	made := oc.arrived
+	if !c.ReceivedAt.IsZero() && c.ReceivedAt.After(made) {
+		made = c.ReceivedAt
+	}
+	if o.heldN[oc.n] && time.Now().After(made.AddDate(0, 0, o.retentionMin()).Add(-24*time.Hour)) {
 		// A copy of it was held and its retention has ended, or nearly
 		// (a slow life's settle may run for weeks): nothing more is owed.
 		// One never held is still owed: its retention is no excuse.
@@ -970,18 +977,42 @@ type simFlip struct {
 // outdatedFlip: a folder with a cursor written excluded by one enclave and
 // included again by another within KeepFor, both after the world's last
 // change of folders and within the two hours before now (D30's terms).
-func (o *simOracle) outdatedFlip() bool {
+func (o *simOracle) outdatedFlipFolders() map[string]bool {
+	var hs []string
 	for i, a := range o.flips {
 		if a.to || !a.at.After(o.folderStep) || time.Since(a.at) > 2*time.Hour+providersync.KeepFor {
 			continue
 		}
 		for _, b := range o.flips[i+1:] {
 			if b.folder == a.folder && b.to && b.actor != a.actor && b.at.Sub(a.at) <= providersync.KeepFor && time.Since(b.at) <= 2*time.Hour {
-				return true
+				hs = append(hs, a.folder)
 			}
 		}
 	}
-	return false
+	if len(hs) == 0 {
+		return nil
+	}
+	// The provider's ids of those folders, from their fold# entries.
+	out := map[string]bool{}
+	b := o.readBox()
+	if b == nil {
+		return nil
+	}
+	for _, h := range hs {
+		key := mailboxes.KeyFold + h
+		ent, err := o.r.st.GetEntry(context.Background(), inbox.Partition(o.r.mailbox), key)
+		if err != nil {
+			continue
+		}
+		plain, err := envelope.OpenText(b.Box.Key, ent.Value, envelope.AAD(providersync.PurposeFold, o.r.mailbox, key))
+		if err != nil {
+			continue
+		}
+		if c, err := providersync.UnmarshalFold(plain); err == nil && c.FolderID != "" {
+			out[c.FolderID] = true
+		}
+	}
+	return out
 }
 
 // foldWritten notes each IMAP folder epoch's baseline (its first UID the
@@ -1104,7 +1135,7 @@ func (o *simOracle) checkCounts(view contracts.MailboxSync, s *providersync.Sync
 			// life's settle may run for weeks).
 			continue
 		}
-		if exp, _ := o.admission(oc, view); exp == expMust {
+		if exp, _ := o.admission(oc, mailboxes.ProviderClaim{}, view); exp == expMust {
 			metComplex++
 		}
 	}
@@ -1196,28 +1227,40 @@ func (o *simOracle) quiet(ops []simOp) {
 			o.fail("old-epoch-rechecked", "P3", "%d writes in a quiet hour of claims of an old epoch's copies, which a reset retains and checks by nothing more (G2)", epoch)
 		}
 	}()
+	// D30's stated cost (the owner's ruling): an enclave back within
+	// KeepFor on its outdated walk excluded folders the other then included
+	// again, with no change of folders in the world since; the folders' new
+	// rounds write their own messages' claims and copies, and only those
+	// are excused (the sixth review, U8).
+	flipped := o.outdatedFlipFolders()
+	excused := 0
 	for _, op := range ops {
 		if op.partition != part || !strings.HasPrefix(op.key, mailboxes.KeyProviderSeen) && !strings.HasPrefix(op.key, "msg#") || op.step == store.StepRead {
 			continue
 		}
+		occ := ""
 		if c := o.claims[op.key]; c != nil {
-			if oc := o.r.prov.occOf(c.occ); oc != nil && oc.status == stOther {
+			occ = c.occ
+		} else if it := o.items[op.key]; it != nil {
+			occ = it.occ
+		}
+		if occ != "" {
+			if oc := o.r.prov.occOf(occ); oc != nil && oc.status == stOther {
 				continue
 			}
-			if oc := o.r.prov.occOf(c.occ); oc != nil && oc.status == stGoneEpoch {
+			if oc := o.r.prov.occOf(occ); oc != nil && oc.status == stGoneEpoch {
 				epoch++
+				continue
+			}
+			if len(flipped) > 0 && flipped[o.r.prov.graphParentOf(occ)] {
+				excused++
 				continue
 			}
 		}
 		n++
 	}
-	if n > 0 && o.outdatedFlip() {
-		// D30's stated cost (the owner's ruling): an enclave back within
-		// KeepFor on its outdated walk excluded folders the other then
-		// included again, with no change of folders in the world since;
-		// the folders' new rounds and the reconciliation they owe write.
+	if excused > 0 {
 		o.gap("d30_outdated_walk_flip")
-		return
 	}
 	if n > 0 {
 		// The hourly pass over copies kept away looks before it writes: a
