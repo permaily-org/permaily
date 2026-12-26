@@ -66,6 +66,10 @@ type pollState struct {
 	// reconcileShared: the poll gave an owed reconciliation its turn
 	// before the folders' rotation.
 	reconcileShared bool
+	// passedOver are the Graph folders whose fold# passed over additions
+	// for place, and when (owedResets): each owes its round once a listing
+	// begun after that places it included.
+	passedOver map[string]time.Time
 	// first is the Graph folder whose import a step deferred for its
 	// time: the next step begins with it.
 	first string

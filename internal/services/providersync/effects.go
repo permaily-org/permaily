@@ -89,6 +89,8 @@ type work struct {
 	// listing places the message's parent.
 	waited   bool
 	unplaced bool
+	// placeRefused: refused (or rejected) for its place, read in the step.
+	placeRefused bool
 	// since is when its unit began (its unit's start, a reconciliation's),
 	// openedAt when its claim write in this step was done: what a link of
 	// a folder's ancestry must be read after to refuse, or remove (S2).
@@ -569,9 +571,11 @@ func (st *step) fetch(w *work) error {
 		case ev.Fact == providers.FactNotFound:
 			return st.notFoundAtImport(w, &ev)
 		case class == providers.ClassExcluded && st.gone(ev):
+			w.placeRefused = true
 			return st.reject(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		case class == providers.ClassExcluded:
 			// A child of junk, say: excluded, but no evidence (choice 48).
+			w.placeRefused = true
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		case class != providers.ClassIncluded:
 			return errWait
@@ -650,6 +654,7 @@ func (st *step) fetch(w *work) error {
 	}
 	switch class {
 	case providers.ClassExcluded:
+		w.placeRefused = true
 		if !evidence {
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}

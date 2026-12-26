@@ -332,12 +332,13 @@ func (st *step) listFolders() error {
 	if fw, ok := st.src.(providers.FolderWalker); ok {
 		return st.walkFolders(fw)
 	}
+	began := st.e.now()
 	l, err := st.src.Folders(st.ctx)
 	if err != nil {
 		return err
 	}
 	st.mu.Lock()
-	st.list = &l
+	st.list, st.listBegan = &l, began
 	st.mu.Unlock()
 	return nil
 }
@@ -360,6 +361,8 @@ const (
 // progress and the last done.
 type graphWalks struct {
 	cur, last *providers.FolderWalk
+	// began: when cur's first request was sent, and last's.
+	began, lastBegan time.Time
 	// at: the last step of this enclave that used them. Walks an enclave
 	// has not used within KeepFor are forgotten and walked again: a walk
 	// hours old taken for the listing reset folders another enclave had
@@ -408,7 +411,7 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 			// a deadline, a throttle or an error keeps what it read (G3).
 			cur = &providers.FolderWalk{}
 			st.e.mu.Lock()
-			gw.cur = cur
+			gw.cur, gw.began = cur, st.e.now()
 			st.e.mu.Unlock()
 		}
 		for sent := 0; !cur.Done && st.mayStart() && (last == nil || sent < WalkShare); {
@@ -428,11 +431,12 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 				return err
 			}
 		}
+		st.e.mu.Lock()
 		if cur.Done {
 			last, cur = cur, nil
-			st.e.count("folders_walked")
+			gw.lastBegan = gw.began
+			st.e.counts["folders_walked"]++
 		}
-		st.e.mu.Lock()
 		gw.cur, gw.last = cur, last
 		st.e.mu.Unlock()
 	}
@@ -456,8 +460,11 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 	if err != nil {
 		return err
 	}
+	st.e.mu.Lock()
+	began := gw.lastBegan
+	st.e.mu.Unlock()
 	st.mu.Lock()
-	st.list = &l
+	st.list, st.listBegan = &l, began
 	st.places = map[string]providers.Class{}
 	st.mu.Unlock()
 	return nil
@@ -479,7 +486,7 @@ func (st *step) refreshWalk() error {
 		return nil
 	}
 	if gw.cur == nil {
-		gw.cur = &providers.FolderWalk{}
+		gw.cur, gw.began = &providers.FolderWalk{}, st.e.now()
 	}
 	cur := gw.cur
 	before := walkBytesOf(gw)
@@ -503,7 +510,7 @@ func (st *step) refreshWalk() error {
 	}
 	if cur.Done {
 		st.e.mu.Lock()
-		gw.last, gw.cur = cur, nil
+		gw.last, gw.cur, gw.lastBegan = cur, nil, gw.began
 		st.e.mu.Unlock()
 		st.e.count("folders_walked")
 	}

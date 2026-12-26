@@ -178,6 +178,35 @@ func (st *step) graphReconcile() (bool, error) {
 	return more, nil
 }
 
+// passOver marks fe's fold# as having passed over an addition for its
+// place now, written with the cursor that moves past it.
+func (st *step) passOver(fe *foldEntry) {
+	fe.c.PassedOver = st.e.now()
+	fe.dirty = true
+}
+
+// passedOverRounds gives its add-only round to each folder whose fold#
+// passed over additions for place before this step's listing began, and
+// that the listing places included: a listing older than the mark says
+// nothing of where the folder went after it (the sixth review, U2).
+func (st *step) passedOverRounds() {
+	if st.list == nil || st.listBegan.IsZero() {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for h, at := range st.ps.passedOver {
+		i, ok := st.folderOf(h)
+		if !ok || !st.listBegan.After(at) {
+			continue
+		}
+		if st.sync.Folders[i].Included && !slices.Contains(st.reincluded, h) {
+			st.reincluded = append(st.reincluded, h)
+		}
+		delete(st.ps.passedOver, h)
+	}
+}
+
 // graphFolders brings sync.folders up to this step's listing (folders new
 // baselined, a lost cursor reset, folders included again given a fresh
 // round, folders gone marked and reconciled). It answers done when it
@@ -193,6 +222,7 @@ func (st *step) graphFolders() (bool, error) {
 	if err := st.dropOrphans(); err != nil {
 		return false, err
 	}
+	st.passedOverRounds()
 	for _, h := range st.reincluded {
 		fe, err := st.readFold(h)
 		if err != nil {
@@ -203,7 +233,7 @@ func (st *step) graphFolders() (bool, error) {
 			// whose imports take over the excluded and gone claims (H4).
 			// Its new snapshot drops what changed since its last delta
 			// read: a reconciliation is owed from the round's end (R8).
-			fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.RoundOwed, fe.c.PassedOver = "", "", nil, true, false
+			fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.RoundOwed, fe.c.PassedOver = "", "", nil, true, time.Time{}
 			if err := st.writeFold(fe); err != nil {
 				return false, err
 			}
@@ -378,10 +408,13 @@ func (st *step) owedResets() error {
 		if err != nil {
 			return err
 		}
-		if fe.c != nil && fe.c.PassedOver && f.Included && !slices.Contains(st.reincluded, f.Folder) {
-			// Additions passed over while it was excluded, and included now:
-			// its add-only round (D40).
-			st.reincluded = append(st.reincluded, f.Folder)
+		if fe.c != nil && !fe.c.PassedOver.IsZero() {
+			// Additions passed over for place: judged against the step's
+			// listing (passedOverRounds).
+			if st.ps.passedOver == nil {
+				st.ps.passedOver = map[string]time.Time{}
+			}
+			st.ps.passedOver[f.Folder] = fe.c.PassedOver
 		}
 		if fe.c == nil || fe.c.ResetIn == "" {
 			continue
@@ -807,18 +840,29 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 			return unitResult{}, nil
 		}
 		f.Included = c == providers.ClassIncluded
-		if !f.Included && !fe.c.PassedOver {
+		if !f.Included {
 			// Its additions are passed over on this read: the fold# that
-			// moves past them says so, so the folder's return to an
-			// included place gives it its round, even if no sync write
-			// ever recorded the exclusion (found by the simulation on
+			// moves past them says so (D40, found by the simulation on
 			// fresh seeds, Outlook 19190: a step's end write lost after
 			// its fold# moved, the folder moved back under the inbox, and
 			// the message it had received meanwhile was never copied).
-			fe.c.PassedOver = true
-			fe.dirty = true
+			st.passOver(fe)
 		}
 	}
+	var made []*work
+	defer func() {
+		// An addition refused for its place, the folder's or its parent's
+		// read in the step, whatever discovery said (the sixth review, U2:
+		// a folder moved out at its delta read and back before the next
+		// listing lost the message; a refusal decided on links read after
+		// the unit's start is one too).
+		for _, w := range made {
+			if w.placeRefused {
+				st.passOver(fe)
+				return
+			}
+		}
+	}()
 	return st.runUnit(unitRun{
 		scope: "graph\x00" + fe.c.FolderID, u: u, start: fe.c.Unit,
 		write: func(s *UnitStart) error {
@@ -840,9 +884,13 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				if !held && !toldLive(c) && !st.preAdmit(ch.Date, false) {
 					return nil
 				}
-				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, date: ch.Date}, size: ch.Size}
+				w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, date: ch.Date}, size: ch.Size}
+				made = append(made, w)
+				return w
 			}
-			return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: true, graphLive: true, date: ch.Date}, size: ch.Size}
+			w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: true, graphLive: true, date: ch.Date}, size: ch.Size}
+			made = append(made, w)
+			return w
 		},
 		batch: func(ws []*work) error {
 			_, err := st.graphTurns(ws)

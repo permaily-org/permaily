@@ -457,10 +457,12 @@ type FolderCursor struct {
 	// new snapshot's delta begins after what happened between, so the
 	// round's end owes a reconciliation of the claims (D1).
 	RoundOwed bool `json:"round_owed,omitempty"`
-	// PassedOver says a unit of this folder passed over additions while
-	// its place, read then, was excluded: the folder found included again
-	// gets its add-only round, whatever discovery's flags say (D40).
-	PassedOver bool `json:"passed_over,omitempty"`
+	// PassedOver is when a unit of this folder last passed over an
+	// addition for its place (the folder's, or the message's parent's,
+	// read then): the folder that a listing begun after it finds included
+	// gets its add-only round, whatever discovery's flags said meanwhile,
+	// and the round clears it (D40, the sixth review's U2).
+	PassedOver time.Time `json:"passed_over,omitzero"`
 	// ResetIn is, on a Graph folder whose position a reset blanked, the
 	// nonce of the reconciliation that reset owes, written with the blank
 	// and cleared once that reconciliation has completed (G4).
