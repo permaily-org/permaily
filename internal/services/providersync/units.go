@@ -55,12 +55,13 @@ func (st *step) finishOwed() error {
 		if !st.mayStart() {
 			return nil
 		}
-		// The debt is judged again by the claim as it is now: one no longer
-		// importing (stored, gone, excluded by another worker since, or
-		// none) owes nothing; the walk owed a stale import (6g, Gmail
-		// 69978: a claim stored meanwhile by the other enclave was checked
-		// hours later, two writes in a quiet hour).
-		if c, err := st.imp().Read(st.ctx, st.box, o); errors.Is(err, store.ErrNotFound) || err == nil && c.State != mailboxes.ClaimImporting {
+		// The debt is judged again by the claim as it is now: one ended
+		// since (stored, gone, excluded by another worker, or none) owes
+		// nothing; one still in progress (importing, checking, a deletion
+		// committed and not finished, D35) is owed still (6g, Gmail 69978:
+		// a claim stored meanwhile by the other enclave was checked hours
+		// later, two writes in a quiet hour).
+		if c, err := st.imp().Read(st.ctx, st.box, o); errors.Is(err, store.ErrNotFound) || err == nil && !c.Deleted && (c.State == mailboxes.ClaimStored || c.State == mailboxes.ClaimGone || c.State == mailboxes.ClaimExcluded) {
 			st.e.finished(st.id(), o)
 			continue
 		} else if err != nil {
