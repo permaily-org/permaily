@@ -1160,7 +1160,7 @@ func (r *simRun) probeRotation() time.Duration {
 	work := time.Duration(2*folders) * pace
 	room := mailboxes.IngestDeadline - providersync.StepCutoff - pace
 	steps := (work + room - 1) / room
-	return work + time.Duration(steps)*(providersync.StepCutoff+pace)
+	return work + steps*(providersync.StepCutoff+pace)
 }
 
 // probeCut says the probe's own claim was written importing, holds no copy,
