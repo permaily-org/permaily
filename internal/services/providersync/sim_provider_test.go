@@ -136,6 +136,10 @@ type simOcc struct {
 	// servedLive: the engine was told of it as a live change after it last
 	// entered an included place.
 	servedLive bool
+	// labelServed: a Gmail label's change of it, not excluded, was served
+	// by the history while it was included: the engine admits it by its
+	// date, an undated one always (R10.3; R11.4).
+	labelServed bool
 	// everLive: it was told as a live change in an included place at some
 	// time: a copy the engine made then stays through moves between
 	// included places, which are no evidence ("Deletions").
@@ -785,7 +789,7 @@ func (p *simProvider) gmailLose() {
 	p.seq++
 	p.minHist = p.seq
 	for _, oc := range p.occ {
-		oc.servedLive, oc.lost = false, true
+		oc.servedLive, oc.labelServed, oc.lost = false, false, true
 	}
 }
 
@@ -1330,6 +1334,9 @@ func (p *simProvider) gmailHistory(r providers.LiveRequest) (providers.Page, err
 		// included by now: a later change brings it, judged by its date
 		// (the tenth review, R10.3; 6f, Gmail 63455: added in Trash, labelled at once, dated ahead).
 		p.served(ch.Occurrence, ch.Kind == providers.ChangeAdded && ch.Class != providers.ClassExcluded)
+		if oc := p.occ[simOccKey(ch.Occurrence)]; oc != nil && ch.Kind == providers.ChangeChanged && ch.Class != providers.ClassExcluded && oc.status == stIncluded {
+			oc.labelServed = true
+		}
 	}
 	if end == len(l.changes) {
 		pg.Done, pg.Head = true, l.head

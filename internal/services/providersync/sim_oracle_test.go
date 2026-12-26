@@ -943,11 +943,12 @@ func (o *simOracle) admissionByDate(oc *simOcc, c mailboxes.ProviderClaim, view 
 	if !oc.date.IsZero() && oc.date.After(wide) {
 		return expEither, "retention_changed_window"
 	}
-	if oc.date.IsZero() && sc.Kind != contracts.MailboxIMAP {
-		// No date proves nothing old: a label's change (Gmail) or a delta
-		// change (Graph) of it is admitted (the owner's ruling on the
-		// tenth review, R10.3, b), a listing of it is not.
-		return expEither, "undated_proves_nothing_old"
+	if oc.date.IsZero() && oc.labelServed {
+		// No date proves nothing old: a Gmail label's change of it served
+		// after connecting is admitted (the owner's ruling on the tenth
+		// review, R10.3, b). A Graph delta's change is told live above; an
+		// undated message only ever listed is not admitted (R11.4).
+		return expMust, "undated_label_change_served"
 	}
 	return expMustNot, "dated outside the window, never live"
 }
