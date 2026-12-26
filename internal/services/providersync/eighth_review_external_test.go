@@ -31,6 +31,9 @@ import (
 // message, and the test fails only with both removed.
 func TestEighthReviewLegacyUnitLosesReturn(t *testing.T)            { eighthResumeUnit(t, true) }
 func TestEighthReviewNewUnitSavedAfterSurvivesRestart(t *testing.T) { eighthResumeUnit(t, false) }
+// eighthResumeUnit plays a unit resumed after its end write was lost. It
+// does not check where the resumed unit moves the cursor (its saved link,
+// graph.go's resumedFrom): TestAResumedUnitMovesWhereItsReadingSaid does.
 func eighthResumeUnit(t *testing.T, legacy bool) {
 	w := realWorld(t, contracts.MailboxOutlook)
 	w.history = 0
