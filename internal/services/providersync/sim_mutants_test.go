@@ -30,6 +30,40 @@ type simMutant struct {
 }
 
 var simMutants = []simMutant{
+	{"u2-no-own-place-mark", "U2: a refusal for the folder's own place marks nothing", []simEdit{
+		{"graph.go", "if w.placeRefused && w.parent == fe.c.FolderID {", "if false && w.placeRefused {"},
+	}},
+	{"u3-fold-reads-one-by-one", "U3: fold# entries read one by one, not by their listing", []simEdit{
+		{"step.go", "if t, ok := st.ps.foldText(h); !ok || t.version < ent.Version {", "if t, ok := st.ps.foldText(h); false && (!ok || t.version < ent.Version) {"},
+	}},
+	{"u6-left-over-claims-stay", "U6: an excluded folder's unit and the walk leave a claim left unfinished", []simEdit{
+		{"graph.go", "if c == nil || c.Deleted {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\tswitch c.State {", "if c == nil || c.Deleted || true {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\tswitch c.State {"},
+		{"counts.go", "return age >= TallyEvery", "return false && age >= TallyEvery"},
+	}},
+	{"u7-retired-counted-settled", "U7: Graph's rotation counts a retired folder settled", []simEdit{
+		{"graph.go", "for i := 0; i < n && st.settledCount() < n; i++ {", "for i := 0; i < n && len(st.ps.settled) < n; i++ {"},
+	}},
+	{"u10-newer-reading-link", "U10: a resumed unit moves to the newer reading's link", []simEdit{
+		{"graph.go", "if resumedFrom != nil {", "if false && resumedFrom != nil {"},
+	}},
+	{"u11-round-blanks-live", "U11: an add-only round blanks the live position", []simEdit{
+		{"graph.go", "if fe.c != nil && fe.c.Delta != \"\" {", "if false && fe.c != nil && fe.c.Delta != \"\" {"},
+	}},
+	{"d44-past-depth-unknown", "D44: a message past the depth bound placed unknown", []simEdit{
+		{"reconcile.go", "\t\tif root != \"\" {\n\t\t\t// A chain past MaxFolderDepth", "\t\tif false && root != \"\" {\n\t\t\t// A chain past MaxFolderDepth"},
+	}},
+	{"v1-listing-from-the-start", "V1: the fold# listing starts again after every cut", []simEdit{
+		{"step.go", "fl := st.ps.foldList", "fl := (*foldListing)(nil)"},
+	}},
+	{"v2-no-progress-ok", "V2: a poll that read nothing ends OK", []simEdit{
+		{"poll.go", "if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.progressed.Load() {", "if false {"},
+	}},
+	{"u5-streak-any-authorisation", "U5/V3: a streak counts across reconnections", []simEdit{
+		{"poll.go", "return sched.LastOutcome == o && sched.Auth == mailboxes.AuthOf(g)", "return sched.LastOutcome == o"},
+	}},
+	{"u4-unread-not-retried", "U4: an unread schedule waits for the next deep pass", []simEdit{
+		{"due.go", "keepIn(e, &e.scheduleRetry, ent.Key, ent)", "_ = ent"},
+	}},
 	{"evidence-not-read", "the audit's b: a deletion decided on an earlier answer, not one read after its checking write", []simEdit{
 		{"effects.go", "\tevs, err := st.source(w).Evidence(st.ctx, s, []providers.Occurrence{o})\n\tif err != nil {\n\t\treturn providers.Evidence{}, err\n\t}\n\tif len(evs) != 1 || evs[0].Occurrence != o {\n\t\treturn providers.Evidence{}, providers.ErrInvalid\n\t}\n\treturn evs[0], nil\n}",
 			"\tst.e.mu.Lock()\n\tif ev, ok := mutEvidence[o]; ok && ev.Fact == providers.FactNotFound {\n\t\tst.e.mu.Unlock()\n\t\treturn ev, nil\n\t}\n\tst.e.mu.Unlock()\n\tevs, err := st.source(w).Evidence(st.ctx, s, []providers.Occurrence{o})\n\tif err != nil {\n\t\treturn providers.Evidence{}, err\n\t}\n\tif len(evs) != 1 || evs[0].Occurrence != o {\n\t\treturn providers.Evidence{}, providers.ErrInvalid\n\t}\n\tst.e.mu.Lock()\n\tmutEvidence[o] = evs[0]\n\tst.e.mu.Unlock()\n\treturn evs[0], nil\n}\n\nvar mutEvidence = map[providers.Occurrence]providers.Evidence{}"},
