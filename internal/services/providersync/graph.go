@@ -603,8 +603,9 @@ func (st *step) graphRoundsDone() (bool, error) {
 }
 
 // keptFirst takes first, before discovery's share and the other folders'
-// deltas, a folder whose pending unit's page this enclave kept: at the pace
-// of a slow Graph, its import has the step's whole time (H7).
+// deltas, the folder whose pending unit is the oldest: at the pace of a slow
+// Graph, its import has the step's whole time (H7), and its next turn in a
+// wide mailbox would come after what was kept for it is forgotten (R15.3).
 func (st *step) keptFirst() (done, effected bool, err error) {
 	if h := st.ps.first; h != "" {
 		st.ps.first = ""
@@ -618,20 +619,26 @@ func (st *step) keptFirst() (done, effected bool, err error) {
 		return true, false, nil
 	}
 	st.ps.keptFirst = true
+	var oldest *FolderState
+	var since time.Time
 	for _, f := range st.cursored() {
-		if _, kept := st.e.keptPageOf(st.id() + "\x00" + f.Folder); !kept {
-			continue
-		}
 		fe, err := st.readFold(f.Folder)
 		if err != nil {
 			return false, false, err
 		}
-		if fe.c == nil || fe.c.Unit == nil {
+		if fe.c == nil || fe.c.Role == roleGone {
 			continue
 		}
-		return st.graphFolder(f)
+		for _, u := range []*UnitStart{fe.c.Unit, fe.c.LiveUnit} {
+			if u != nil && (oldest == nil || u.StartedAt.Before(since)) {
+				oldest, since = &f, u.StartedAt
+			}
+		}
 	}
-	return true, false, nil
+	if oldest == nil {
+		return true, false, nil
+	}
+	return st.graphFolder(*oldest)
 }
 
 // graphRotation reads the folders with a cursor in turn from

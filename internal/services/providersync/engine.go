@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -146,6 +147,9 @@ type Engine struct {
 	// leaseWait are due mailboxes met under another holder's lease, at
 	// most ReadyMax (weigh, retryLeases).
 	leaseWait map[string]leaseWaiter
+	// writePace is how long the last conditional write of an entry took
+	// (wrote).
+	writePace atomic.Int64
 	// since is when each mailbox this enclave holds ready, or polls, began
 	// to be so (stuck, the 6f defence).
 	since map[string]time.Time
@@ -306,11 +310,18 @@ func (e *Engine) putSchedule(ctx context.Context, mailbox string, s *Schedule, v
 		return nil, err
 	}
 	ent := &store.Entry{Partition: p, Key: mailbox, Value: sealed, Version: version, UpdatedAt: e.now()}
+	began := e.now()
 	if err := e.cfg.Entries.PutEntry(ctx, ent); err != nil {
 		return nil, err
 	}
+	e.wrote(began)
 	return ent, nil
 }
+
+// wrote notes how long a conditional write of an entry, begun at began,
+// took: what the next step sets aside for its own (reserveWrites). A
+// poll's lease is one, so a new enclave knows before its first step.
+func (e *Engine) wrote(began time.Time) { e.writePace.Store(int64(e.now().Sub(began))) }
 
 func dueAAD(partition, key string) []byte { return envelope.AAD(purposeDue, partition, key) }
 

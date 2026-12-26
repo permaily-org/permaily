@@ -52,10 +52,9 @@ type step struct {
 	// detector found the two writes, the deep import's test under -race).
 	cut   atomic.Bool
 	dirty bool
-	// storePer is the slowest of the step's own store calls so far, and
-	// reserve what its end writes need at that pace (reserveWrites).
-	storePer time.Duration
-	reserve  atomic.Int64
+	// reserve is what its end writes need at the store's pace
+	// (reserveWrites).
+	reserve atomic.Int64
 	// counted says the step moved a count (tally): one its end write
 	// must keep, or a walk is owed (lostCounts).
 	counted bool
@@ -161,7 +160,8 @@ func (st *step) cutoff() time.Duration { return max(StepCutoff, time.Duration(st
 
 // reserveWrites sets aside the time of the step's end writes before it
 // visits one folder more: each changed fold#, that folder's, the sync entry
-// and what goes with it, at the pace of its own store calls. In a wide
+// and what goes with it, at the pace of the enclave's last such write (not
+// of a read: a store answers reads in 5 ms and writes in 500, R15.1). In a wide
 // mailbox at 500 ms a store call a step visited thirty folders and had ten
 // seconds to write them: the writes failed, the rotation's place with
 // them, and every poll visited the same folders again, told OK (found with
@@ -176,12 +176,7 @@ func (st *step) reserveWrites() {
 			n++
 		}
 	}
-	st.reserve.Store(int64(min(time.Duration(n+4)*min(st.storePer, time.Second), WritesReserve)))
-}
-
-// storeTook notes how long a store call of the step's own took.
-func (st *step) storeTook(began time.Time) {
-	st.storePer = max(st.storePer, st.e.now().Sub(began))
+	st.reserve.Store(int64(min(time.Duration(n+4)*min(time.Duration(st.e.writePace.Load()), time.Second), WritesReserve)))
 }
 
 func (st *step) id() string { return st.box.Box.MailboxID }
@@ -228,9 +223,7 @@ func (st *step) readSync() (found bool, err error) {
 	if err := st.alive(); err != nil {
 		return false, err
 	}
-	began := st.e.now()
 	ent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), mailboxes.KeySync)
-	st.storeTook(began)
 	if errors.Is(err, store.ErrNotFound) {
 		st.sync, st.syncVer, st.syncOK = nil, 0, true
 		return false, nil
@@ -457,12 +450,14 @@ func (st *step) writeFold(f *foldEntry) error {
 	st.foldMu.Lock()
 	before, had := st.ps.foldText(h)
 	st.foldMu.Unlock()
+	began := st.e.now()
 	if err := st.e.cfg.Entries.PutEntry(st.ctx, ent); err != nil {
 		st.foldMu.Lock()
 		st.ps.forgetFold(h)
 		st.foldMu.Unlock()
 		return err
 	}
+	st.e.wrote(began)
 	f.version, f.dirty = ent.Version, false
 	if !had || positionsMoved(before.plain, f.c) {
 		// A cursor or a unit moved: durable progress; a time written

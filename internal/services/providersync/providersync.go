@@ -39,7 +39,8 @@ const (
 	// LeaseFor is how long a poll's lease lasts; a poll is skipped while
 	// another holder's lease plus ClockSkew has not passed.
 	LeaseFor = 6 * time.Minute
-	// PollBudget bounds a poll's steps in all.
+	// PollBudget is how long after a poll began its last step may begin;
+	// the step has its own time (IngestDeadline), within the lease.
 	PollBudget = 4 * time.Minute
 	// StepCutoff: a step starts no effect once less than this is left of
 	// its IngestDeadline, so its end write has its time.

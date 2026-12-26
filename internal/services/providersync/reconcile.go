@@ -149,7 +149,11 @@ func (st *step) decideBatch(ws []*work) error {
 				return nil
 			}
 			var opened []*work
+			began := st.e.now()
 			for _, w := range groups[folder] {
+				if !st.openFits(began, len(opened)) {
+					break
+				}
 				err := st.open(w)
 				if errors.Is(err, errWait) {
 					continue
@@ -218,6 +222,29 @@ func (st *step) decideBatch(ws []*work) error {
 		}
 	}
 	return nil
+}
+
+// openFits says one claim more of an IMAP folder's may be opened after n
+// since began: what is left of the step holds the one Evidence and the end
+// of every claim opened, taken as twice what opening one has cost
+// (a read and a write to open; at most a copy looked at and a write to
+// end). At 500 ms a store call a page of 100 claims took 100 s to open, a
+// step had no time left for any evidence, and every poll opened the same
+// ones again (the fifteenth review, R15.2). The first is always opened.
+func (st *step) openFits(began time.Time, n int) bool {
+	if n == 0 {
+		return true
+	}
+	call := time.Duration(0)
+	if st.budget != nil {
+		call = min(st.budget.perCall(), providers.CallTimeout)
+	}
+	each := st.e.now().Sub(began) / time.Duration(n)
+	if st.ctx.left()-st.cutoff() >= call+2*each*time.Duration(n+1) {
+		return true
+	}
+	st.cut.Store(true)
+	return false
 }
 
 // imapChecks reads the evidence of IMAP checks one folder at a time, each
