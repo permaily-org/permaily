@@ -59,7 +59,12 @@ func TestSimOldEpochJudgedWithTheStepsRetention(t *testing.T) {
 }
 
 // TestSimFindingGraphRoundsBeginAgainInASettledMailbox (6g, Outlook 67628,
-// for the engine's author; run with PROVIDERSYNC_SIM_FINDINGS=1): after the
+// for the engine's author; run with PROVIDERSYNC_SIM_FINDINGS=1). The cause:
+// graph.go's listed item whose kept place is excluded is placed again with
+// readPlace since st.began, links read in this step only; its chain of
+// three links never fits a step at 20 s a call (two reads), so the unit is
+// cut at every step, and the other enclave reads the round's first page
+// again over it (again, RoundOwed). After the
 // faults stop, folder f3's round begins from its first page again and again
 // (3 times on 44b62f1, 7 on 6g's head), each time with its messages'
 // parents read anew (96 and 262 parent reads at 21 s a call), and a round
@@ -70,8 +75,24 @@ func TestSimFindingGraphRoundsBeginAgainInASettledMailbox(t *testing.T) {
 	if os.Getenv("PROVIDERSYNC_SIM_FINDINGS") == "" {
 		t.Skip("an open finding of the engine's: PROVIDERSYNC_SIM_FINDINGS=1 runs it")
 	}
-	res := runSim(t, generate(67628, contracts.MailboxOutlook, 30), false)
-	if n := res.stats["rounds_from_start_max"]; n > 1 {
-		t.Errorf("after the faults stopped one folder's round began from its first page %d times; findings %v", n, res.findings)
+	// At 20 s a call and faster the row must progress (ADR 0042, the stated
+	// limits). Measured on 5d8e41c and on graph.go with links since the
+	// unit's start accepted there: at 20 s, not-quiet (21 writes) and 36
+	// steps with a place unsettled, against none and 17; at 12 s, 505
+	// against 43. The other enclave's reading of a round's first page (its
+	// own kept pages only) stays, the record's cost.
+	for _, c := range []struct {
+		pace      time.Duration
+		unsettled int
+	}{{20 * time.Second, 30}, {12 * time.Second, 100}} {
+		t.Run(c.pace.String(), func(t *testing.T) {
+			sc := generate(67628, contracts.MailboxOutlook, 30)
+			sc.Slow.Pace = c.pace
+			res := runSim(t, sc, false)
+			if len(res.findings) > 0 || res.stats["engine_place_unsettled"] > c.unsettled {
+				t.Errorf("a place read again from nothing at every step: %d steps unsettled (want at most %d), rounds begun from the first page %d; findings %v",
+					res.stats["engine_place_unsettled"], c.unsettled, res.stats["rounds_from_start_max"], res.findings)
+			}
+		})
 	}
 }

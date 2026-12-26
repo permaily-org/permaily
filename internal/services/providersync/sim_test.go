@@ -198,6 +198,12 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 			r.stats["rounds_from_start_max"] = max(r.stats["rounds_from_start_max"], n)
 		}
 		r.prov.mu.Unlock()
+		// The engines' own counts of places left unsettled by a step's time
+		// (6g: a place read again from nothing at every step).
+		for _, en := range r.enclaves {
+			r.stats["engine_place_unsettled"] += int(en.eng.Counts()["place_unsettled"])
+			r.stats["engine_round_restarted"] += int(en.eng.Counts()["round_restarted"])
+		}
 		res.findings, res.gaps, res.stats = r.oracle.findings, r.oracle.gaps, r.stats
 		res.trace, res.steps, res.ties, res.log, res.record = trace, r.sched.steps, r.sched.ties, r.log, r.sched.record
 		for k, v := range r.oracle.personErrs {
@@ -303,6 +309,10 @@ func TestSimOne(t *testing.T) {
 			t.Fatal(err)
 		}
 		sc.Seed = seed
+	}
+	if p := envInt("PROVIDERSYNC_SIM_PACE_MS", 0); p > 0 && sc.Slow.Pace > 0 {
+		// The same life at another pace of the provider's calls (6g).
+		sc.Slow.Pace = time.Duration(p) * time.Millisecond
 	}
 	res := runSim(t, sc, os.Getenv("PROVIDERSYNC_SIM_TRACE") != "")
 	t.Logf("trace %x, %d decisions, %d ties, stats %v, gaps %v", res.trace, res.steps, res.ties, res.stats, res.gaps)
