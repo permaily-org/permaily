@@ -49,7 +49,7 @@ type pollState struct {
 	// 401 and no body read since succeeded, so the poll ends unauthorized,
 	// never OK (D33).
 	refreshes int
-	last401   bool
+	last401   atomic.Bool // both sides of a Graph step's turns write it (X5)
 	box401    *mailboxes.ProviderBox
 	// auth: the authorisation (mailboxes.AuthOf) the poll's last step
 	// read with, what its outcome counts against (U5).
@@ -177,7 +177,7 @@ func (e *Engine) poll(ctx context.Context, q queued) string {
 			break
 		}
 	}
-	if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.last401 && !ps.progressed.Load() && (!ps.readOK.Load() || ps.claimsOpen() || ps.undone.Load()) {
+	if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.last401.Load() && !ps.progressed.Load() && (!ps.readOK.Load() || ps.claimsOpen() || ps.undone.Load()) {
 		// No call read mail or folders and nothing moved: nothing was
 		// read, whatever the provider and however its steps ended. It
 		// ends as a timeout, backed off from and shown (CheckedAt stays,
@@ -255,7 +255,7 @@ func (e *Engine) release(ctx context.Context, q queued, se *schedEntry, ps *poll
 		return
 	}
 	next := ps.started.Add(PollEvery + jitter(q.mailbox))
-	if ps.last401 && ps.outcome == providers.OutcomeOK {
+	if ps.last401.Load() && ps.outcome == providers.OutcomeOK {
 		// A body's read refused and none read since: the mail stopped
 		// (D33). Right after
 		// a poll that ended so, the grant is broken, at its current

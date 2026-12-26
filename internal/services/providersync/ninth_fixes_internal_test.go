@@ -2,6 +2,7 @@ package providersync
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,5 +108,34 @@ func TestAStepsWorkBeforeItsFirstEffectDoesNotGrowWithTheUnit(t *testing.T) {
 	reads = 0
 	if res := run(start); reads != 0 || !res.done {
 		t.Fatalf("a later step of the poll read %d claims found proved already", reads)
+	}
+}
+
+// TestBothTurnsFinishImportsAtOnce (the ninth review, X5): the two sides
+// of a Graph step's turns finish imports at the same time, with no turn
+// between their writes; under -race, what both write of the step and its
+// poll (last401 and the rest: locked, atomic or one side's own) races not.
+func TestBothTurnsFinishImportsAtOnce(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxOutlook)
+	st.e.cfg.Importer = ninthConcurrentImporter{}
+	st.e.pool = NewPool(st.e.clock)
+	st.e.budgets = newBudgets(st.e.clock, st.e.now())
+	st.budget = &stepBudget{e: st.e, kind: st.kind, id: st.id()}
+	st.list = &providers.FolderList{Complete: true, Folders: []providers.Folder{{ID: "inbox", Class: providers.ClassIncluded}}}
+	var wg sync.WaitGroup
+	errs := make([]error, 2*8)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			o := providers.Occurrence{Kind: st.kind, ID: fmt.Sprint(i)}
+			w := &work{o: o, op: opImport, opened: true, adm: admitInfo{listed: i%2 == 0, live: i%2 == 1}, src: ninthConcurrentImportSource{},
+				c: &mailboxes.ProviderClaim{Occurrence: o, Key: fmt.Sprint(i), State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredStale, Origin: mailboxes.OriginLive}}
+			errs[i] = st.finish(w)
+		}(i)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		must(t, err)
 	}
 }

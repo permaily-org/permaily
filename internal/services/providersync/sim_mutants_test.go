@@ -60,7 +60,7 @@ var simMutants = []simMutant{
 		{"step.go", "fl := st.ps.foldList", "fl := (*foldListing)(nil)"},
 	}},
 	{"v2-no-progress-ok", "V2: a poll that read nothing ends OK", []simEdit{
-		{"poll.go", "if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.last401 && !ps.progressed.Load() && (!ps.readOK.Load() || ps.claimsOpen()) {", "if false {"},
+		{"poll.go", "if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.last401.Load() && !ps.progressed.Load() && (!ps.readOK.Load() || ps.claimsOpen() || ps.undone.Load()) {", "if false {"},
 	}},
 	{"u5-streak-any-authorisation", "U5/V3: a streak counts across reconnections", []simEdit{
 		{"poll.go", "return sched.LastOutcome == o && sched.Auth == mailboxes.AuthOf(g)", "return sched.LastOutcome == o"},
@@ -95,10 +95,10 @@ var simMutants = []simMutant{
 		{"units.go", "if err := st.finishPersons(c); err != nil {\n\t\t\t\tres.done, res.waiting = false, true\n\t\t\t}", "_ = st.finishPersons(c)"},
 	}},
 	{"wait-is-done", "G3: a unit waiting on a younger claim counted done", []simEdit{
-		{"units.go", "if errors.Is(err, errWait) {\n\t\t\tres.done, res.waiting = false, true", "if errors.Is(err, errWait) {\n\t\t\tres.waiting = true"},
+		{"units.go", "if errors.Is(err, errWait) {\n\t\t\tif !w.settleOnly {\n\t\t\t\tres.done, res.waiting = false, true", "if errors.Is(err, errWait) {\n\t\t\tif !w.settleOnly {\n\t\t\t\tres.waiting = true"},
 	}},
 	{"open-effect-done", "G3: a unit with an effect not terminal counted done", []simEdit{
-		{"units.go", "\t\tif !w.terminal {\n\t\t\tres.done = false\n\t\t}\n\t}\n\treturn res, nil", "\t}\n\treturn res, nil"},
+		{"units.go", "\t\tif !w.terminal && !w.settleOnly {\n\t\t\tres.done = false\n\t\t}\n\t}", "\t}"},
 	}},
 	{"backfill-skips-unfinished", "F2: Gmail's backfill passes over claims not stored", []simEdit{
 		{"gmail.go", "if c != nil && c.State == mailboxes.ClaimStored || closed && !claimHeld(c) || tooLarge(c) || !resync && excludedAs(c, mailboxes.ExcludedTooComplex) {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}", "if c != nil {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}"},
@@ -140,7 +140,7 @@ var simMutants = []simMutant{
 		{"effects.go", "if err := imp.Finish(st.ctx, st.box, c); err != nil {\n\t\t\t\treturn err\n\t\t\t}\n\t\t\tif w.op != opImport {", "if w.op != opImport {"},
 	}},
 	{"r1-wrong-epoch", "R1: an old epoch's copy goes on another epoch's finished enumeration", []simEdit{
-		{"effects.go", "if observed != 0 && fe.c != nil && fe.c.UIDValidity == observed && fe.c.Reset && fe.c.BackfillDone {", "if fe.c != nil && fe.c.UIDValidity > c.Occurrence.UIDValidity && fe.c.Reset && fe.c.BackfillDone {"},
+		{"effects.go", "if observed != 0 && fe.c != nil && fe.c.UIDValidity == observed && fe.c.Reset && fe.c.BackfillDone && fe.c.PassedOver.IsZero() {", "if fe.c != nil && fe.c.UIDValidity > c.Occurrence.UIDValidity && fe.c.Reset && fe.c.BackfillDone && fe.c.PassedOver.IsZero() {"},
 	}},
 	{"s2-kept-link-refuses", "S2: a link kept from before the unit began refuses, or passes over additions", []simEdit{
 		{"reconcile.go", "if missing == \"\" && (class == providers.ClassIncluded || oldest.IsZero() || !oldest.Before(since)) {", "if missing == \"\" && (class == providers.ClassIncluded || oldest.IsZero() || true) {"},
@@ -179,7 +179,7 @@ var simMutants = []simMutant{
 		{"graph.go", "if err == nil && (again || behind) && !fe.c.RoundOwed {", "if false && err == nil && (again || behind) && !fe.c.RoundOwed {"},
 	}},
 	{"deleting-not-finished", "the order: a deletion committed and its copy left", []simEdit{
-		{"effects.go", "\t\tif err := imp.FinishIn(st.ctx, st.box, c, checked, reconciled); err != nil {\n\t\t\treturn err\n\t\t}\n\t\tst.e.count(\"deleted\")", "\t\t_, _ = checked, reconciled\n\t\tst.e.count(\"deleted\")"},
+		{"effects.go", "\t\tif err := imp.FinishIn(st.ctx, st.box, c, checked, reconciled); err != nil {\n\t\t\tst.e.oweFinish(st.id(), w.o)\n\t\t\treturn err\n\t\t}\n\t\tst.e.count(\"deleted\")", "\t\t_, _ = checked, reconciled\n\t\tst.e.count(\"deleted\")"},
 	}},
 }
 

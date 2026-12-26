@@ -624,7 +624,7 @@ func (st *step) fetch(w *work) error {
 		// is read (D33). One refused with an older token is its refresh's
 		// to mend (a token the provider invalidated).
 		if prev, ok := st.e.bodyRefused(st.id(), st.e.now()); ok && !st.tokenAt.Before(prev) {
-			st.ps.last401 = true
+			st.ps.last401.Store(true)
 		}
 	}
 	switch {
@@ -649,7 +649,7 @@ func (st *step) fetch(w *work) error {
 		return err
 	}
 	st.e.readOK(st.id(), w.o)
-	st.ps.last401 = false
+	st.ps.last401.Store(false)
 	class := got.Class
 	date := got.Date
 	// Gmail's labels in the answer are evidence (an excluded label); an
