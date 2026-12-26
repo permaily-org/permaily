@@ -209,10 +209,11 @@ func (st *step) setCursor(cursor uint64) {
 // needs nothing.
 func (st *step) gmailUnit(u providers.Unit) (unitResult, error) {
 	return st.runUnit(unitRun{
-		scope: "live",
-		u:     u,
-		start: st.sync.Unit,
-		write: st.writeSyncUnit,
+		scope:       "live",
+		u:           u,
+		start:       st.sync.Unit,
+		write:       st.writeSyncUnit,
+		placeMarked: true,
 		items: func(ch providers.Change, c *mailboxes.ProviderClaim, _ bool) *work {
 			held := c != nil && c.State != mailboxes.ClaimExcluded && c.State != mailboxes.ClaimGone
 			removedOrOut := ch.Kind == providers.ChangeRemoved || ch.Class == providers.ClassExcluded
@@ -347,7 +348,7 @@ func (st *step) gmailList(resync bool) (bool, error) {
 	for _, u := range page.Units {
 		u.ID = scopeName + ":" + u.ID
 		res, err := st.runUnit(unitRun{
-			scope: scopeName, u: u, start: st.sync.Unit, write: st.writeSyncUnit,
+			scope: scopeName, u: u, start: st.sync.Unit, write: st.writeSyncUnit, placeMarked: true,
 			items: func(ch providers.Change, c *mailboxes.ProviderClaim, _ bool) *work {
 				// Only a stored claim is passed over: excluded and gone
 				// ones are taken over by the import, and an unfinished one

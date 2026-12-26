@@ -934,6 +934,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 	}
 	return st.runUnit(unitRun{
 		scope: "graph\x00" + fe.c.FolderID, u: u, start: fe.c.Unit, after: after, afterDone: afterDone,
+		placeMarked: !fe.c.PassedOver.IsZero(),
 		write: func(s *UnitStart) error {
 			fe.c.Unit = s
 			return st.writeFold(fe)

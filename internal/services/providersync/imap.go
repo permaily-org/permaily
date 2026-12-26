@@ -462,7 +462,7 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 		}
 	}()
 	return st.runUnit(unitRun{
-		scope: name + "\x00" + fe.c.Name, u: u, start: fe.c.Unit,
+		scope: name + "\x00" + fe.c.Name, u: u, start: fe.c.Unit, placeMarked: !fe.c.PassedOver.IsZero(),
 		write: func(s *UnitStart) error {
 			fe.c.Unit = s
 			return st.writeFold(fe)

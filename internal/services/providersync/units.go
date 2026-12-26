@@ -364,6 +364,28 @@ type unitRun struct {
 	// scope's cursor, kept in its start (Graph, U10).
 	after     string
 	afterDone bool
+	// placeMarked: a refusal for place this unit made is kept by its
+	// scope's durable mark (a fold#'s passed_over, which gives the folder
+	// its add-only round once it is included again), or needs none
+	// (Gmail: a label change is a later history record).
+	placeMarked bool
+}
+
+// provedFor says a claim holding its unit's nonce is proved to the unit's
+// resumption: stored or gone; refused for a bound (a size, a structure: the
+// message's own); refused for its place only while placeMarked. A refusal
+// for place whose mark is not there (lost with the end write of the step
+// that refused it) proves nothing: the message is judged again, its place
+// perhaps back (the ninth review, X8, Outlook 57384). The person's
+// deletion is decided before this.
+func provedFor(c *mailboxes.ProviderClaim, placeMarked bool) bool {
+	switch c.State {
+	case mailboxes.ClaimStored, mailboxes.ClaimGone:
+		return true
+	case mailboxes.ClaimExcluded:
+		return c.ExcludedWhy != mailboxes.ExcludedPlace || placeMarked
+	}
+	return false
 }
 
 // unitResult is how a unit ended in a step.
@@ -377,8 +399,9 @@ type unitResult struct {
 }
 
 // runUnit works on one unit (ADR 0042, "Units and progress"): with the
-// same identity and digest as the stored start, an item whose claim is
-// terminal and holds the start's nonce is not asked of the provider again;
+// same identity and digest as the stored start, an item whose claim holds
+// the start's nonce and is proved by it (provedFor) is not asked of the
+// provider again;
 // otherwise a new nonce, written as the unit's start before its first
 // effect. An effect that is not terminal keeps the unit for a later step.
 func (st *step) runUnit(r unitRun) (unitResult, error) {
@@ -412,7 +435,7 @@ func (st *step) runUnit(r unitRun) (unitResult, error) {
 			}
 			continue
 		}
-		if resumed && c != nil && c.Terminal() && c.CheckedIn == nonce {
+		if resumed && c != nil && c.CheckedIn == nonce && provedFor(c, r.placeMarked) {
 			// Made terminal by an earlier step of this unit, which counted
 			// it, unless that step's end write was lost: a walk of the
 			// claims says.
