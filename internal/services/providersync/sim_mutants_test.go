@@ -104,7 +104,7 @@ var simMutants = []simMutant{
 		{"gmail.go", "if c != nil && c.State == mailboxes.ClaimStored || closed && !claimHeld(c) || tooLarge(c) || !resync && excludedAs(c, mailboxes.ExcludedTooComplex) {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}", "if c != nil {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}"},
 	}},
 	{"imap-live-as-history", "Bootstrap: IMAP UIDs above the baseline admitted by date", []simEdit{
-		{"imap.go", "adm := admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext,", "adm := admitInfo{live: false, listed: true,"},
+		{"imap.go", "adm := admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext || toldLive(c), listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext,", "adm := admitInfo{live: false, listed: true,"},
 	}},
 	{"window-too-wide", "admission: history_days ignored", []simEdit{
 		{"effects.go", "from := st.box.ConnectedAt.AddDate(0, 0, -st.box.HistoryDays).Add(-ConnectMargin)", "from := st.box.ConnectedAt.AddDate(0, 0, -st.box.HistoryDays-60).Add(-ConnectMargin)"},

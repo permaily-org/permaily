@@ -229,8 +229,11 @@ func (st *step) gmailUnit(u providers.Unit) (unitResult, error) {
 				// change of a message no claim holds is judged by the date
 				// its body says, as a listed import is (the eighth round's
 				// 49293 ruling: Gmail's changes too).
+				// A claim that remembers a live origin keeps it, whatever the
+				// date (R10.3, a: taken over from excluded or gone, the claim
+				// is written with the origin the work says).
 				added := ch.Kind == providers.ChangeAdded
-				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: added, listed: !added}, size: ch.Size}
+				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: added || toldLive(c), labelled: !added}, size: ch.Size}
 			case c.State == mailboxes.ClaimStored:
 				if removedOrOut || ch.Class != providers.ClassIncluded {
 					return &work{o: ch.Occurrence, op: opCheck}

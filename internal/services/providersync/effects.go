@@ -64,6 +64,9 @@ type admitInfo struct {
 	// graphLive: a Graph live addition, whose parent is read before its
 	// body (J7).
 	graphLive bool
+	// labelled: a Gmail label's change of a message no copy holds, judged
+	// at its body by its date (labelledAdmits).
+	labelled bool
 }
 
 // work is one message a step works on.
@@ -713,6 +716,21 @@ func (st *step) fetch(w *work) error {
 		// The live stream's, now or when the claim was made (G8).
 		origin = mailboxes.OriginLive
 	}
+	if (w.adm.labelled || !w.adm.live && !w.adm.listed) && !toldLive(w.c) {
+		// A label's change of a message no copy holds, or a stale import a
+		// takeover finishes with nothing of how it was listed (a claims
+		// walk, a reconciliation): its claim not told live, its date
+		// decides by the same four lines (R10.3; Gmail 61934: a label's
+		// change cut by a throttle, its stale claim finished by the walk,
+		// copied an old message the rule refuses).
+		admit, live := st.labelledAdmits(date)
+		if !admit {
+			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
+		}
+		if live {
+			origin = mailboxes.OriginLive
+		}
+	}
 	if w.adm.listed && !w.adm.live && !toldLive(w.c) {
 		if !st.admitted(date) {
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
@@ -827,6 +845,24 @@ func (st *step) admitted(date time.Time) bool {
 	now := st.e.now()
 	from := st.box.ConnectedAt.AddDate(0, 0, -st.box.HistoryDays).Add(-ConnectMargin)
 	return !date.Before(from) && !date.Before(now.AddDate(0, 0, -st.box.RetentionDays)) && !date.After(now.Add(clockSkew))
+}
+
+// labelledAdmits is the rule for a Gmail label's change of a message no
+// copy holds and no claim told live (the owner's ruling on the tenth
+// review, R10.3; a claim told live is admitted whatever its date): a date
+// missing, or ahead, proves nothing old: admitted, live, as Graph's; a date
+// within the admission rule's bounds: admitted, live if at or after
+// connected_at, else history; a date older than the bounds: not copied
+// (the accepted cost, beside Outlook's: new mail that arrived in spam with
+// an old date and was rescued, no claim of ours ever told live).
+func (st *step) labelledAdmits(date time.Time) (admit, live bool) {
+	switch {
+	case date.IsZero() || date.After(st.e.now().Add(clockSkew)):
+		return true, true
+	case !st.admitted(date):
+		return false, false
+	}
+	return true, !date.Before(st.box.ConnectedAt)
 }
 
 // historyOpen says whether history is still admitted: no bound has

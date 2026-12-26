@@ -29,6 +29,19 @@ import (
 // begun after that places the folder included gives it its add-only
 // enumeration, so the message is copied.
 func TestAnIMAPFolderJunkAtItsBodyReadOwesAnEnumeration(t *testing.T) {
+	imapJunkAtBody(t, func(now time.Time) time.Time { return now })
+}
+
+// TestAnIMAPClaimToldLiveKeepsItOnItsEnumeration (the tenth review,
+// R10.3, a): a live addition dated three days back, refused for its
+// folder's place and so excluded, told live; the folder's add-only
+// enumeration takes the claim over again as a listed message, and the
+// claim's live origin still admits it whatever its date.
+func TestAnIMAPClaimToldLiveKeepsItOnItsEnumeration(t *testing.T) {
+	imapJunkAtBody(t, func(now time.Time) time.Time { return now.AddDate(0, 0, -3) })
+}
+
+func imapJunkAtBody(t *testing.T, date func(now time.Time) time.Time) {
 	w := realWorld(t, contracts.MailboxIMAP)
 	w.history = 0
 	im := w.real.im
@@ -37,7 +50,7 @@ func TestAnIMAPFolderJunkAtItsBodyReadOwesAnEnumeration(t *testing.T) {
 	w.fill()
 	id := w.connect(a)
 	w.settle(a, id, 4)
-	o := im.AddTo("Moving", providerstest.Message(1), w.clock.Now())
+	o := im.AddTo("Moving", providerstest.Message(1), date(w.clock.Now()))
 	// One message in the inbox too: the poll's first step copies one,
 	// and the folder takes \Junk as that step's session ends. The next
 	// step reuses the poll's listing, and its new session reads the

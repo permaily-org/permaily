@@ -887,6 +887,12 @@ func (o *simOracle) admissionByDate(oc *simOcc, c mailboxes.ProviderClaim, view 
 	if !oc.date.IsZero() && oc.date.After(wide) {
 		return expEither, "retention_changed_window"
 	}
+	if oc.date.IsZero() && sc.Kind != contracts.MailboxIMAP {
+		// No date proves nothing old: a label's change (Gmail) or a delta
+		// change (Graph) of it is admitted (the owner's ruling on the
+		// tenth review, R10.3, b), a listing of it is not.
+		return expEither, "undated_proves_nothing_old"
+	}
 	return expMustNot, "dated outside the window, never live"
 }
 

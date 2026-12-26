@@ -53,6 +53,17 @@ func TestTenthNewGmailRestoredWithUnprovableDate(t *testing.T) {
 			w.settle(a, id, 2)
 			w.fake.Relabel(o, "INBOX")
 			w.settle(a, id, 5)
+			if shape == "old" {
+				// The owner's ruling (R10.3, d): a label's change of a
+				// message no copy holds, dated older than the admission
+				// rule's bounds, no claim ever told live, is not copied (the
+				// accepted cost: mail that came into spam with an old date
+				// and was rescued).
+				if w.stored(a, id, o) {
+					t.Fatalf("an old message rescued from spam, never told live, was copied: %+v", w.claim(a, id, o))
+				}
+				return
+			}
 			if !w.stored(a, id, o) {
 				t.Fatalf("new mail delivered after connection then rescued from spam never copied: date=%s claim=%+v", shape, w.claim(a, id, o))
 			}

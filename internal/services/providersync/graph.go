@@ -1018,7 +1018,9 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				if !held && !toldLive(c) && !st.preAdmit(ch.Date, false) {
 					return nil
 				}
-				w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, date: ch.Date}, size: ch.Size, listedParent: listedParent(ch, fe), prior: c}
+				// A claim that remembers a live origin keeps it, whatever the
+				// date, when the round takes it over again (R10.3, a).
+				w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, live: toldLive(c), date: ch.Date}, size: ch.Size, listedParent: listedParent(ch, fe), prior: c}
 				made = append(made, w)
 				return w
 			}
