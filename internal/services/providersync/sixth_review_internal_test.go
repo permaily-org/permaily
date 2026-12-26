@@ -51,9 +51,11 @@ func TestSixthReviewKeptPageRequestLinksUncounted(t *testing.T) {
 		page := providers.Page{Units: []providers.Unit{{ID: "u", Changes: []providers.Change{{Occurrence: providers.Occurrence{Kind: contracts.MailboxOutlook, ID: "m"}}}}}}
 		e.keepPage(fmt.Sprint(i), keptPage{link: link, page: page, at: e.now()})
 	}
-	actual := e.keptPageBytes
+	// What the kept pages hold, counted apart from the engine's account:
+	// each page and its map key, link and nonce.
+	var actual int64
 	for k, p := range e.keptPages {
-		actual += int64(len(k) + len(p.link) + len(p.unit))
+		actual += pageBytes(p.page) + int64(len(k)+len(p.link)+len(p.unit))
 	}
 	if actual > KeptPageBytes {
 		t.Fatalf("retained pages exceed 4 MiB: accounted=%d with wrapper strings=%d", e.keptPageBytes, actual)

@@ -160,7 +160,7 @@ func TestKeptPagesAreBoundedAndDropped(t *testing.T) {
 		t.Fatal("the newest page was not kept")
 	}
 	e.dropPage("m\x00f199")
-	if _, ok := e.keptPageOf("m\x00f199"); ok || e.keptPageBytes != sum-pageBytes(page(keptPageChanges)) {
+	if _, ok := e.keptPageOf("m\x00f199"); ok || e.keptPageBytes != sum-pageBytes(page(keptPageChanges))-int64(len("m\x00f199")) {
 		t.Fatal("a used page was kept")
 	}
 	clock.now = clock.now.Add(KeepFor)

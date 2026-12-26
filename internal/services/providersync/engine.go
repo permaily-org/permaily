@@ -578,7 +578,9 @@ func pageBytes(p providers.Page) int64 {
 // keepPage keeps a page, inside KeptPageBytes for every mailbox: the pages
 // kept longest ago go first (R9).
 func (e *Engine) keepPage(k string, p keptPage) {
-	p.bytes = pageBytes(p.page)
+	// The page, and what keeps it: its map key, the request's link and
+	// the unit's nonce (the sixth review, U9).
+	p.bytes = pageBytes(p.page) + int64(len(k)+len(p.link)+len(p.unit))
 	if p.bytes > KeptPageBytes {
 		return
 	}
@@ -634,7 +636,11 @@ func (e *Engine) notePageUnit(k, nonce string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if p, ok := e.keptPages[k]; ok && p.unit == "" {
+		// Counted with the page (U9); a nonce is a few bytes, so the bound
+		// is not checked again before the next page is kept.
 		p.unit = nonce
+		p.bytes += int64(len(nonce))
+		e.keptPageBytes += int64(len(nonce))
 		e.keptPages[k] = p
 	}
 }
