@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from 'vitest'
 import type * as api from '../../../src/lib/api.ts'
 import { groupByDay, moreLine } from '../../../src/pages/activity/ActivityPage.tsx'
