@@ -74,3 +74,17 @@ func TestTheGateSaysWhetherTheModelMayBeAsked(t *testing.T) {
 		t.Fatalf("a forked month: %v", got)
 	}
 }
+
+// The gate's read of the month's record is the enclave's, not one request's:
+// a caller who leaves meanwhile changes nothing for the next account.
+func TestACallerWhoLeavesDoesNotCloseTheGate(t *testing.T) {
+	w := newWorld(t)
+	e := w.keyed()
+	e.keyState(context.Background()) // read before the caller leaves
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	e.Gate(gone, "acc_gone")
+	if got := e.Gate(context.Background(), "acc_b"); got != inbox.AskAnswered {
+		t.Fatalf("after a caller who left: %v", got)
+	}
+}
