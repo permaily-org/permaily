@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -252,4 +253,57 @@ func TestAGraphPlaceReadInPartsSettlesWithinItsUnit(t *testing.T) {
 	if ok || !w.terminal || src.asked != asked {
 		t.Fatalf("a place read since the unit began, read again: ok %v, terminal %v, %d reads", ok, w.terminal, src.asked-asked)
 	}
+}
+
+// TestARepairWalkMakesThePassesThatFallDue (R12.1, the half R13.2's test
+// leaves: no deep pass pending): a mailbox the repair's walk has already
+// passed, due a minute later, is polled by the ordinary pass the walk makes
+// once it falls due, not when the walk of 2,000 schedules at 500 ms a
+// store read ends a quarter of an hour later.
+func TestARepairWalkMakesThePassesThatFallDue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mem := &twelfthRepairStore{Memory: store.NewMemory()}
+		ids := make([]string, 2000)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("mbx_%s%c%c%c", strings.Repeat("a", 23), 'a'+rune(i/676), 'a'+rune(i/26%26), 'a'+rune(i%26))
+		}
+		e, err := New(Config{Entries: mem, Keys: keysFunc{}, Importer: activeImporter{}, Grants: errGrants{}, Index: func(_ context.Context, after string, n int) ([]string, error) {
+			var out []string
+			for _, id := range ids {
+				if id > after {
+					out = append(out, id)
+				}
+				if len(out) == n {
+					break
+				}
+			}
+			return out, nil
+		}})
+		must(t, err)
+		began := time.Now()
+		due := began.Add(time.Minute)
+		for i, id := range ids {
+			next := began.Add(24 * time.Hour)
+			if i == 0 {
+				// The first the walk reads, not due yet when it does.
+				next = due
+				must(t, e.putDue(context.Background(), id, next))
+			}
+			_, err := e.putSchedule(context.Background(), id, &Schedule{V: 1, Kind: contracts.MailboxGmail, NextDue: next}, 0)
+			must(t, err)
+		}
+		mem.on = true
+		e.Repair(context.Background())
+		walked := time.Since(began)
+		e.work.Wait()
+		if walked < 10*time.Minute {
+			t.Fatalf("setup: the walk took %v", walked)
+		}
+		if mem.firstPoll.IsZero() {
+			t.Fatalf("the mailbox due a minute into a walk of %v was not polled during it", walked)
+		}
+		if late := mem.firstPoll.Sub(due); late > 2*passEvery {
+			t.Fatalf("polled %v after it fell due, in a walk of %v; bound %v", late, walked, 2*passEvery)
+		}
+	})
 }

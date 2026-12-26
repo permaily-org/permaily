@@ -184,6 +184,9 @@ var simMutants = []simMutant{
 	{"repair-no-pass", "R12.1: a repair walk longer than a pass makes none of the passes that fall due", []simEdit{
 		{"repair.go", "if e.now().Sub(passed) >= passEvery {", "if false && e.now().Sub(passed) >= passEvery {"},
 	}},
+	{"repair-pass-only-deep", "R12.1: a repair walk makes its passes only to go on with a deep pass, not for what falls due", []simEdit{
+		{"repair.go", "if e.now().Sub(passed) >= passEvery {", "if e.deepPending() && e.now().Sub(passed) >= passEvery {"},
+	}},
 	{"r13-gone-rows-stay", "R13.1: a folder without a cursor that discovery no longer lists keeps its row", []simEdit{
 		{"folders.go", "if l.Complete || len(s.Folders) >= providers.MaxFolders {", "if false && (l.Complete || len(s.Folders) >= providers.MaxFolders) {"},
 	}},
