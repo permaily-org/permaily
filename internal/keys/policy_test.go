@@ -243,3 +243,58 @@ func TestPolicyReaderRun(t *testing.T) {
 		t.Fatal("Run did not stop")
 	}
 }
+
+// leavingAPI is KMS as the AWS client gives it: it refuses a context that
+// ended.
+type leavingAPI struct{ fakePolicyAPI }
+
+func (f *leavingAPI) GetKeyPolicy(ctx context.Context, in *kms.GetKeyPolicyInput, opts ...func(*kms.Options)) (*kms.GetKeyPolicyOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return f.fakePolicyAPI.GetKeyPolicy(ctx, in, opts...)
+}
+
+// A reading of the policy is the enclave's: a client that leaves meanwhile is
+// no failure and leaves no gap in the history.
+func TestAClientThatLeavesIsNoFailureToReadThePolicy(t *testing.T) {
+	now := time.Date(2026, 11, 10, 4, 0, 0, 0, time.UTC)
+	api := &leavingAPI{fakePolicyAPI{policy: `{}`}}
+	r := NewPolicyReader(api, "arn")
+	r.now = func() time.Time { return now }
+	if _, err := r.Status(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(policyTTL)
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	_, _ = r.Status(gone)
+	if st, err := r.Status(context.Background()); err != nil || st.Policy != `{}` {
+		t.Fatalf("after a client who left: %v %+v", err, st)
+	}
+	now = now.Add(policyTTL)
+	if st, err := r.Status(context.Background()); err != nil || len(st.Gaps) != 0 {
+		t.Fatalf("a gap KMS never made: %v %+v", err, st.Gaps)
+	}
+}
+
+// stuckAPI is KMS that never answers: a call ends with its context.
+type stuckAPI struct{ fakePolicyAPI }
+
+func (*stuckAPI) GetKeyPolicy(ctx context.Context, _ *kms.GetKeyPolicyInput, _ ...func(*kms.Options)) (*kms.GetKeyPolicyOutput, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A reading that does not end with its request ends by itself, and is then a
+// failure like any other.
+func TestAReadingOfThePolicyHasItsOwnEnd(t *testing.T) {
+	r := NewPolicyReader(&stuckAPI{}, "arn")
+	r.timeout = 20 * time.Millisecond
+	if _, err := r.Status(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("KMS never answered: %v", err)
+	}
+	if !r.failing {
+		t.Fatal("a reading that timed out is not a failure")
+	}
+}

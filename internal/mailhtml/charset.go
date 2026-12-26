@@ -159,9 +159,10 @@ func prescan(head []byte) string {
 
 // charsetInContent is the charset a content attribute names ("text/html;
 // charset=utf-8"), as the HTML standard's "extracting a character encoding
-// from a meta element" reads it.
+// from a meta element" reads it. s may hold any bytes: only its ASCII letters
+// are lowered to find the word, so a place in lower is the same place in s.
 func charsetInContent(s string) string {
-	lower := strings.ToLower(s)
+	lower := asciiLower(s)
 	i := strings.Index(lower, "charset")
 	for i >= 0 {
 		rest := strings.TrimLeft(s[i+len("charset"):], " \t\n\r\f")
@@ -189,4 +190,16 @@ func charsetInContent(s string) string {
 		i += len("charset") + next
 	}
 	return ""
+}
+
+// asciiLower is s with its ASCII letters lowered and every other byte as it
+// is, so of the same length.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }

@@ -105,10 +105,7 @@ function Inbox({ mailboxId }: { mailboxId: string }) {
     if (searching) return
     const q = typed.trim()
     if (q === '') {
-      if (view?.q) {
-        setTyped('')
-        void loadList()
-      }
+      if (view?.q) clearSearch()
       return
     }
     if ([...q].length > maxQuery) {

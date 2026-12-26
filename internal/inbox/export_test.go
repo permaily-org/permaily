@@ -43,7 +43,7 @@ func ParserMIME(raw []byte) (boundaries []string, parts, maxHeader int) {
 
 // PreflightMIMESaw is PreflightMIME, with every boundary it collected.
 func PreflightMIMESaw(raw []byte) (saw []string, err error) {
-	err = preflightMIME(raw, func(b []byte) { saw = append(saw, string(b)) })
+	_, err = preflightMIME(raw, func(b []byte) { saw = append(saw, string(b)) })
 	return saw, err
 }
 
