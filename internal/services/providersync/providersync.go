@@ -153,14 +153,14 @@ const (
 	// the encodings; a codec refuses a value past its bound rather than
 	// write it (T123).
 	MaxSyncBytes     = 16 << 10
-	MaxFoldBytes     = 3*2*providers.MaxLinkBytes + 2*providers.MaxIDBytes + foldFixedBytes
+	MaxFoldBytes     = 4*2*providers.MaxLinkBytes + 2*providers.MaxIDBytes + foldFixedBytes
 	MaxAwayBytes     = 512
 	MaxScheduleBytes = 1 << 10
 	// foldFixedBytes is a fold#'s fields but its links and folder id: its
 	// role, unit (id, digest, nonce, times), positions, marks and the
-	// JSON around them. MaxFoldBytes is Graph's worst, from it: three
-	// links at MaxLinkBytes (the delta, the round's page and the unit's
-	// after), every byte of a link and of the folder id at most two once
+	// JSON around them. MaxFoldBytes is Graph's worst, from it: four
+	// links at MaxLinkBytes (the delta, the round's page, the unit's after
+	// and the live unit's after, R10.4), every byte of a link and of the folder id at most two once
 	// encoded (a quote or a backslash; HTML's characters are not escaped),
 	// so it cannot fall behind a link added (the eighth review, W3). An
 	// IMAP cursor's name (MaxFolderBytes) and two positions (MaxKeyBytes)
@@ -467,6 +467,11 @@ type FolderCursor struct {
 	// never stopped by the history bounds (T36).
 	Reset bool       `json:"reset,omitempty"`
 	Unit  *UnitStart `json:"unit,omitempty"`
+	// LiveUnit is a Graph folder's live unit read during its add-only
+	// round, apart from the round's own (Unit): every poll reads the live
+	// delta first, a round unit pending or not, and neither resumption
+	// takes the other's start (the tenth review, R10.4).
+	LiveUnit *UnitStart `json:"live_unit,omitempty"`
 	// PresenceAfter is where an IMAP presence pass cut by time resumes,
 	// and MissingAfter a vanished folder's walk of its claims, MissingHeld
 	// whether that walk has met a held claim: a folder is dropped only

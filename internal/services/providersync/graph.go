@@ -271,7 +271,7 @@ func (st *step) graphFolders() (bool, error) {
 			// Its first round not done: begun again whole. Its new
 			// snapshot drops what changed since its last read: a
 			// reconciliation is owed from the round's end (R8).
-			fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.RoundOwed, fe.c.PassedOver = "", "", nil, true, time.Time{}
+			fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.LiveUnit, fe.c.RoundOwed, fe.c.PassedOver = "", "", nil, nil, true, time.Time{}
 			if err := st.writeFold(fe); err != nil {
 				return false, err
 			}
@@ -309,7 +309,7 @@ func (st *step) graphLost() error {
 		if fe.c == nil {
 			continue
 		}
-		fe.c.Delta, fe.c.Backfill, fe.c.Unit = "", "", nil
+		fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.LiveUnit = "", "", nil, nil
 		if err := st.writeFold(fe); err != nil {
 			return err
 		}
@@ -687,7 +687,7 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 	if fe.c == nil || fe.c.Role == roleGone {
 		return true, false, nil
 	}
-	if fe.c.Round && fe.c.Delta != "" && fe.c.Unit == nil && !st.ps.liveRead[f.Folder] {
+	if fe.c.Round && fe.c.Delta != "" && !st.ps.liveRead[f.Folder] {
 		// An add-only round over a live position kept: a page of the live
 		// delta first, once a poll, then the round's share, so new mail
 		// does not wait behind a long round (the ninth review, X4). U11's
@@ -776,10 +776,16 @@ func (st *step) graphPage(fe *foldEntry, f FolderState, live bool) (done, effect
 	case err != nil:
 		return false, false, err
 	}
+	// The unit's slot: the round's (or the folder's) own, or, for the live
+	// delta read during an add-only round, the live one (R10.4).
+	slot := &fe.c.Unit
+	if live {
+		slot = &fe.c.LiveUnit
+	}
 	// A unit begun from an earlier reading of this page and resumed now
 	// moves the cursor where that reading said (U10).
 	var resumedFrom *UnitStart
-	if s := fe.c.Unit; s != nil && s.After != "" {
+	if s := *slot; s != nil && s.After != "" {
 		for _, u := range page.Units {
 			if s.ID == st.unitID("graph\x00"+fe.c.FolderID, u) && s.Digest == st.unitDigest(u) {
 				resumedFrom = s
@@ -787,12 +793,12 @@ func (st *step) graphPage(fe *foldEntry, f FolderState, live bool) (done, effect
 		}
 	}
 	for _, u := range page.Units {
-		res, err := st.graphUnit(fe, f, u, round, pageAt, page)
+		res, err := st.graphUnit(fe, f, u, round, pageAt, page, slot)
 		if err != nil {
 			return false, false, err
 		}
-		if !res.done && fe.c.Unit != nil {
-			st.e.notePageUnit(pk, fe.c.Unit.Nonce)
+		if !res.done && *slot != nil {
+			st.e.notePageUnit(pk, (*slot).Nonce)
 		}
 		if !res.done && st.cut.Load() {
 			// A unit the step's time cut, or an import it deferred: the
@@ -821,7 +827,7 @@ func (st *step) graphPage(fe *foldEntry, f FolderState, live bool) (done, effect
 	}
 	// Used up: the page is not kept past its last unit (R9).
 	st.e.dropPage(pk)
-	fe.c.Unit = nil
+	*slot = nil
 	fe.dirty = true
 	if resumedFrom != nil {
 		page.Done = resumedFrom.AfterDone
@@ -838,7 +844,9 @@ func (st *step) graphPage(fe *foldEntry, f FolderState, live bool) (done, effect
 	if page.Done && fe.c.Round {
 		// An add-only round's end: its snapshot's own delta link is
 		// thrown away, the live position kept goes on (U11).
-		fe.c.Round, fe.c.Backfill = false, ""
+		// A live unit pending is taken up by the folder's live reads from
+		// here, as the folder's own unit.
+		fe.c.Round, fe.c.Backfill, fe.c.LiveUnit = false, "", nil
 		st.mu.Lock()
 		if i, ok := st.folderOf(f.Folder); ok && st.sync.Folders[i].Included {
 			st.sync.Folders[i].Live = true
@@ -884,7 +892,7 @@ func (st *step) graphReset(fe *foldEntry, f FolderState) error {
 	// blanks the folder's position (G4): a cut before the sync write that
 	// starts it leaves a fold# whose debt a later step pays (owedResets).
 	nonce := random(16)
-	fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.ResetIn, fe.c.OwedAt, fe.c.Round = "", "", nil, nonce, st.e.now(), false
+	fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.LiveUnit, fe.c.ResetIn, fe.c.OwedAt, fe.c.Round = "", "", nil, nil, nonce, st.e.now(), false
 	if err := st.writeFold(fe); err != nil {
 		return err
 	}
@@ -904,7 +912,7 @@ func (st *step) graphReset(fe *foldEntry, f FolderState) error {
 // held is a live addition (its parent read before its body); a removal of
 // a message held is a candidate. A folder not included reads its delta
 // for removals only.
-func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round bool, pageAt time.Time, page providers.Page) (unitResult, error) {
+func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round bool, pageAt time.Time, page providers.Page, slot **UnitStart) (unitResult, error) {
 	if !f.Included && hasAdditions(u) {
 		// The folder is excluded as discovery last saw it, which may be
 		// older than this page: before additions are passed over, its
@@ -922,7 +930,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 		}
 		scope := "graph\x00" + fe.c.FolderID
 		since, begun := pageAt, false
-		if s := fe.c.Unit; s != nil && s.ID == st.unitID(scope, u) && s.Digest == st.unitDigest(u) && s.After != "" {
+		if s := *slot; s != nil && s.ID == st.unitID(scope, u) && s.Digest == st.unitDigest(u) && s.After != "" {
 			since, begun = s.StartedAt, true
 		}
 		c, settled, err := st.placeOf(nil, fe.c.FolderID, since)
@@ -935,7 +943,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				if page.Done {
 					after, afterDone = page.Head.Link, true
 				}
-				fe.c.Unit = &UnitStart{ID: st.unitID(scope, u), Digest: st.unitDigest(u), Nonce: random(16), StartedAt: since, After: after, AfterDone: afterDone}
+				*slot = &UnitStart{ID: st.unitID(scope, u), Digest: st.unitDigest(u), Nonce: random(16), StartedAt: since, After: after, AfterDone: afterDone}
 				if err := st.writeFold(fe); err != nil {
 					return unitResult{}, err
 				}
@@ -976,10 +984,10 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 		after, afterDone = page.Head.Link, true
 	}
 	return st.runUnit(unitRun{
-		scope: "graph\x00" + fe.c.FolderID, u: u, start: fe.c.Unit, after: after, afterDone: afterDone,
+		scope: "graph\x00" + fe.c.FolderID, u: u, start: *slot, after: after, afterDone: afterDone,
 		placeMarked: !fe.c.PassedOver.IsZero(),
 		write: func(s *UnitStart) error {
-			fe.c.Unit = s
+			*slot = s
 			return st.writeFold(fe)
 		},
 		items: func(ch providers.Change, c *mailboxes.ProviderClaim, resumed bool) *work {

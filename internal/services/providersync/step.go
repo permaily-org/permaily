@@ -601,7 +601,7 @@ func positionsMoved(before []byte, c *FolderCursor) bool {
 	}
 	// A Graph delta link is new at every read, changes or none: no
 	// progress by itself (what its changes ended is, as claims).
-	return b.Backfill != c.Backfill || b.Round != c.Round || unitMoved(unitKey(b.Unit), unitKey(c.Unit)) ||
+	return b.Backfill != c.Backfill || b.Round != c.Round || unitMoved(unitKey(b.Unit), unitKey(c.Unit)) || unitMoved(unitKey(b.LiveUnit), unitKey(c.LiveUnit)) ||
 		b.UIDValidity != c.UIDValidity || b.UIDNext != c.UIDNext || b.Backlog != c.Backlog || b.BackfillDone != c.BackfillDone ||
 		b.Role != c.Role
 }
