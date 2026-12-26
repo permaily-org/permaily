@@ -174,8 +174,8 @@ type simProvider struct {
 	// true (the seventh review's audit, b); seqNow the oracle's sequence.
 	asked  map[string][]uint64
 	seqNow atomic.Uint64
-	kind  contracts.MailboxKind
-	sched *simSched
+	kind   contracts.MailboxKind
+	sched  *simSched
 	// slice bounds an IMAP enumeration's page, the server's own (simSlow).
 	slice int
 
