@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -187,6 +188,7 @@ func (e *Engine) Ready() (ready, running int) {
 // 10746). A deep pass that stops at its caps is no error and keeps its
 // position.
 func (e *Engine) Pass(ctx context.Context, deep bool) bool {
+	e.retrySchedules(ctx)
 	e.scanShort(ctx)
 	ok := true
 	if deep {
@@ -282,14 +284,8 @@ func (e *Engine) scanDeep(ctx context.Context) bool {
 		}
 		read += len(page)
 		for _, ent := range page {
-			if !e.consider(ctx, ent) {
-				failed = true
-				break
-			}
+			e.consider(ctx, ent)
 			pos.after = ent.Key
-		}
-		if failed {
-			break
 		}
 		if len(page) < limit {
 			pos.minute, pos.after = pos.minute.Add(time.Minute), ""
@@ -305,31 +301,45 @@ func (e *Engine) scanDeep(ctx context.Context) bool {
 // entry that does not open, or whose mailbox has no schedule, is deleted;
 // one whose mailbox is not due yet, or whose lease another holder keeps,
 // stays where it is.
-func (e *Engine) consider(ctx context.Context, ent store.Entry) bool {
+func (e *Engine) consider(ctx context.Context, ent store.Entry) {
 	e.mu.Lock()
 	busy := e.ready.held[ent.Key] || e.ready.running[ent.Key]
 	full := e.ready.total >= ReadyMax
 	e.mu.Unlock()
 	if busy || full {
-		return true
+		return
 	}
 	if !validMailbox(ent.Key) || !e.dueOpens(ctx, &ent) {
 		_ = e.cfg.Entries.DeleteEntryAt(ctx, &ent)
-		return true
+		return
 	}
-	se, err := e.readSchedule(ctx, ent.Key)
+	// Each schedule read has its own deadline, so a few held reads cannot
+	// take a pass (U4).
+	rctx, cancel := context.WithTimeout(ctx, ScheduleReadFor)
+	se, err := e.readSchedule(rctx, ent.Key)
+	cancel()
 	if errors.Is(err, store.ErrNotFound) {
 		// Unscheduled (the mailbox ended): its due minutes go.
+		e.mu.Lock()
+		delete(e.scheduleRetry, ent.Key)
+		e.mu.Unlock()
 		_ = e.cfg.Entries.DeleteEntryAt(ctx, &ent)
-		return true
+		return
 	}
 	if err != nil {
-		// Unread: the deep pass stops before it, and its next pass reads
-		// it again (Gmail 10746: a schedule read held to its deadline was
-		// passed over, and the mailbox waited for the next deep pass).
+		// Unread: the pass goes on past it, and the next pass, short or
+		// deep, reads it again (Gmail 10746: a schedule read held to its
+		// deadline was passed over, and the mailbox waited for the next
+		// deep pass; stopping the deep pass before it left every mailbox
+		// behind it unpolled while it stayed unreadable: the sixth
+		// review, U4).
 		e.count("schedule_unreadable")
-		return false
+		keepIn(e, &e.scheduleRetry, ent.Key, ent)
+		return
 	}
+	e.mu.Lock()
+	delete(e.scheduleRetry, ent.Key)
+	e.mu.Unlock()
 	now := e.now()
 	if se.s.NextDue.After(now) {
 		// Not due yet: a due minute of an earlier poll whose next one was
@@ -339,10 +349,10 @@ func (e *Engine) consider(ctx context.Context, ent store.Entry) bool {
 				_ = e.cfg.Entries.DeleteEntryAt(ctx, &ent)
 			}
 		}
-		return true
+		return
 	}
 	if l := se.s.Lease; l != nil && l.Holder != e.name && now.Before(l.Until.Add(clockSkew)) {
-		return true
+		return
 	}
 	e.mu.Lock()
 	account := e.accounts[ent.Key]
@@ -351,7 +361,24 @@ func (e *Engine) consider(ctx context.Context, ent store.Entry) bool {
 	}
 	e.ready.admit(queued{mailbox: ent.Key, account: account, kind: se.s.Kind, due: ent})
 	e.mu.Unlock()
-	return true
+}
+
+// ScheduleReadFor bounds one schedule read of a pass (U4).
+const ScheduleReadFor = 15 * time.Second
+
+// retrySchedules considers again the due entries whose schedule a pass
+// could not read, at every pass (U4).
+func (e *Engine) retrySchedules(ctx context.Context) {
+	e.mu.Lock()
+	ents := make([]store.Entry, 0, len(e.scheduleRetry))
+	for _, ent := range e.scheduleRetry {
+		ents = append(ents, ent)
+	}
+	e.mu.Unlock()
+	slices.SortFunc(ents, func(a, b store.Entry) int { return strings.Compare(a.Key, b.Key) })
+	for _, ent := range ents {
+		e.consider(ctx, ent)
+	}
 }
 
 // pollDone ends a dispatched poll: its admission given back, even after a

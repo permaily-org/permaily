@@ -138,6 +138,9 @@ type Engine struct {
 	// tallyRest is when a mailbox's walk last failed or outran its share:
 	// it waits a poll before it reads again (S3).
 	tallyRest map[string]time.Time
+	// scheduleRetry are the due entries whose schedule a pass could not
+	// read: the next pass considers them first (U4).
+	scheduleRetry map[string]store.Entry
 	// resetsOwed are the IMAP folders whose reset a step found and had no
 	// time to baseline, with the UIDVALIDITY of the cursor that met it: the
 	// next step baselines them first, without the read that found it, if
@@ -687,6 +690,7 @@ func (e *Engine) forget(mailbox string) {
 		}
 	}
 	delete(e.rewound, mailbox)
+	delete(e.scheduleRetry, mailbox)
 	for k := range e.resetsOwed {
 		if strings.HasPrefix(k, mailbox+"\x00") {
 			delete(e.resetsOwed, k)
