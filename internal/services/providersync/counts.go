@@ -80,15 +80,27 @@ func (ps *pollState) noteClaim(c *mailboxes.ProviderClaim) {
 	ps.open[c.Key] = true
 }
 
-// markLost forgets a claim whose mark met another version (I6): its other
-// writer's to end, a wait by design, not work this poll left undone (X2).
-func (ps *pollState) markLost(c *mailboxes.ProviderClaim) {
+// markLost decides a claim whose mark met another version (I6) by what
+// the claim holds now, read again: ended (this step's own mark, its answer
+// lost), the poll's progress; another version not ended, another writer's
+// to end, a wait by design, not work this poll left undone; the very
+// version this step wrote, nobody else's: still undone (X2, the ninth
+// review). A read that fails leaves it undone.
+func (st *step) markLost(w *work) {
+	ps, c := st.ps, w.c
 	if ps == nil || c == nil {
 		return
 	}
-	ps.claimsMu.Lock()
-	defer ps.claimsMu.Unlock()
-	delete(ps.open, c.Key)
+	now, err := st.imp().Read(st.ctx, st.box, c.Occurrence)
+	switch {
+	case err != nil:
+	case now.Terminal():
+		ps.noteClaim(now)
+	case now.Version != c.Version:
+		ps.claimsMu.Lock()
+		delete(ps.open, c.Key)
+		ps.claimsMu.Unlock()
+	}
 }
 
 // claimsOpen says the poll left a claim it wrote unfinished.

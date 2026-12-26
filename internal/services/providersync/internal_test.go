@@ -415,6 +415,9 @@ func (s *stubImporter) List(context.Context, mailboxes.ProviderBox, string, stri
 }
 
 func (s *stubImporter) Read(context.Context, mailboxes.ProviderBox, providers.Occurrence) (*mailboxes.ProviderClaim, error) {
+	if s.read == nil {
+		return nil, store.ErrNotFound
+	}
 	return s.read()
 }
 
