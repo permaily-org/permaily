@@ -209,8 +209,41 @@ func (e *Engine) Pass(ctx context.Context, deep bool) bool {
 		e.dispatch(ctx)
 	}
 	e.retrySchedules(ctx, rb)
+	e.retryLeases(ctx, rb)
 	e.dispatch(ctx)
 	return ok
+}
+
+// leaseWaiter is a due mailbox met under a lease another holder keeps:
+// considered again once until has passed.
+type leaseWaiter struct {
+	due   store.Entry
+	until time.Time
+}
+
+// retryLeases considers again each mailbox remembered under another
+// holder's lease whose lease has ended, within the pass's budget (R11.3:
+// an enclave that died holding a lease leaves its mailbox waiting that
+// lease and a pass, not a walk of the due index).
+func (e *Engine) retryLeases(ctx context.Context, rb *readBudget) {
+	now := e.now()
+	e.mu.Lock()
+	var ents []store.Entry
+	for k, w := range e.leaseWait {
+		if !now.Before(w.until) {
+			ents = append(ents, w.due)
+			delete(e.leaseWait, k)
+		}
+	}
+	e.mu.Unlock()
+	slices.SortFunc(ents, func(a, b store.Entry) int { return strings.Compare(a.Key, b.Key) })
+	for _, ent := range ents {
+		if rb.left <= 0 || ctx.Err() != nil {
+			keepIn(e, &e.scheduleRetry, ent.Key, ent)
+			continue
+		}
+		e.consider(ctx, rb, ent)
+	}
 }
 
 // scanShort reads the due minute of now from its start and, while the scan
@@ -386,6 +419,14 @@ func (e *Engine) consider(ctx context.Context, rb *readBudget, ent store.Entry) 
 	e.mu.Lock()
 	delete(e.scheduleRetry, ent.Key)
 	e.mu.Unlock()
+	e.weigh(ctx, ent, se)
+}
+
+// weigh holds ent's mailbox ready on its schedule se, read now, under the
+// admission's rules: not due yet, it stays where it is; due under a lease
+// another holder keeps, it is remembered and considered again by the first
+// pass after that lease ends (retryLeases, R11.3); else it is admitted.
+func (e *Engine) weigh(ctx context.Context, ent store.Entry, se *schedEntry) {
 	now := e.now()
 	if se.s.NextDue.After(now) {
 		// Not due yet: a due minute of an earlier poll whose next one was
@@ -398,9 +439,18 @@ func (e *Engine) consider(ctx context.Context, rb *readBudget, ent store.Entry) 
 		return
 	}
 	if l := se.s.Lease; l != nil && l.Holder != e.name && now.Before(l.Until.Add(clockSkew)) {
+		e.mu.Lock()
+		if _, ok := e.leaseWait[ent.Key]; ok || len(e.leaseWait) < ReadyMax {
+			if e.leaseWait == nil {
+				e.leaseWait = map[string]leaseWaiter{}
+			}
+			e.leaseWait[ent.Key] = leaseWaiter{due: ent, until: l.Until.Add(clockSkew)}
+		}
+		e.mu.Unlock()
 		return
 	}
 	e.mu.Lock()
+	delete(e.leaseWait, ent.Key)
 	account := e.accounts[ent.Key]
 	if account == "" {
 		account = "?" + ent.Key

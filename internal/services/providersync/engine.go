@@ -143,6 +143,9 @@ type Engine struct {
 	scheduleRetry map[string]store.Entry
 	// retryFrom is where the next pass's retries begin (V4).
 	retryFrom string
+	// leaseWait are due mailboxes met under another holder's lease, at
+	// most ReadyMax (weigh, retryLeases).
+	leaseWait map[string]leaseWaiter
 	// since is when each mailbox this enclave holds ready, or polls, began
 	// to be so (stuck, the 6f defence).
 	since map[string]time.Time

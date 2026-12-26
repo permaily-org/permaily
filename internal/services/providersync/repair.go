@@ -73,10 +73,21 @@ func (e *Engine) repairOne(parent context.Context, id string) {
 			e.count("repair_scheduled")
 		}
 	case se != nil && !se.s.NextDue.After(e.now()):
-		if _, err := e.cfg.Entries.GetEntry(ctx, DuePartition(se.s.NextDue), id); errors.Is(err, store.ErrNotFound) {
-			if e.putDue(ctx, id, e.now()) == nil {
+		// Overdue: its due entry, or a due minute of now written for it,
+		// is weighed at once as a pass's scan would (R11.3: the repair
+		// reads every schedule hourly and at start, so a mailbox whose due
+		// minute no scan reaches, or which has none, waits at most this
+		// pass, and its lease, not a walk of the due index).
+		now := e.now()
+		ent, err := e.cfg.Entries.GetEntry(ctx, DuePartition(se.s.NextDue), id)
+		if errors.Is(err, store.ErrNotFound) {
+			if e.putDue(ctx, id, now) == nil {
 				e.count("repair_due")
+				ent, err = e.cfg.Entries.GetEntry(ctx, DuePartition(now), id)
 			}
+		}
+		if err == nil && ent != nil {
+			e.weigh(ctx, *ent, se)
 		}
 	}
 	if g, err := e.cfg.Grants.Grant(ctx, box); err == nil && g.State == mailboxes.GrantBroken && !g.Noticed {
