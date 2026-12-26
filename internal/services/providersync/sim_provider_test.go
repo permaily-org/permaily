@@ -166,6 +166,8 @@ type simStatusAt struct {
 }
 
 type simProvider struct {
+	// raws: each occurrence's body reads and how they ended (noteRaw).
+	raws  map[string][]simRaw
 	kind  contracts.MailboxKind
 	sched *simSched
 	// slice bounds an IMAP enumeration's page, the server's own (simSlow).
@@ -405,6 +407,37 @@ func (p *simProvider) graphGone(id string) bool {
 	defer p.mu.Unlock()
 	f := p.gfold[id]
 	return f == nil || f.gone
+}
+
+// noteRaw records a body's read and how it ended, for the oracle: an import
+// cut by its step's time reads no body after its claim, or one its
+// deadline ended.
+func (p *simProvider) noteRaw(o providers.Occurrence, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.raws == nil {
+		p.raws = map[string][]simRaw{}
+	}
+	k := simOccKey(o)
+	p.raws[k] = append(p.raws[k], simRaw{at: time.Now(), err: err})
+}
+
+// rawsSince are an occurrence's body reads at or after t.
+func (p *simProvider) rawsSince(o providers.Occurrence, t time.Time) []simRaw {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []simRaw
+	for _, r := range p.raws[simOccKey(o)] {
+		if !r.at.Before(t) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+type simRaw struct {
+	at  time.Time
+	err error
 }
 
 // graphFolderGone says a Graph folder no longer exists.
@@ -1447,7 +1480,8 @@ func (s *simSource) Evidence(ctx context.Context, sc providers.Scope, os []provi
 	return out, nil
 }
 
-func (s *simSource) Raw(ctx context.Context, o providers.Occurrence, buf []byte) (providers.Fetched, error) {
+func (s *simSource) Raw(ctx context.Context, o providers.Occurrence, buf []byte) (got0 providers.Fetched, err0 error) {
+	defer func() { s.p.noteRaw(o, err0) }()
 	if o.Check() != nil || o.Kind != s.p.kind || len(buf) == 0 {
 		s.p.mu.Lock()
 		s.p.seamErrors = append(s.p.seamErrors, "a Raw outside the seam")

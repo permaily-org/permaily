@@ -2,6 +2,7 @@ package providersync_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -927,7 +928,10 @@ func (r *simRun) probe() {
 		// at each look). Past it, no poll succeeding is a finding.
 		healthy := false
 		base := providersync.LeaseFor + providersync.DeepEvery + providersync.PollEvery + providersync.PollJitter
-		for end := time.Now().Add(base); time.Now().Before(end) && !r.oracle.stop(); {
+		// The schedule is read again after the last play (IMAP 17739: a
+		// poll failing during it earned the next minute's backoff, which
+		// the bound read before it did not see).
+		for end := time.Now().Add(base); !r.oracle.stop(); {
 			sc, err := r.live()[0].eng.ScheduleOf(context.Background(), r.mailbox)
 			if err == nil && sc.Failures == 0 && !sc.LastOK.Before(r.faultsEnd) {
 				healthy = true
@@ -937,6 +941,9 @@ func (r *simRun) probe() {
 				if earned := sc.BackoffUntil.Add(providersync.PollEvery + providersync.PollJitter); earned.After(end) {
 					end = earned
 				}
+			}
+			if !time.Now().Before(end) {
+				break
 			}
 			r.play(time.Now().Add(providersync.PollEvery))
 			if len(r.live()) == 0 {
@@ -1021,15 +1028,34 @@ func (r *simRun) probe() {
 	r.oracle.fail("slow", "P3", "a message that arrived on a healthy mailbox two hours after the faults stopped was not copied within %s", bound)
 }
 
-// probeCut says the probe's own claim was written importing and holds no
-// copy: its import cut by its step's time before its body.
+// probeCut says the probe's own claim was written importing, holds no copy,
+// and its import was cut by its step's time before its body: since its
+// claim was written, no read of its body ended but on a deadline (the
+// record of the provider's calls). An import stuck for any other reason (a
+// body refused, failed or answered outside its shape) is no such cost.
 func (r *simRun) probeCut() bool {
 	for _, c := range r.oracle.allClaims() {
-		if oc := r.prov.occOf(simOccKey(c.Occurrence)); oc != nil && oc.n == r.msgN && c.State == mailboxes.ClaimImporting && !c.Deleted {
-			return true
+		oc := r.prov.occOf(simOccKey(c.Occurrence))
+		if oc == nil || oc.n != r.msgN || c.State != mailboxes.ClaimImporting || c.Deleted {
+			continue
 		}
+		for _, raw := range r.prov.rawsSince(c.Occurrence, c.ClaimedAt) {
+			if raw.err == nil || !errors.Is(raw.err, context.DeadlineExceeded) && !errors.Is(raw.err, context.Canceled) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
+}
+
+// unreadableReads is how many of a message's reads answer outside their
+// shape before the engine stops waiting for it: below zero, every one.
+func unreadableReads(n int) int {
+	if n < 0 {
+		return providersync.RawTriesMax
+	}
+	return min(n, providersync.RawTriesMax)
 }
 
 // grantBroken says the mailbox needs the person's reauthorisation because
@@ -1121,12 +1147,12 @@ func (r *simRun) slowProbe() time.Duration {
 	// probe in the history).
 	retries := 0
 	for _, m := range r.prov.msgs {
-		retries += min(max(m.unreadable, 0), providersync.RawTriesMax)
+		retries += unreadableReads(m.unreadable)
 	}
 	for _, f := range r.prov.ifold {
 		msgs += len(f.msgs)
 		for _, m := range f.msgs {
-			retries += min(max(m.unreadable, 0), providersync.RawTriesMax)
+			retries += unreadableReads(m.unreadable)
 		}
 	}
 	r.prov.mu.Unlock()
