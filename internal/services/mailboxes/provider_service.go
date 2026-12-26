@@ -89,6 +89,7 @@ func (s *Service) ConnectProvider(ctx context.Context, c Caller, n NewProvider) 
 	}
 	g := n.Grant
 	g.Kind, g.Subject, g.State, g.BrokenAt, g.BreakID, g.BrokenWhy, g.Noticed, g.Reconnects, g.Version = n.Kind, n.Subject, GrantOK, time.Time{}, "", "", false, nil, 0
+	g.AuthID = NewAuthID()
 	if g.GrantedAt.IsZero() {
 		g.GrantedAt = s.now()
 	}
@@ -353,7 +354,7 @@ func (s *Service) ReconnectProvider(ctx context.Context, c Caller, id string, r 
 		if len(recent) >= contracts.MaxReconnects {
 			return contracts.Mailbox{}, contracts.ErrTooManyReconnects
 		}
-		g := Grant{Kind: kind, Subject: subject, Scopes: r.Scopes, GrantedAt: now, State: GrantOK, Reconnects: append(recent, now), Version: version}
+		g := Grant{Kind: kind, Subject: subject, Scopes: r.Scopes, GrantedAt: now, State: GrantOK, Reconnects: append(recent, now), Version: version, AuthID: NewAuthID()}
 		if kind == contracts.MailboxIMAP {
 			username := subject.ID
 			if old != nil && old.IMAP != nil {

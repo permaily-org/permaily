@@ -162,7 +162,7 @@ func TestSeventhReviewSameInstantReconnectBroken(t *testing.T) {
 	must(t, err)
 	// An unauthorized preceding poll of this authorisation. The reproduction
 	// sets only the precondition that release uses, independently of its cause.
-	sc.LastOutcome, sc.Auth = providers.OutcomeUnauthorized, first.GrantedAt
+	sc.LastOutcome, sc.Auth = providers.OutcomeUnauthorized, mailboxes.AuthOf(first)
 	must(t, a.PutScheduleAt(bg, id, sc))
 	fixed := false
 	w.hooks.set(func(h *hooks) {

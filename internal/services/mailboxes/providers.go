@@ -10,6 +10,10 @@ package mailboxes
 // until pull request 1 adds its column.
 
 import (
+	"encoding/hex"
+
+	"crypto/rand"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -582,6 +586,12 @@ type Grant struct {
 	// Reconnects are when it was connected again, the last
 	// contracts.MaxReconnects within contracts.MaxReconnectsPeriod.
 	Reconnects []time.Time
+	// AuthID names the authorisation: 16 random bytes in hex, drawn by
+	// each connection and reconnection, kept by a refresh's rotation, so
+	// two connections in one instant are told apart (what a refusal, a
+	// held token and a streak count against; the seventh review, V3).
+	// Empty in a grant written before it: GrantedAt names it then.
+	AuthID string
 	// Version is the entry's.
 	Version uint64
 }
@@ -632,7 +642,8 @@ var errGrant = errors.New("mailboxes: a grant outside its shape")
 // eight scopes; the broken fields set exactly while broken; at most
 // contracts.MaxReconnects reconnections.
 func (g *Grant) Check() error {
-	if !g.Kind.FromProvider() || g.Subject.Kind != g.Kind || g.Subject.Check() != nil || g.GrantedAt.IsZero() || len(g.Scopes) > 8 || len(g.Reconnects) > contracts.MaxReconnects {
+	if !g.Kind.FromProvider() || g.Subject.Kind != g.Kind || g.Subject.Check() != nil || g.GrantedAt.IsZero() || len(g.Scopes) > 8 || len(g.Reconnects) > contracts.MaxReconnects ||
+		g.AuthID != "" && !lowerHex(g.AuthID, 32) {
 		return errGrant
 	}
 	for _, s := range g.Scopes {
@@ -693,6 +704,7 @@ type grantDoc struct {
 	BrokenWhy    string                `json:"broken_why,omitempty"`
 	Noticed      bool                  `json:"noticed,omitempty"`
 	Reconnects   []time.Time           `json:"reconnects,omitempty"`
+	AuthID       string                `json:"auth_id,omitempty"`
 }
 
 type grantIMAP struct {
@@ -711,7 +723,7 @@ func MarshalGrant(g *Grant) ([]byte, error) {
 	d := grantDoc{
 		V: 1, Provider: g.Kind, Subject: g.Subject.Canonical(), RefreshToken: g.RefreshToken.Reveal(), Scopes: g.Scopes,
 		GrantedAt: g.GrantedAt.UTC(), State: g.State, BrokenAt: g.BrokenAt.UTC(), BreakID: g.BreakID, BrokenWhy: g.BrokenWhy,
-		Noticed: g.Noticed, Reconnects: g.Reconnects,
+		Noticed: g.Noticed, Reconnects: g.Reconnects, AuthID: g.AuthID,
 	}
 	if d.Scopes == nil {
 		d.Scopes = []string{}
@@ -746,7 +758,7 @@ func UnmarshalGrant(data []byte) (*Grant, error) {
 	g := &Grant{
 		Kind: d.Provider, Subject: subject, RefreshToken: providers.NewSecret(d.RefreshToken), Scopes: d.Scopes,
 		GrantedAt: d.GrantedAt, State: d.State, BrokenAt: d.BrokenAt, BreakID: d.BreakID, BrokenWhy: d.BrokenWhy,
-		Noticed: d.Noticed, Reconnects: d.Reconnects,
+		Noticed: d.Noticed, Reconnects: d.Reconnects, AuthID: d.AuthID,
 	}
 	if d.IMAP != nil {
 		g.IMAP = &providers.IMAPAccount{Host: d.IMAP.Host, Username: d.IMAP.Username, AppPassword: providers.NewSecret(d.IMAP.AppPassword)}
@@ -828,4 +840,33 @@ type Scheduler interface {
 	// Unschedule deletes the mailbox's schedule entry; its due minutes
 	// expire.
 	Unschedule(ctx context.Context, mailbox string) error
+}
+
+// lowerHex says v is n lowercase hexadecimal characters.
+func lowerHex(v string, n int) bool {
+	if len(v) != n {
+		return false
+	}
+	for i := range len(v) {
+		if c := v[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// NewAuthID draws a new authorisation's id (Grant.AuthID).
+func NewAuthID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b) // crypto/rand does not fail
+	return hex.EncodeToString(b)
+}
+
+// AuthOf names g's authorisation: its AuthID, or its GrantedAt in a grant
+// written before AuthID.
+func AuthOf(g *Grant) string {
+	if g.AuthID != "" {
+		return g.AuthID
+	}
+	return g.GrantedAt.UTC().Format(time.RFC3339Nano)
 }
