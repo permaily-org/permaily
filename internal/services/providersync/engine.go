@@ -596,19 +596,9 @@ func (e *Engine) keepPage(k string, p keptPage) {
 		e.keptPageBytes -= old.bytes
 		delete(e.keptPages, k)
 	}
-	for e.keptPageBytes+p.bytes > KeptPageBytes {
-		oldest := ""
-		for k, q := range e.keptPages {
-			if oldest == "" || q.at.Before(e.keptPages[oldest].at) {
-				oldest = k
-			}
-		}
-		e.keptPageBytes -= e.keptPages[oldest].bytes
-		delete(e.keptPages, oldest)
-		e.counts["page_forgotten"]++
-	}
 	e.keptPages[k] = p
 	e.keptPageBytes += p.bytes
+	e.evictPagesLocked(k)
 }
 
 // keptPageOf is a page kept for k within KeepFor; one expired is dropped.
@@ -639,12 +629,32 @@ func (e *Engine) notePageUnit(k, nonce string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if p, ok := e.keptPages[k]; ok && p.unit == "" {
-		// Counted with the page (U9); a nonce is a few bytes, so the bound
-		// is not checked again before the next page is kept.
+		// Counted with the page (U9), and the bound kept: the pages kept
+		// longest ago, this one aside, go first (V6).
 		p.unit = nonce
 		p.bytes += int64(len(nonce))
 		e.keptPageBytes += int64(len(nonce))
 		e.keptPages[k] = p
+		e.evictPagesLocked(k)
+	}
+}
+
+// evictPagesLocked forgets the pages kept longest ago, but keep's, until
+// the kept pages are within KeptPageBytes; the caller holds e.mu.
+func (e *Engine) evictPagesLocked(keep string) {
+	for e.keptPageBytes > KeptPageBytes {
+		oldest := ""
+		for k, q := range e.keptPages {
+			if k != keep && (oldest == "" || q.at.Before(e.keptPages[oldest].at)) {
+				oldest = k
+			}
+		}
+		if oldest == "" {
+			return
+		}
+		e.keptPageBytes -= e.keptPages[oldest].bytes
+		delete(e.keptPages, oldest)
+		e.counts["page_forgotten"]++
 	}
 }
 
