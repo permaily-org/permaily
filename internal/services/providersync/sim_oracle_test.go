@@ -335,10 +335,12 @@ func (o *simOracle) claimWritten(op simOp) {
 			return
 		}
 		if o.evidenceSince(v.occ, v.prevSeq) {
-			if !o.r.prov.askedSince(v.occ, v.prevSeq) {
+			if it := o.items[v.message]; it != nil && it.visible && o.itemThere(v.message) && !o.r.prov.askedSince(v.occ, v.prevSeq) {
 				// Gone in truth, but the engine read nothing about it
-				// since its checking write: what it decided on was not
-				// fresh evidence (the seventh review's audit, b).
+				// since its checking write, over a copy the person could
+				// read: what it decided on was not fresh evidence (the
+				// seventh review's audit, b). Staged parts alone go as
+				// any stopped writer's do.
 				o.fail("deleting-unasked", "P1", "the claim of %s committed deleting with no answer about it read since its %s write (%s)", o.name(v.occ), v.prevState, o.history(v.occ))
 				return
 			}

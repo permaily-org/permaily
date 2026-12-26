@@ -178,6 +178,9 @@ type simProvider struct {
 	sched  *simSched
 	// slice bounds an IMAP enumeration's page, the server's own (simSlow).
 	slice int
+	// commands: an IMAP call charges the budget a command at a time, as
+	// the real adapter does (simSlow.Command).
+	commands bool
 
 	mu       sync.Mutex
 	seq      uint64
@@ -352,14 +355,33 @@ func (p *simProvider) noteAsked(k string) {
 	p.asked[k] = append(p.asked[k], p.seqNow.Load())
 }
 
+// noteFolder records an answer about an IMAP folder: an EXAMINE's
+// UIDVALIDITY read in the call.
+func (p *simProvider) noteFolder(folder string) {
+	if p.kind != contracts.MailboxIMAP {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.noteAsked("folder\x00" + folder)
+}
+
 // askedSince says the engine read an answer about the occurrence of key k
-// at or after the oracle's sequence seq.
+// at or after the oracle's sequence seq: about it, or, for IMAP, about its
+// folder (an EXAMINE's UIDVALIDITY, in any call, is evidence for its
+// epoch).
 func (p *simProvider) askedSince(k string, seq uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, s := range p.asked[k] {
-		if s >= seq {
-			return true
+	keys := []string{k}
+	if oc := p.occ[k]; oc != nil && p.kind == contracts.MailboxIMAP {
+		keys = append(keys, "folder\x00"+oc.o.Folder)
+	}
+	for _, key := range keys {
+		for _, s := range p.asked[key] {
+			if s >= seq {
+				return true
+			}
 		}
 	}
 	return false
@@ -869,7 +891,11 @@ func (a simAdapter) Open(ctx context.Context, c providers.Credential, b provider
 	}
 	s := &simSource{p: p, budget: b, ctx: ctx, token: c.AccessToken.Reveal()}
 	if p.kind == contracts.MailboxIMAP {
-		if err := b.Charge(ctx, 1); err != nil {
+		charge := 1
+		if p.commands {
+			charge = imapCommands("open")
+		}
+		if err := b.Charge(ctx, charge); err != nil {
 			return nil, err
 		}
 		f, err := p.sched.yield(ctx, "provider", "open", false)
@@ -1045,6 +1071,9 @@ func (s *simSource) begin(ctx context.Context, cost int, desc string) (func(), e
 }
 
 func (s *simSource) beginFate(ctx context.Context, cost int, desc string) (func(), simFate, error) {
+	if s.p.commands {
+		cost = imapCommands(desc)
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -1143,6 +1172,9 @@ func (s *simSource) Folders(ctx context.Context) (providers.FolderList, error) {
 func (s *simSource) Baseline(ctx context.Context, sc providers.Scope) (providers.Position, error) {
 	cost := map[contracts.MailboxKind]int{contracts.MailboxGmail: 1, contracts.MailboxOutlook: 0, contracts.MailboxIMAP: 1}[s.p.kind]
 	done, err := s.begin(ctx, cost, "baseline "+sc.Folder)
+	if err == nil {
+		defer s.p.noteFolder(sc.Folder)
+	}
 	if err != nil {
 		return providers.Position{}, err
 	}
@@ -1169,6 +1201,9 @@ func (s *simSource) Live(ctx context.Context, r providers.LiveRequest) (provider
 		cost = 2
 	}
 	done, err := s.begin(ctx, cost, fmt.Sprintf("live %s from %d:%d", r.Scope.Folder, r.From.UIDValidity, r.From.UIDNext))
+	if err == nil {
+		defer s.p.noteFolder(r.Scope.Folder)
+	}
 	if err != nil {
 		return providers.Page{}, err
 	}
@@ -1417,6 +1452,9 @@ func (s *simSource) Enumerate(ctx context.Context, r providers.EnumerateRequest)
 		cost = 5
 	}
 	done, err := s.begin(ctx, cost, fmt.Sprintf("enumerate %s from %d:%d below %d", r.Scope.Folder, r.From.UIDValidity, r.From.UIDNext, r.Below))
+	if err == nil {
+		defer s.p.noteFolder(r.Scope.Folder)
+	}
 	if err != nil {
 		return providers.Page{}, err
 	}
@@ -1483,6 +1521,9 @@ func (s *simSource) Evidence(ctx context.Context, sc providers.Scope, os []provi
 		cost = 1 + (len(os)+providers.IMAPSearchUIDs-1)/providers.IMAPSearchUIDs
 	}
 	done, fate, err := s.beginFate(ctx, cost, "evidence "+sc.Folder)
+	if err == nil {
+		defer s.p.noteFolder(sc.Folder)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -63,6 +63,14 @@ type simFaultRates struct {
 type simSlow struct {
 	Pace                         time.Duration
 	StoreSlow, StoreBlock, Slice int
+	// Command is a slow IMAP server's time a command (2 to 6 seconds,
+	// within IMAPSlowestCommand): each call costs its commands, and one
+	// past providers.CallTimeout is a timeout, as the real adapter's (the
+	// sixth review's U1, which one latency a call could not find). Over,
+	// when set, is the time a command while the faults last, past the
+	// limit (8 to 12 seconds): no session opens, every poll is told as a
+	// failure, nothing is lost, and the life recovers once it is over.
+	Command, Over time.Duration
 }
 
 // simStep is one change of the world.
@@ -341,6 +349,13 @@ func generate(seed uint64, kind contracts.MailboxKind, size int) *simScript {
 	}
 	if g.IntN(12) == 0 {
 		sc.Steps = append(sc.Steps, simStep{At: at + time.Duration(g.IntN(30))*time.Minute, Op: "disconnect"})
+	}
+	if kind == contracts.MailboxIMAP && sc.Slow.Pace > 0 {
+		// Drawn last, so every earlier draw of a seed is unchanged.
+		sc.Slow.Command = time.Duration(2+g.IntN(5)) * time.Second
+		if g.IntN(4) == 0 {
+			sc.Slow.Over = time.Duration(8+g.IntN(5)) * time.Second
+		}
 	}
 	return sc
 }

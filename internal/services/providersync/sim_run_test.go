@@ -50,8 +50,10 @@ type simRun struct {
 	person sync.WaitGroup
 	// faultsOn: the life's faults are armed.
 	faultsOn bool
-	// faultsEnd: when the faults stopped.
-	faultsEnd time.Time
+	// faultsStart, faultsEnd: when the faults began and stopped;
+	// overChecked: overLimitTold has looked.
+	faultsStart, faultsEnd time.Time
+	overChecked            bool
 	// next is the life's next step to play.
 	next int
 	// msgN numbers messages.
@@ -144,6 +146,7 @@ func newSimRun(t *testing.T, sc *simScript) *simRun {
 	}
 	r.prov = newSimProvider(sc.Kind, sched)
 	r.prov.slice = sc.Slow.Slice
+	r.prov.commands = sc.Slow.Command > 0
 	r.prov.unlabelled = sc.Unlabelled
 	r.tokens = &simTokens{p: r.prov}
 	r.oracle = newSimOracle(r)
@@ -344,6 +347,19 @@ func (r *simRun) fate(w *simWaiter) simFate {
 		if w.what == "provider" && r.script.Slow.Pace > 0 {
 			// A slow life's provider, to its end.
 			lat = r.script.Slow.Pace
+			c := r.script.Slow.Command
+			if o := r.script.Slow.Over; o > 0 && r.faultsOn {
+				c = o
+			}
+			if c > 0 {
+				// A slow IMAP server: a call costs its commands, bounded
+				// whole, as the real adapter's (U1).
+				lat = c * time.Duration(imapCommands(w.desc))
+				if lat >= providers.CallTimeout {
+					r.stats["prov_timeout"]++
+					return simFate{err: providers.ErrTimeout, delay: providers.CallTimeout}
+				}
+			}
 		}
 		if !r.faultsOn {
 			return simFate{delay: lat}
@@ -480,4 +496,42 @@ func (r *simRun) shutdown() {
 			}
 		}
 	}
+}
+
+// imapCommands is how many commands the real IMAP adapter sends for a seam
+// call of desc, at most: the session's opening four (the greeting,
+// CAPABILITY, AUTHENTICATE and the CAPABILITY after it), a presence or
+// reconciliation's Evidence four (EXAMINE, UID SEARCH, the FETCH that
+// confirms an absence, a LIST), an enumeration three, a live page or a
+// body two, a listing or a baseline one.
+func imapCommands(desc string) int {
+	switch {
+	case desc == "open", strings.HasPrefix(desc, "evidence"):
+		return 4
+	case strings.HasPrefix(desc, "enumerate"):
+		return 3
+	case strings.HasPrefix(desc, "live"), desc == "raw":
+		return 2
+	}
+	return 1
+}
+
+// overLimitTold checks, as an IMAP server past IMAPSlowestCommand stops
+// being so, that no poll of that time was told OK: no session could open,
+// so nothing was read, and a poll that ended OK would have said otherwise
+// (U1, V2).
+func (r *simRun) overLimitTold() {
+	if r.script.Slow.Over == 0 || r.overChecked || r.mailbox == "" || len(r.live()) == 0 || r.oracle.stop() {
+		return
+	}
+	r.overChecked = true
+	sc, err := r.live()[0].eng.ScheduleOf(context.Background(), r.mailbox)
+	if err != nil {
+		return
+	}
+	// A poll begun before the server slowed may end OK a little after.
+	if sc.LastOK.After(r.faultsStart.Add(providersync.LeaseFor)) {
+		r.oracle.fail("over-limit-ok", "P2", "a poll ended OK while every IMAP command took %s, past the stated %s", r.script.Slow.Over, providersync.IMAPSlowestCommand)
+	}
+	r.stats["over_limit"]++
 }
