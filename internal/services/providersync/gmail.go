@@ -87,7 +87,28 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 			st.setCursor(cursor)
 			return true, true, st.alive()
 		}
-		page, err := st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: cursor, PageToken: token}, Limit: limit})
+		// A history page this enclave read from this very position, a
+		// unit of it still pending, is not read again within KeepFor (H7):
+		// at a slow pace a step had room for the page or for a body, never
+		// both, and read the page again for every message (found by the
+		// slow lives on fresh seeds, Gmail 15222). Its records only
+		// propose: each effect is decided on its own reads.
+		pk := st.id() + "\x00gmail-history"
+		var page providers.Page
+		var err error
+		if kp, ok := st.e.keptPageOf(pk); ok && !kp.round && kp.link == historyLink(cursor, token) {
+			page = kp.page
+			st.e.count("page_kept")
+		} else {
+			page, err = st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: cursor, PageToken: token}, Limit: limit})
+		}
+		keep := func() {
+			// Kept from where the next step reads it, the units before
+			// skipped (rec <= cursor).
+			if n := len(page.Units); n > 0 {
+				st.e.keepPage(pk, keptPage{link: historyLink(cursor, token), page: page, at: st.e.now()})
+			}
+		}
 		switch {
 		case errors.Is(err, providers.ErrReset):
 			return true, true, st.resetGmail()
@@ -125,7 +146,16 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 				// another worker's younger claim ends this poll, one cut by
 				// the step's time goes on in the next step.
 				st.setCursor(cursor)
-				return !res.waiting, true, nil
+				if res.waiting && !st.cut {
+					st.e.dropPage(pk)
+					return false, true, nil
+				}
+				// Cut by the step's time (an effect with no call left is
+				// no other worker's): the poll's next step goes on from the
+				// kept page; it ended the poll, one message a poll at a
+				// slow pace (Gmail 15222).
+				keep()
+				return true, true, nil
 			}
 			cursor = rec
 			st.setCursor(cursor)
@@ -133,6 +163,7 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 			st.sync.Unit = nil
 			st.mu.Unlock()
 			if res.effects {
+				keep()
 				return true, true, nil
 			}
 			if passed++; passed%CursorEveryRecords == 0 {
@@ -147,10 +178,17 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 				st.setCursor(cursor)
 			}
 			st.ps.gmailRead = true
+			st.e.dropPage(pk)
 			return false, false, nil
 		}
+		st.e.dropPage(pk)
 		token = page.Next.PageToken
 	}
+}
+
+// historyLink is the position a kept Gmail history page is read from.
+func historyLink(cursor uint64, token string) string {
+	return strconv.FormatUint(cursor, 10) + "\x00" + token
 }
 
 // setCursor moves Gmail's live position.

@@ -700,3 +700,31 @@ func TestAnImportOverAPublishedCopyWhoseMessageGoesIsEnded(t *testing.T) {
 		t.Fatalf("an import over a published copy whose message went stays: %+v, %d copies; %v", c, len(w.messages(id)), b.Counts())
 	}
 }
+
+// TestGmailsHistoryPageIsKeptForItsBodies: at 24 seconds a call, a Gmail
+// history page's records are worked on over a poll's steps from the page
+// read once, each body its own call, not the page read again for every
+// message (found by the slow lives on fresh seeds, Gmail 15222).
+func TestGmailsHistoryPageIsKeptForItsBodies(t *testing.T) {
+	w := newWorld(t, contracts.MailboxGmail)
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 2)
+	var live []providers.Occurrence
+	for i := range 6 {
+		live = append(live, w.fake.Add(t, providerstest.Message(10+i), w.clock.Now()))
+	}
+	calls := map[string]int{}
+	w.fake.Before = func(c providerstest.Call) error {
+		calls[c.Method]++
+		w.clock.Advance(24 * time.Second)
+		return nil
+	}
+	w.poll(a, id)
+	for _, o := range live {
+		if !w.stored(a, id, o) {
+			t.Fatalf("not copied within a poll at 24 seconds a call: calls %v; %v", calls, a.Counts())
+		}
+	}
+}

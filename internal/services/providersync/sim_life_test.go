@@ -1086,15 +1086,28 @@ func (r *simRun) slowProbe() time.Duration {
 	r.prov.mu.Lock()
 	folders := len(r.prov.gfold) + len(r.prov.ifold)
 	msgs := len(r.prov.msgs)
+	// A message whose reads answer outside their shape is read again only
+	// once its claim is stale (RawTriesMax, "unreadable"): each read left
+	// holds its stream a poll (Gmail 15222: two such messages ahead of the
+	// probe in the history).
+	retries := 0
+	for _, m := range r.prov.msgs {
+		retries += min(m.unreadable, providersync.RawTriesMax)
+	}
 	for _, f := range r.prov.ifold {
 		msgs += len(f.msgs)
+		for _, m := range f.msgs {
+			retries += min(m.unreadable, providersync.RawTriesMax)
+		}
 	}
 	r.prov.mu.Unlock()
 	room, perPoll := r.slowRoom(folders)
 	room = max(room, 1)
 	polls := (folders + 3*msgs + 3 + room - 1) / room
 	if r.script.Kind == contracts.MailboxGmail {
-		polls = (3 + perPoll - 1) / perPoll
+		// Gmail's history is read once a poll and its records one call
+		// each, the messages still unread ahead of the probe included.
+		polls = (msgs + 3 + perPoll - 1) / perPoll
 	}
-	return time.Duration(polls*slowMargin+1) * providersync.PollEvery
+	return time.Duration((polls+retries)*slowMargin+1) * providersync.PollEvery
 }
