@@ -307,3 +307,38 @@ func TestARepairWalkMakesThePassesThatFallDue(t *testing.T) {
 		}
 	})
 }
+
+// TestAHandoffWaitsForTheFoldersRound (L1, O1): a copy kept away whose
+// message is back in an included folder hands its watcher to that folder
+// only when the folder's fold#, read in the step, holds a completed round:
+// one whose round is pending (no delta yet, or a backfill under way), or
+// whose fold# names another folder, keeps the watcher, whatever the sync
+// entry says of the folder's live.
+func TestAHandoffWaitsForTheFoldersRound(t *testing.T) {
+	delta := "https://graph.microsoft.com/v1.0/me/mailFolders/F/messages/delta?$deltatoken=1"
+	round := "https://graph.microsoft.com/v1.0/me/mailFolders/F/messages/delta?$skiptoken=2"
+	for _, tc := range []struct {
+		name string
+		c    FolderCursor
+		want bool
+	}{
+		{"complete", FolderCursor{V: 1, FolderID: "F", Delta: delta}, true},
+		{"no delta yet", FolderCursor{V: 1, FolderID: "F"}, false},
+		{"backfill under way", FolderCursor{V: 1, FolderID: "F", Delta: delta, Backfill: round}, false},
+		{"another folder", FolderCursor{V: 1, FolderID: "G", Delta: delta}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _ := boxStep(t, contracts.MailboxOutlook)
+			st.ps = &pollState{foldKeys: map[string]bool{}}
+			st.list = &providers.FolderList{Complete: true, Folders: []providers.Folder{{ID: "F", Class: providers.ClassIncluded}}}
+			h := st.folderHMAC("F")
+			st.sync.Folders = []FolderState{{Folder: h, Included: true, Cursor: true, Live: true}}
+			c := tc.c
+			must(t, st.writeFold(&foldEntry{key: foldKey(h), c: &c}))
+			got, err := st.liveFolder(&work{openedAt: st.e.now()}, "F")
+			if err != nil || got != tc.want {
+				t.Fatalf("handoff %v (%v), want %v", got, err, tc.want)
+			}
+		})
+	}
+}
