@@ -509,8 +509,11 @@ type Schedule struct {
 	LastOK       time.Time             `json:"last_ok,omitzero"`
 	LastOutcome  providers.Outcome     `json:"last_outcome,omitempty"`
 	// Streak is how many polls in a row ended with LastOutcome: the
-	// thresholds of three count one outcome, never a mix (F14).
-	Streak int `json:"streak,omitempty"`
+	// thresholds of three count one outcome, never a mix (F14), under one
+	// authorisation, Auth (the grant's GrantedAt then): a reconnection
+	// begins again (the sixth review, U5).
+	Streak int       `json:"streak,omitempty"`
+	Auth   time.Time `json:"auth,omitzero"`
 }
 
 // hexOf says v is lowercase hex of n bytes.

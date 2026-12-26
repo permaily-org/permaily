@@ -44,7 +44,10 @@ type pollState struct {
 	refreshes int
 	last401   bool
 	box401    *mailboxes.ProviderBox
-	domain    string
+	// auth: the authorisation (the grant's GrantedAt) the poll's last step
+	// read with, what its outcome counts against (U5).
+	auth   time.Time
+	domain string
 	// broke: this poll wrote the grant broken (or found it so).
 	broke bool
 	// again: the step failed in a way the next step retries (a 401 met
@@ -206,20 +209,25 @@ func (e *Engine) release(ctx context.Context, q queued, se *schedEntry, ps *poll
 		// A body's read refused and none read since: the mail stopped
 		// (D33). Right after
 		// a poll that ended so, the grant is broken, at its current
-		// version (a refresh may have rotated it since).
+		// version (a refresh may have rotated it since), if it is still
+		// the authorisation the refused token came from: a reconnection
+		// since is not answered by its predecessor's refusals (U5).
 		ps.outcome = providers.OutcomeUnauthorized
-		if s.LastOutcome == providers.OutcomeUnauthorized && ps.box401 != nil {
-			if g, err := e.cfg.Grants.Grant(ctx, *ps.box401); err == nil && g.State == mailboxes.GrantOK {
+		if s.LastOutcome == providers.OutcomeUnauthorized && s.Auth.Equal(ps.auth) && ps.box401 != nil {
+			if g, err := e.cfg.Grants.Grant(ctx, *ps.box401); err == nil && g.State == mailboxes.GrantOK && g.GrantedAt.Equal(ps.auth) {
 				e.breakGrant(ctx, *ps.box401, g, providers.WhyUnauthorized)
 			}
 		}
 	}
-	if ps.outcome == s.LastOutcome {
+	if ps.outcome == s.LastOutcome && (ps.auth.IsZero() || s.Auth.Equal(ps.auth)) {
 		s.Streak++
 	} else {
 		s.Streak = 1
 	}
 	s.LastOutcome = ps.outcome
+	if !ps.auth.IsZero() {
+		s.Auth = ps.auth
+	}
 	switch ps.outcome {
 	case providers.OutcomeOK, providers.OutcomeReset:
 		s.Failures, s.BackoffUntil, s.LastOK = 0, time.Time{}, now
@@ -359,6 +367,9 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 		return false
 	}
 	st := &step{e: e, ctx: ctx, box: box, kind: box.Kind, ps: ps}
+	// What this step meets counts against the authorisation it reads with
+	// (U5).
+	ps.auth = g.GrantedAt
 	cred := providers.Credential{Kind: box.Kind}
 	var domainRelease func()
 	switch box.Kind {
@@ -465,7 +476,9 @@ func (e *Engine) accessToken(ctx context.Context, st *step, g *mailboxes.Grant, 
 	e.mu.Lock()
 	held, ok := e.tokens[id]
 	e.mu.Unlock()
-	if ok && held.expires.Sub(now) > tokenMargin {
+	if ok && held.expires.Sub(now) > tokenMargin && held.auth.Equal(g.GrantedAt) {
+		// One of an earlier authorisation (the person connected again
+		// since) is refreshed from the new one instead (U5).
 		st.tokenAt = held.at
 		return held.token, true
 	}
@@ -506,7 +519,7 @@ func (e *Engine) accessToken(ctx context.Context, st *step, g *mailboxes.Grant, 
 		*g = next
 	}
 	e.mu.Lock()
-	e.tokens[id] = heldToken{token: got.AccessToken, expires: got.ExpiresAt, at: now}
+	e.tokens[id] = heldToken{token: got.AccessToken, expires: got.ExpiresAt, at: now, auth: g.GrantedAt}
 	e.mu.Unlock()
 	st.tokenAt = now
 	return got.AccessToken, true
@@ -556,7 +569,9 @@ func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, s
 		return
 	}
 	ps.fail(err)
-	in := func(o providers.Outcome) bool { return sched.LastOutcome == o }
+	// A streak counts against one authorisation: a reconnection begins
+	// again (U5).
+	in := func(o providers.Outcome) bool { return sched.LastOutcome == o && sched.Auth.Equal(g.GrantedAt) }
 	switch {
 	case errors.Is(err, providers.ErrInvalidGrant), errors.Is(err, providers.ErrScopeRefused),
 		errors.Is(err, providers.ErrIdentityMismatch), errors.Is(err, providers.ErrLoginDisabled):

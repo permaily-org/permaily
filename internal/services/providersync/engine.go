@@ -160,8 +160,10 @@ type Engine struct {
 type heldToken struct {
 	token   providers.Secret
 	expires time.Time
-	// at: when it was refreshed.
-	at time.Time
+	// at: when it was refreshed; auth: the authorisation it came from (its
+	// grant's GrantedAt, which a refresh's rotation keeps and a
+	// reconnection replaces).
+	at, auth time.Time
 }
 
 var (
