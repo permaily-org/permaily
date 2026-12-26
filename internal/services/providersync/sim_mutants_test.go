@@ -181,6 +181,21 @@ var simMutants = []simMutant{
 	{"deleting-not-finished", "the order: a deletion committed and its copy left", []simEdit{
 		{"effects.go", "\t\tif err := imp.FinishIn(st.ctx, st.box, c, checked, reconciled); err != nil {\n\t\t\tst.e.oweFinish(st.id(), w.o)\n\t\t\treturn err\n\t\t}\n\t\tst.e.count(\"deleted\")", "\t\t_, _ = checked, reconciled\n\t\tst.e.count(\"deleted\")"},
 	}},
+	{"repair-no-pass", "R12.1: a repair walk longer than a pass makes none of the passes that fall due", []simEdit{
+		{"repair.go", "if e.now().Sub(passed) >= passEvery {", "if false && e.now().Sub(passed) >= passEvery {"},
+	}},
+	{"r13-gone-rows-stay", "R13.1: a folder without a cursor that discovery no longer lists keeps its row", []simEdit{
+		{"folders.go", "if l.Complete || len(s.Folders) >= providers.MaxFolders {", "if false && (l.Complete || len(s.Folders) >= providers.MaxFolders) {"},
+	}},
+	{"r14-blank-written-again", "R14.2: a Graph folder already blank is written again, so a reset of every folder cut by time begins again", []simEdit{
+		{"units.go", "if fe.c.Delta == \"\" && fe.c.Backfill == \"\" && fe.c.Unit == nil && fe.c.LiveUnit == nil {", "if false && fe.c.Delta == \"\" && fe.c.Backfill == \"\" && fe.c.Unit == nil && fe.c.LiveUnit == nil {"},
+	}},
+	{"r14-no-writes-reserve", "R14.2's twin: a step keeps StepCutoff for its end writes, whatever they need at its pace", []simEdit{
+		{"step.go", "return max(StepCutoff, time.Duration(st.reserve.Load()))", "return StepCutoff + 0*time.Duration(st.reserve.Load())"},
+	}},
+	{"r14-imap-slice-wraps", "R14.1: IMAP's live slice is added before it is bounded, and wraps near the top of the UIDs", []simEdit{
+		{"../../providers/imap/source.go", "if slice := uint32(r.Limit); last-first >= slice {", "if slice := uint32(r.Limit); first+slice-1 < last {"},
+	}},
 }
 
 // simFindings parses a long run's findings: by seed and kind, the rules.
