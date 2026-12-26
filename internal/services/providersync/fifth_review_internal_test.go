@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -309,5 +310,105 @@ func TestTheWalkFinishesAStoppedDeletion(t *testing.T) {
 	must(t, st.finishOwed())
 	if imp.finished != 1 || len(st.e.owedFinishes(st.id())) != 0 {
 		t.Fatalf("finished %d, still owed %v", imp.finished, st.e.owedFinishes(st.id()))
+	}
+}
+
+// heldSchedule is a store whose first schedule reads fail, as one held to
+// its deadline does.
+type heldSchedule struct {
+	*store.Memory
+	fail  int
+	mu    sync.Mutex
+	lists map[string]int
+}
+
+func (s *heldSchedule) ListEntries(ctx context.Context, partition, prefix, after string, limit int) ([]store.Entry, error) {
+	s.mu.Lock()
+	if s.lists == nil {
+		s.lists = map[string]int{}
+	}
+	s.lists[partition]++
+	s.mu.Unlock()
+	return s.Memory.ListEntries(ctx, partition, prefix, after, limit)
+}
+
+func (s *heldSchedule) GetEntry(ctx context.Context, partition, key string) (*store.Entry, error) {
+	s.mu.Lock()
+	failing := strings.HasPrefix(partition, PartitionSchedule) && s.fail > 0
+	if failing {
+		s.fail--
+	}
+	s.mu.Unlock()
+	if failing {
+		return nil, context.DeadlineExceeded
+	}
+	return s.Memory.GetEntry(ctx, partition, key)
+}
+
+// TestAFailedDeepPassIsTriedAgain: the first deep pass after a start meets
+// a schedule read that fails, on a mailbox overdue by two hours (its due
+// minute past ScanBack, so only the deep pass reaches it). The pass stops
+// before that entry and says it failed, and the next pass reads it again
+// and takes the mailbox; it moved past the entry, and Run's next deep
+// pass came a DeepEvery later (found by the simulation on fresh seeds,
+// Gmail 10746: an hour unpolled).
+func TestAFailedDeepPassIsTriedAgain(t *testing.T) {
+	clock := &manualClock{now: time.Unix(1_800_000_000, 0)}
+	mem := &heldSchedule{Memory: store.NewMemory()}
+	e, err := New(Config{Entries: mem, Keys: keysFunc{}, Importer: noImporter{}, Grants: noGrants{}, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "mbx_abcdefghijklmnopqrstuvwxyz"
+	due := clock.Now().Add(-2 * time.Hour)
+	if _, err := e.putSchedule(context.Background(), id, &Schedule{V: 1, Kind: contracts.MailboxGmail, NextDue: due}, 0); err != nil {
+		t.Fatal(err)
+	}
+	must(t, e.putDue(context.Background(), id, due))
+	mem.fail = 1
+	if e.scanDeep(context.Background()) {
+		t.Fatal("a deep pass whose schedule read failed said it read everything")
+	}
+	if ready, _ := e.Ready(); ready != 0 {
+		t.Fatal("admitted on a schedule it could not read")
+	}
+	if !e.scanDeep(context.Background()) {
+		t.Fatal("the next deep pass failed")
+	}
+	if ready, _ := e.Ready(); ready != 1 {
+		t.Fatalf("an overdue mailbox not taken by the next deep pass: %d ready", ready)
+	}
+}
+
+// TestRunTriesAFailedDeepPassAgain: Run's next pass is a deep one again
+// after a deep pass that failed, not a DeepEvery later (Gmail 10746).
+func TestRunTriesAFailedDeepPassAgain(t *testing.T) {
+	clock := &manualClock{now: time.Unix(1_800_000_000, 0)}
+	mem := &heldSchedule{Memory: store.NewMemory()}
+	e, err := New(Config{Entries: mem, Keys: keysFunc{}, Importer: noImporter{}, Grants: noGrants{}, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "mbx_abcdefghijklmnopqrstuvwxyz"
+	due := clock.Now().Add(-2 * time.Hour)
+	if _, err := e.putSchedule(context.Background(), id, &Schedule{V: 1, Kind: contracts.MailboxGmail, NextDue: due}, 0); err != nil {
+		t.Fatal(err)
+	}
+	must(t, e.putDue(context.Background(), id, due))
+	mem.fail = 1 << 30
+	start := clock.Now()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	for clock.Now().Before(start.Add(2 * time.Minute)) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	mem.mu.Lock()
+	n := mem.lists[DuePartition(due)]
+	mem.mu.Unlock()
+	if n < 3 {
+		t.Fatalf("the overdue minute was read %d times in two minutes of failing deep passes", n)
 	}
 }

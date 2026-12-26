@@ -215,8 +215,8 @@ func (r *simRun) startEnclave(name string) *simEnclave {
 			if deep {
 				lastDeep = now
 			}
-			if turn("pass") {
-				e.Pass(ctx, deep)
+			if turn("pass") && !e.Pass(ctx, deep) {
+				lastDeep = time.Time{}
 			}
 			if now.Sub(lastRepair) >= providersync.RepairEvery && turn("repair") {
 				lastRepair = now

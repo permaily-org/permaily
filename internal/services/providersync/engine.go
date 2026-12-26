@@ -400,7 +400,10 @@ func (e *Engine) Run(ctx context.Context) {
 		if deep {
 			lastDeep = now
 		}
-		e.Pass(ctx, deep)
+		if !e.Pass(ctx, deep) {
+			// A deep pass that ended on an error: the next pass again.
+			lastDeep = time.Time{}
+		}
 		if now.Sub(lastRepair) >= RepairEvery {
 			lastRepair = now
 			e.Repair(ctx)

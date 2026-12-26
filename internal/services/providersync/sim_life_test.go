@@ -920,12 +920,23 @@ func (r *simRun) probe() {
 		// yet due), so the backoff a streak from before them earns is no
 		// part of its bound (Gmail 3429: the first poll after the fleet
 		// came back failed on a held read, and the streak waited an hour).
+		// Its bound, from the record: a held lease taken over (LeaseFor),
+		// the deep pass that reaches a due minute past ScanBack
+		// (DeepEvery), a poll's interval and jitter, and past them the
+		// backoff the life has earned (BackoffUntil, as the schedule says
+		// at each look). Past it, no poll succeeding is a finding.
 		healthy := false
-		for end := time.Now().Add(12 * time.Hour); time.Now().Before(end) && !r.oracle.stop(); {
+		base := providersync.LeaseFor + providersync.DeepEvery + providersync.PollEvery + providersync.PollJitter
+		for end := time.Now().Add(base); time.Now().Before(end) && !r.oracle.stop(); {
 			sc, err := r.live()[0].eng.ScheduleOf(context.Background(), r.mailbox)
 			if err == nil && sc.Failures == 0 && !sc.LastOK.Before(r.faultsEnd) {
 				healthy = true
 				break
+			}
+			if err == nil {
+				if earned := sc.BackoffUntil.Add(providersync.PollEvery + providersync.PollJitter); earned.After(end) {
+					end = earned
+				}
 			}
 			r.play(time.Now().Add(providersync.PollEvery))
 			if len(r.live()) == 0 {
@@ -939,10 +950,10 @@ func (r *simRun) probe() {
 			return
 		}
 		if !healthy && !r.oracle.stop() {
-			// No poll succeeded in twelve hours of the faults that last:
-			// a finding, never a probe that waits in silence.
+			// No poll succeeded within its bound: a finding, never a probe
+			// that waits in silence.
 			r.stats["probe_never_healthy"]++
-			r.oracle.fail("slow", "P3", "no poll succeeded in twelve hours after the faults stopped")
+			r.oracle.fail("slow", "P3", "no poll succeeded within its bound after the faults stopped")
 			return
 		}
 	}

@@ -180,12 +180,20 @@ func (e *Engine) Ready() (ready, running int) {
 
 // Pass reads the due index (the short scan, and the deep pass when deep)
 // and starts every poll admission lets start, each in its own goroutine.
-func (e *Engine) Pass(ctx context.Context, deep bool) {
+// It answers false when a deep pass asked for ended on an error: the caller
+// tries it again at its next pass, not a DeepEvery later (a first deep pass
+// after a start that met a held read left a mailbox two hours overdue
+// unpolled for an hour: found by the simulation on fresh seeds, Gmail
+// 10746). A deep pass that stops at its caps is no error and keeps its
+// position.
+func (e *Engine) Pass(ctx context.Context, deep bool) bool {
 	e.scanShort(ctx)
+	ok := true
 	if deep {
-		e.scanDeep(ctx)
+		ok = e.scanDeep(ctx)
 	}
 	e.dispatch(ctx)
+	return ok
 }
 
 // scanShort reads the due minute of now from its start and, while the scan
@@ -245,7 +253,7 @@ func (e *Engine) scanShort(ctx context.Context) {
 // its lease held or found the queue full, and wrapping to the oldest
 // retained minute after the newest (ADR 0042, "One rule for what falls
 // behind", H10, I8). An enclave started again begins at the oldest.
-func (e *Engine) scanDeep(ctx context.Context) {
+func (e *Engine) scanDeep(ctx context.Context) bool {
 	now := e.now().Truncate(time.Minute)
 	oldest := now.Add(-DueLife)
 	e.mu.Lock()
@@ -255,7 +263,7 @@ func (e *Engine) scanDeep(ctx context.Context) {
 		pos = scanPos{started: true, minute: oldest}
 	}
 	read, queries := 0, 0
-	wrapped := false
+	wrapped, failed := false, false
 	for read < ScanEntriesMax && queries < DeepMinutesMax {
 		if pos.minute.After(now) {
 			if wrapped {
@@ -269,12 +277,19 @@ func (e *Engine) scanDeep(ctx context.Context) {
 		queries++
 		if err != nil {
 			e.count("scan_failed")
+			failed = true
 			break
 		}
 		read += len(page)
 		for _, ent := range page {
+			if !e.consider(ctx, ent) {
+				failed = true
+				break
+			}
 			pos.after = ent.Key
-			e.consider(ctx, ent)
+		}
+		if failed {
+			break
 		}
 		if len(page) < limit {
 			pos.minute, pos.after = pos.minute.Add(time.Minute), ""
@@ -283,33 +298,37 @@ func (e *Engine) scanDeep(ctx context.Context) {
 	e.mu.Lock()
 	e.deep = pos
 	e.mu.Unlock()
+	return !failed
 }
 
 // consider holds a due entry's mailbox ready when it is due and fits: an
 // entry that does not open, or whose mailbox has no schedule, is deleted;
 // one whose mailbox is not due yet, or whose lease another holder keeps,
 // stays where it is.
-func (e *Engine) consider(ctx context.Context, ent store.Entry) {
+func (e *Engine) consider(ctx context.Context, ent store.Entry) bool {
 	e.mu.Lock()
 	busy := e.ready.held[ent.Key] || e.ready.running[ent.Key]
 	full := e.ready.total >= ReadyMax
 	e.mu.Unlock()
 	if busy || full {
-		return
+		return true
 	}
 	if !validMailbox(ent.Key) || !e.dueOpens(ctx, &ent) {
 		_ = e.cfg.Entries.DeleteEntryAt(ctx, &ent)
-		return
+		return true
 	}
 	se, err := e.readSchedule(ctx, ent.Key)
 	if errors.Is(err, store.ErrNotFound) {
 		// Unscheduled (the mailbox ended): its due minutes go.
 		_ = e.cfg.Entries.DeleteEntryAt(ctx, &ent)
-		return
+		return true
 	}
 	if err != nil {
+		// Unread: the deep pass stops before it, and its next pass reads
+		// it again (Gmail 10746: a schedule read held to its deadline was
+		// passed over, and the mailbox waited for the next deep pass).
 		e.count("schedule_unreadable")
-		return
+		return false
 	}
 	now := e.now()
 	if se.s.NextDue.After(now) {
@@ -320,10 +339,10 @@ func (e *Engine) consider(ctx context.Context, ent store.Entry) {
 				_ = e.cfg.Entries.DeleteEntryAt(ctx, &ent)
 			}
 		}
-		return
+		return true
 	}
 	if l := se.s.Lease; l != nil && l.Holder != e.name && now.Before(l.Until.Add(clockSkew)) {
-		return
+		return true
 	}
 	e.mu.Lock()
 	account := e.accounts[ent.Key]
@@ -332,6 +351,7 @@ func (e *Engine) consider(ctx context.Context, ent store.Entry) {
 	}
 	e.ready.admit(queued{mailbox: ent.Key, account: account, kind: se.s.Kind, due: ent})
 	e.mu.Unlock()
+	return true
 }
 
 // pollDone ends a dispatched poll: its admission given back, even after a
