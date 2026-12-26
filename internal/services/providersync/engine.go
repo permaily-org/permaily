@@ -674,7 +674,12 @@ func (e *Engine) evictPagesLocked(keep string) {
 			}
 		}
 		if oldest == "" {
-			return
+			// It alone is over the bound (a page at the cap and its
+			// nonce): it goes too (the eighth review, W7).
+			oldest = keep
+			if _, ok := e.keptPages[oldest]; !ok {
+				return
+			}
 		}
 		e.keptPageBytes -= e.keptPages[oldest].bytes
 		delete(e.keptPages, oldest)
