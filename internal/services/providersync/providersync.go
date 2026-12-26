@@ -218,6 +218,13 @@ type UnitStart struct {
 	// past what happened between (the sixth review, U10).
 	After     string `json:"after,omitempty"`
 	AfterDone bool   `json:"after_done,omitempty"`
+	// Prefix is how many of the unit's changes, from its first, needed
+	// nothing more when read (no work, or proved under the nonce): a
+	// resumed unit does not read them again, so a unit of any size ends in
+	// a number of steps its size gives (the tenth review, R10.2). It only
+	// says nothing was needed when read: it never removes anything, and
+	// what changes later comes in a later unit.
+	Prefix int `json:"prefix,omitempty"`
 }
 
 // Resync is a reset's own enumeration (ADR 0042, "Resets"): its baseline,

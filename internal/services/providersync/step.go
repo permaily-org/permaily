@@ -2,6 +2,7 @@ package providersync
 
 import (
 	"fmt"
+	"strconv"
 
 	"sync/atomic"
 
@@ -605,20 +606,27 @@ func positionsMoved(before []byte, c *FolderCursor) bool {
 		b.Role != c.Role
 }
 
-// unitKey is a unit start's identity ("" for none).
+// unitKey is a unit start's identity and prefix ("" for none).
 func unitKey(u *UnitStart) string {
 	if u == nil {
 		return ""
 	}
-	return u.ID + u.Digest + u.Nonce
+	return u.ID + u.Digest + u.Nonce + "|" + strconv.Itoa(u.Prefix)
 }
 
-// unitMoved says a stored unit ended or gave way to another: progress. A
-// unit begun, its start written where none was, is none by itself: its
+// unitMoved says a stored unit ended, gave way to another, or kept a longer
+// prefix of changes that needed nothing (R10.2): progress. A unit begun,
+// its start written where none was with no prefix, is none by itself: its
 // effects are (the ninth review, X2: a unit begun whose import never fit
 // its step made the poll OK).
 func unitMoved(before, after string) bool {
-	return before != "" && before != after
+	if before == after {
+		return false
+	}
+	if before == "" {
+		return !strings.HasSuffix(after, "|0")
+	}
+	return true
 }
 
 // progress notes the poll's durable progress (W1).

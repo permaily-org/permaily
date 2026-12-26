@@ -92,13 +92,13 @@ var simMutants = []simMutant{
 		{"../mailboxes/provider_service.go", "\t\tif c.Deleted {\n", "\t\tif false && c.Deleted {\n"},
 	}},
 	{"person-half-done-passes", "F8: a unit passes a person's delete left half done", []simEdit{
-		{"units.go", "if err := st.finishPersons(c); err != nil {\n\t\t\t\tres.done, res.waiting = false, true\n\t\t\t}", "_ = st.finishPersons(c)"},
+		{"units.go", "err := st.finishPersons(c)\n\t\t\tif err != nil {\n\t\t\t\tres.done, res.waiting = false, true\n\t\t\t}\n\t\t\tmark(i, err == nil)", "_ = st.finishPersons(c)\n\t\t\tmark(i, true)"},
 	}},
 	{"wait-is-done", "G3: a unit waiting on a younger claim counted done", []simEdit{
 		{"units.go", "if errors.Is(err, errWait) {\n\t\t\tif !w.settleOnly {\n\t\t\t\tres.done, res.waiting = false, true", "if errors.Is(err, errWait) {\n\t\t\tif !w.settleOnly {\n\t\t\t\tres.waiting = true"},
 	}},
 	{"open-effect-done", "G3: a unit with an effect not terminal counted done", []simEdit{
-		{"units.go", "\t\tif !w.terminal && !w.settleOnly {\n\t\t\tres.done = false\n\t\t}\n\t}", "\t}"},
+		{"units.go", "\t\tif !w.terminal && !w.settleOnly {\n\t\t\tres.done = false\n\t\t}\n\t\tmark(i, w.terminal || w.settleOnly)", "\t\tmark(i, w.terminal || w.settleOnly)"},
 	}},
 	{"backfill-skips-unfinished", "F2: Gmail's backfill passes over claims not stored", []simEdit{
 		{"gmail.go", "if c != nil && c.State == mailboxes.ClaimStored || closed && !claimHeld(c) || tooLarge(c) || !resync && excludedAs(c, mailboxes.ExcludedTooComplex) {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}", "if c != nil {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}"},

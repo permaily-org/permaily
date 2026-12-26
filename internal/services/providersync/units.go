@@ -441,6 +441,10 @@ func (st *step) unitSteps(r unitRun) (unitResult, error) {
 		since = r.start.StartedAt
 	}
 	begun := false
+	var cur *UnitStart
+	if resumed {
+		cur = r.start
+	}
 	// begin writes the unit's start, once, before its first effect.
 	begin := func() error {
 		if begun {
@@ -453,24 +457,65 @@ func (st *step) unitSteps(r unitRun) (unitResult, error) {
 			if err := r.write(start); err != nil {
 				return err
 			}
+			cur = start
 		}
 		res.effects, res.nonce = true, nonce
 		return nil
 	}
+	// The prefix of changes that need nothing more (R10.2): skipped unread
+	// when resumed; grown while each change, in order, needs nothing; kept
+	// in the unit's start when a step leaves the unit with more of it.
+	skip := 0
+	if resumed {
+		skip = min(r.start.Prefix, len(r.u.Changes))
+		if skip > 0 {
+			st.oweTally()
+		}
+	}
+	prefix, open := skip, true
+	mark := func(i int, nothing bool) {
+		if open && nothing {
+			prefix = i + 1
+		} else {
+			open = false
+		}
+	}
+	keep := func() error {
+		if prefix <= skip {
+			return nil
+		}
+		var s UnitStart
+		if cur != nil {
+			s = *cur
+		} else {
+			nonce = random(16)
+			s = UnitStart{ID: id, Digest: dg, Nonce: nonce, StartedAt: since, After: r.after, AfterDone: r.afterDone}
+		}
+		s.Prefix = prefix
+		if err := r.write(&s); err != nil {
+			return err
+		}
+		cur, skip = &s, prefix
+		return nil
+	}
 	var todo []*work
 	calls := 0
-	for _, ch := range r.u.Changes {
+	for i, ch := range r.u.Changes {
+		if i < skip {
+			continue
+		}
 		if err := st.alive(); err != nil {
 			return unitResult{}, err
 		}
 		if resumed && st.ps.proved[provedKey{nonce, ch.Occurrence}] {
 			st.oweTally()
+			mark(i, true)
 			continue
 		}
 		if r.batch == nil && !st.mayStart() {
 			// No effect fits: the rest waits for a later step, unread.
 			if !begun {
-				return unitResult{}, nil
+				return unitResult{}, keep()
 			}
 			res.done = false
 			break
@@ -490,9 +535,11 @@ func (st *step) unitSteps(r unitRun) (unitResult, error) {
 			// The person deleted the copy: done, whatever the provider
 			// does, until the claim expires (choice 11), once its own
 			// delete is finished; until then the unit waits (F8).
-			if err := st.finishPersons(c); err != nil {
+			err := st.finishPersons(c)
+			if err != nil {
 				res.done, res.waiting = false, true
 			}
+			mark(i, err == nil)
 			continue
 		}
 		if resumed && c != nil && c.CheckedIn == nonce && provedFor(c, r.placeMarked) {
@@ -501,10 +548,12 @@ func (st *step) unitSteps(r unitRun) (unitResult, error) {
 			// claims says.
 			st.ps.prove(provedKey{nonce, ch.Occurrence})
 			st.oweTally()
+			mark(i, true)
 			continue
 		}
 		w := r.items(ch, c, resumed)
 		if w == nil {
+			mark(i, true)
 			continue
 		}
 		if r.batch != nil {
@@ -519,6 +568,7 @@ func (st *step) unitSteps(r unitRun) (unitResult, error) {
 				break
 			}
 			todo, calls = append(todo, w), calls+n
+			mark(i, false)
 			continue
 		}
 		if err := begin(); err != nil {
@@ -533,6 +583,7 @@ func (st *step) unitSteps(r unitRun) (unitResult, error) {
 			if !w.settleOnly {
 				res.done, res.waiting = false, true
 			}
+			mark(i, false)
 			continue
 		}
 		if err != nil {
@@ -541,12 +592,18 @@ func (st *step) unitSteps(r unitRun) (unitResult, error) {
 		if !w.terminal && !w.settleOnly {
 			res.done = false
 		}
+		mark(i, w.terminal || w.settleOnly)
 	}
 	if len(todo) == 0 {
+		if !res.done {
+			if err := keep(); err != nil {
+				return unitResult{}, err
+			}
+		}
 		return res, nil
 	}
 	if !st.mayStart() {
-		return unitResult{}, nil
+		return unitResult{}, keep()
 	}
 	if err := begin(); err != nil {
 		return unitResult{}, err
@@ -571,6 +628,11 @@ func (st *step) unitSteps(r unitRun) (unitResult, error) {
 		}
 		if w.waited {
 			res.waiting = true
+		}
+	}
+	if !res.done {
+		if err := keep(); err != nil {
+			return unitResult{}, err
 		}
 	}
 	return res, nil

@@ -479,3 +479,70 @@ func TestABusyGraphMailboxKeepsLearningItsFolders(t *testing.T) {
 		t.Fatalf("a walk was forgotten while the mailbox was busy: walk_stale %d then %d", stale, a.Counts()["walk_stale"])
 	}
 }
+
+// TestAGmailNoopRecordOfTwoThousandEnds (the tenth review, R10.2): a
+// history record of 2,000 messages that need nothing (a label on mail
+// already copied), storage at 500 ms a call: a step reads about 90 claims
+// (its 50 s), a poll about 360, so the record ends, and the new mail behind
+// it is copied, within ⌈2,000 / 360⌉ + 3 = 9 polls: the prefix that needed
+// nothing is kept in the unit's start and not read again.
+func TestAGmailNoopRecordOfTwoThousandEnds(t *testing.T) {
+	if testing.Short() || raceOn {
+		t.Skip("a record of 2,000; run without -short and -race")
+	}
+	w := newWorld(t, contracts.MailboxGmail)
+	w.history = 0
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 3)
+	var os []providers.Occurrence
+	for i := range 2000 {
+		os = append(os, w.fake.Add(t, providerstest.Message(10+i), w.clock.Now()))
+	}
+	w.settle(a, id, 60)
+	for _, o := range os {
+		if !w.stored(a, id, o) {
+			t.Fatal("setup: a message not stored")
+		}
+	}
+	for _, o := range os {
+		w.fake.Relabel(o, "INBOX", "Label_1")
+	}
+	arrived := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.hooks.set(func(h *hooks) {
+		h.live = func(src providers.Source, ctx ctxT, r providers.LiveRequest) (providers.Page, error) {
+			pg, err := src.Live(ctx, r)
+			if err != nil || len(pg.Units) < 2 {
+				return pg, err
+			}
+			last := pg.Units[len(pg.Units)-1]
+			bulk := providers.Unit{ID: pg.Units[len(pg.Units)-2].ID}
+			for _, u := range pg.Units[:len(pg.Units)-1] {
+				bulk.Changes = append(bulk.Changes, u.Changes...)
+			}
+			pg.Units = []providers.Unit{bulk, last}
+			return pg, nil
+		}
+	})
+	previous := w.st.Interrupt
+	const within = 9
+	for i := range within {
+		w.st.Interrupt = func(ctx context.Context, s store.Step, p, k string) error {
+			w.clock.Advance(500 * time.Millisecond)
+			return previous(ctx, s, p, k)
+		}
+		w.poll(a, id)
+		w.st.Interrupt = previous
+		sc, err := a.ScheduleOf(bg, id)
+		must(t, err)
+		if sc.NextDue.After(w.clock.Now()) {
+			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+		}
+		if w.stored(a, id, arrived) {
+			t.Logf("copied at poll %d", i+1)
+			return
+		}
+	}
+	t.Fatalf("new mail behind a no-op record of 2,000 not copied within %d polls", within)
+}
