@@ -170,12 +170,17 @@ func (st *step) decideBatch(ws []*work) error {
 		return nil
 	}
 	var opened []*work
+	calls := 0
 	for _, w := range ws {
-		if !st.callsFit(len(opened) + 1) {
+		n := st.callsOf(w)
+		if !st.callsFit(calls + n) {
 			// Each claim written checking is owed its Evidence in this
-			// step: written beyond what fits, a slow step left them
-			// checking, each taken over and written again once stale
-			// (found by the slow lives, Outlook 611).
+			// step, a stale import whose parent is kept its body and the
+			// parent after it: written beyond what fits, a slow step left
+			// them checking, each taken over and written again once stale
+			// (found by the slow lives, Outlook 611; the import's body
+			// uncounted, it was taken over at every poll and never
+			// decided, and its reconciliation never ended: Outlook 19936).
 			st.cut = true
 			break
 		}
@@ -188,6 +193,7 @@ func (st *step) decideBatch(ws []*work) error {
 		}
 		if w.opened && !w.terminal {
 			opened = append(opened, w)
+			calls += n
 		}
 	}
 	if len(opened) == 0 {
@@ -305,6 +311,16 @@ func (st *step) imapChecks(ws []*work) error {
 		}
 	}
 	return nil
+}
+
+// callsOf is what deciding w costs this step: its Evidence, or, for a
+// Graph import whose parent an earlier step kept, its body and the parent
+// read after it (placeFirst).
+func (st *step) callsOf(w *work) int {
+	if _, kept := st.keptParent(w); kept {
+		return 2
+	}
+	return 1
 }
 
 // listFolders reads this step's folder discovery: Graph's through a walk

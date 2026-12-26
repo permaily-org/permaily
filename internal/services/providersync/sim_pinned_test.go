@@ -473,6 +473,19 @@ var simPinned = []struct {
 		script: generate(17378, contracts.MailboxIMAP, 30),
 	},
 	{
+		// D42: the reconciliation's batch counted a stale import whose
+		// parent was kept as one call, not its body and the parent after
+		// it: the import was taken over at every poll, never decided, and
+		// the reconciliation never ended.
+		name: "a batch counts a kept import's body", defect: "D42", want: "",
+		script: generate(19936, contracts.MailboxOutlook, 30),
+	},
+	{
+		// D42: the same, a stale import nine links deep.
+		name: "a batch counts a deep import's body", defect: "D42", want: "",
+		script: generate(17908, contracts.MailboxOutlook, 30),
+	},
+	{
 		// D30: an enclave back after seven hours took its old walk for the
 		// listing, reset a folder and reconciled every claim again.
 		name: "an enclave back changes no folder on its outdated walk", defect: "D30", want: "",
