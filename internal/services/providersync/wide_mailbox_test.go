@@ -111,3 +111,69 @@ func TestAWideMailboxAtTheSlowRow(t *testing.T) {
 		}
 	}
 }
+
+// The turn of a wide mailbox's folders at the slower row never stops, new
+// mail or none, two enclaves in turn (found with the fifteenth review's
+// tests: in a step already full, the hourly pass's one read more left the
+// sync entry's write half a second past the step's end; the pass's own
+// start was in that write, so it was due at every step after, and every
+// poll began at the same folder, told OK).
+func TestAWideMailboxKeepsTurning(t *testing.T) {
+	const folders, polls, slowest = 190, 90, 500 * time.Millisecond
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxOutlook, contracts.MailboxIMAP} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := realWorld(t, kind)
+			w.history = 0
+			outlook := kind == contracts.MailboxOutlook
+			var all []string
+			for i := range folders {
+				name := fmt.Sprintf("wide-%03d", i)
+				if outlook {
+					all = append(all, w.real.gr.CreateFolder("msgfolderroot", name))
+				} else {
+					w.real.im.AddFolder(name, "")
+					all = append(all, name)
+				}
+			}
+			deliver := func(folder string, n int) providers.Occurrence {
+				if outlook {
+					return providers.Occurrence{Kind: kind, ID: w.real.gr.Deliver(folder, w.clock.Now(), providerstest.Message(n))}
+				}
+				return w.real.im.AddTo(folder, providerstest.Message(n), w.clock.Now())
+			}
+			a, b := w.enclave(), w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 40)
+			previous := w.st.Interrupt
+			w.st.Interrupt = func(ctx context.Context, step store.Step, partition, key string) error {
+				w.clock.Advance(slowest)
+				return previous(ctx, step, partition, key)
+			}
+			defer func() { w.st.Interrupt = previous }()
+			if outlook {
+				w.real.gr.OnRequest(func(graphtest.Request) { w.clock.Advance(200 * time.Millisecond) })
+			}
+			os := []providers.Occurrence{deliver(all[0], 1), deliver(all[95], 2), deliver(all[189], 3)}
+			at, still := -1, 0
+			for i := range polls {
+				w.poll([]*enclave{a, b}[i%2], id)
+				w.clock.Advance(5 * time.Minute)
+				if n := readSync(w, a, id).NextFolder; n != at {
+					at, still = n, 0
+				} else if still++; still == 6 {
+					t.Fatalf("poll %d: six polls in a row ended at folder %d", i+1, at)
+				}
+				if i == polls/2 {
+					os = append(os, deliver(all[30], 4), deliver(all[150], 5))
+				}
+			}
+			w.st.Interrupt = previous
+			for i, o := range os {
+				if !w.stored(a, id, o) {
+					t.Errorf("message %d is not copied", i+1)
+				}
+			}
+		})
+	}
+}

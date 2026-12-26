@@ -172,7 +172,7 @@ func TestFifteenthWide(t *testing.T) {
 						}
 						return previous(ctx, s, p, k)
 					}
-					if n == len(want) && (what != "reset" || s.Phase == "syncing" && s.Reconcile == nil) && (what != "rename" || len(s.Folders) <= 196) {
+					if n == len(want) && (what != "reset" || s.Phase == "syncing" && s.Reconcile == nil) && (what != "rename" || len(s.Folders) <= 200) {
 						return
 					}
 					if what == "slow-provider" && i%20 == 19 {

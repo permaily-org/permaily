@@ -176,7 +176,12 @@ func (st *step) reserveWrites() {
 			n++
 		}
 	}
-	st.reserve.Store(int64(min(time.Duration(n+4)*min(time.Duration(st.e.writePace.Load()), time.Second), WritesReserve)))
+	need := time.Duration(n+4) * min(time.Duration(st.e.writePace.Load()), time.Second)
+	if st.kind == contracts.MailboxOutlook {
+		// The visit's own wait for Graph's rate, which no pace counts.
+		need += time.Minute / GraphMailboxPerMinute
+	}
+	st.reserve.Store(int64(min(need, WritesReserve)))
 }
 
 func (st *step) id() string { return st.box.Box.MailboxID }
