@@ -19,7 +19,7 @@ import (
 // is found on a seed when that seed breaks a rule it does not break
 // without the mutant.
 //
-//	PROVIDERSYNC_SIM_MUTANTS=all PROVIDERSYNC_SIM_SEEDS=60 PROVIDERSYNC_SIM_PROCS=8 \
+//	PROVIDERSYNC_SIM_MUTANTS=all PROVIDERSYNC_SIM_SEEDS=200 PROVIDERSYNC_SIM_CHUNK=25 PROVIDERSYNC_SIM_PROCS=8 \
 //	  go test ./internal/services/providersync -run TestSimMutants -timeout 3h -v
 
 type simEdit struct{ file, old, new string }
@@ -177,7 +177,7 @@ func TestSimMutants(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := t.TempDir()
-	run := func(name string, overlay map[string]string) string {
+	build := func(name string, overlay map[string]string) string {
 		bin := filepath.Join(tmp, name+".test")
 		args := []string{"test", "-c", "-o", bin}
 		if overlay != nil {
@@ -188,18 +188,42 @@ func TestSimMutants(t *testing.T) {
 			}
 			args = append(args, "-overlay", ov)
 		}
-		build := exec.Command("go", append(args, ".")...)
-		build.Dir = dir
-		if out, err := build.CombinedOutput(); err != nil {
+		cmd := exec.Command("go", append(args, ".")...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("%s does not build: %v\n%s", name, err, out)
 			return ""
 		}
+		return bin
+	}
+	exe := func(bin string, from, n int) string {
 		cmd := exec.Command(bin, "-test.run=^TestSimLong$", "-test.timeout=0")
-		cmd.Env = os.Environ()
+		cmd.Env = append(os.Environ(), fmt.Sprintf("PROVIDERSYNC_SIM_FROM=%d", from), fmt.Sprintf("PROVIDERSYNC_SIM_SEEDS=%d", n))
 		out, _ := cmd.CombinedOutput()
 		return string(out)
 	}
-	base, runs := simFindings(run("engine", nil))
+	total := envInt("PROVIDERSYNC_SIM_SEEDS", 0)
+	from := envInt("PROVIDERSYNC_SIM_FROM", 1)
+	// A mutant runs its seeds a chunk at a time and stops at the first
+	// chunk where it breaks a rule the engine does not (the orchestrator's
+	// ruling: each mutant stopped at its first finding).
+	chunk := envInt("PROVIDERSYNC_SIM_CHUNK", total)
+	run := func(name string, overlay map[string]string, stop func(string) bool) string {
+		bin := build(name, overlay)
+		if bin == "" {
+			return ""
+		}
+		var all strings.Builder
+		for at := from; at < from+total; at += chunk {
+			out := exe(bin, at, min(chunk, from+total-at))
+			all.WriteString(out)
+			if stop != nil && stop(out) {
+				break
+			}
+		}
+		return all.String()
+	}
+	base, runs := simFindings(run("engine", nil, nil))
 	fmt.Printf("MUTANT engine runs=%d failing=%d\n", runs, len(base))
 	for _, m := range simMutants {
 		if which != "all" && !slices.Contains(strings.Split(which, ","), m.name) {
@@ -235,7 +259,18 @@ func TestSimMutants(t *testing.T) {
 			}
 			overlay[filepath.Clean(path)] = out
 		}
-		got, n := simFindings(run(m.name, overlay))
+		novelIn := func(out string) bool {
+			got, _ := simFindings(out)
+			for k, rs := range got {
+				for r := range rs {
+					if !base[k][r] {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		got, n := simFindings(run(m.name, overlay, novelIn))
 		var found []string
 		rules := map[string]int{}
 		for k, rs := range got {
