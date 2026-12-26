@@ -69,6 +69,7 @@ func scenarioOf(kind contracts.MailboxKind) scenario {
 			e.Wait()
 		}
 		e.Repair(bg)
+		e.Wait() // it dispatches what it finds overdue
 		if b, err := e.mb.Importer().OpenProvider(bg, id); err == nil {
 			_, _, _ = e.SyncView(bg, b.Box, kind)
 			_, _ = e.NoticeCurrent(bg, providersync.ReauthNotice(account, id, kind, "0123456789abcdef0123456789abcdef", providers.WhyInvalidGrant, w.clock.Now()))

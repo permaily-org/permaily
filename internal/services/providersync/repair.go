@@ -35,6 +35,9 @@ func (e *Engine) Repair(ctx context.Context) {
 			return
 		}
 		for _, id := range ids {
+			if ctx.Err() != nil {
+				return
+			}
 			e.repairOne(ctx, id)
 			after = id
 			// What it held ready runs now, not once the whole index is
