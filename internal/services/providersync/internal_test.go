@@ -1137,6 +1137,21 @@ func TestOldEpoch(t *testing.T) {
 	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateDelete {
 		t.Errorf("enumeration done: %d", fate)
 	}
+	// X7: an enumeration that refused additions for the folder's own
+	// place, not yet judged by a later listing, is not done for this.
+	cached.c.PassedOver = now
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateWait {
+		t.Errorf("enumeration passed over for place: %d", fate)
+	}
+	st.sync.Folders = []FolderState{{Folder: h, Included: true, Cursor: true}}
+	if !st.oldEpochWaits(old(now.AddDate(0, 0, -2))) {
+		t.Error("a reconciliation does not wait on an enumeration passed over for place")
+	}
+	cached.c.PassedOver = time.Time{}
+	if st.oldEpochWaits(old(now.AddDate(0, 0, -2))) {
+		t.Error("a reconciliation waits on an enumeration done")
+	}
+	st.sync.Folders = nil
 	// S1 of the fifth review: judged by when the enumeration began, less
 	// ClockSkew, not when it ended; a cursor that does not say keeps.
 	cached.c.EnumBegan = now.AddDate(0, 0, -3)

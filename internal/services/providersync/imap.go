@@ -169,12 +169,18 @@ func (st *step) reincludeIMAP() error {
 		if fe.c == nil {
 			continue
 		}
-		fe.c.BaselineUIDNext, fe.c.Backlog, fe.c.BackfillDone = fe.c.UIDNext, 0, fe.c.UIDNext <= 1
-		fe.c.EnumBegan, fe.c.EnumRetention = st.e.now(), st.box.RetentionDays
-		fe.dirty = true
+		st.enumerateAgain(fe)
 	}
 	st.reincluded = nil
 	return nil
+}
+
+// enumerateAgain gives a folder an add-only enumeration below its current
+// position (H4), which takes over what its place refused.
+func (st *step) enumerateAgain(fe *foldEntry) {
+	fe.c.BaselineUIDNext, fe.c.Backlog, fe.c.BackfillDone = fe.c.UIDNext, 0, fe.c.UIDNext <= 1
+	fe.c.EnumBegan, fe.c.EnumRetention, fe.c.PassedOver = st.e.now(), st.box.RetentionDays, time.Time{}
+	fe.dirty = true
 }
 
 // imapVisit is one folder's turn. It answers done when the folder has
@@ -202,6 +208,13 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 	if !fe.c.MissingSince.IsZero() {
 		fe.c.MissingSince = time.Time{}
 		fe.dirty = true
+	}
+	if f.Included && !fe.c.PassedOver.IsZero() && st.listBegan.After(fe.c.PassedOver) {
+		// Additions refused for this folder's place before this step's
+		// listing began, which places it included: an add-only
+		// enumeration (the ninth review, X7, U2's twin; a listing older
+		// than the mark says nothing of where the folder went after it).
+		st.enumerateAgain(fe)
 	}
 	st.e.mu.Lock()
 	epoch, owed := st.e.resetsOwed[st.id()+"\x00"+fe.key]
@@ -433,6 +446,21 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 	if listed {
 		name = "imap-list"
 	}
+	var made []*work
+	defer func() {
+		// An IMAP body's class is its folder's own, read in the session
+		// (a LIST of its own when the step's listing is an earlier
+		// step's): a refusal is for this folder's place, and the fold#
+		// that moves past it says so (X7, IMAP 59859: the folder took
+		// \Junk between the page and the body and lost it before the next
+		// listing, and the message was never copied).
+		for _, w := range made {
+			if w.placeRefused {
+				st.passOver(fe)
+				return
+			}
+		}
+	}()
 	return st.runUnit(unitRun{
 		scope: name + "\x00" + fe.c.Name, u: u, start: fe.c.Unit,
 		write: func(s *UnitStart) error {
@@ -449,7 +477,9 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 				// (fetch, D6); nothing else is claimed.
 				return nil
 			}
-			return &work{o: ch.Occurrence, op: opImport, adm: adm, size: ch.Size}
+			w := &work{o: ch.Occurrence, op: opImport, adm: adm, size: ch.Size}
+			made = append(made, w)
+			return w
 		},
 	})
 }

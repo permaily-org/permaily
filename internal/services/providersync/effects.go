@@ -988,8 +988,11 @@ func (st *step) oldEpoch(c *mailboxes.ProviderClaim, observed uint32) (int, erro
 	// enumeration has finished. Anything else waits, keeping the copy: no
 	// epoch observed, a cursor of another epoch (the server moved again
 	// during the check, the fourth review of #310, R1), an enumeration
-	// under way (H1).
-	if observed != 0 && fe.c != nil && fe.c.UIDValidity == observed && fe.c.Reset && fe.c.BackfillDone {
+	// under way (H1), or one that refused additions for the folder's own
+	// place not yet judged by a later listing (X7, IMAP 56203: the folder
+	// was junk for six minutes at the new epoch's body read, and the old
+	// copy went while the message was back and uncopied).
+	if observed != 0 && fe.c != nil && fe.c.UIDValidity == observed && fe.c.Reset && fe.c.BackfillDone && fe.c.PassedOver.IsZero() {
 		// Every page of that enumeration admitted the message only if it
 		// was dated no later than the enumeration's start, less ClockSkew
 		// (the upper bound only grows), and within the shorter of the

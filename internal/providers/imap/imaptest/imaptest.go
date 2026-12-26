@@ -329,6 +329,16 @@ func (s *Server) AddFolder(name string, role imap.MailboxAttr) {
 	s.mu.Unlock()
 }
 
+// SetRoles gives a folder its special-use roles from now on (none: an
+// ordinary folder), as LIST answers them.
+func (s *Server) SetRoles(name string, roles ...imap.MailboxAttr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if f := s.folders[name]; f != nil {
+		f.roles = slices.Clone(roles)
+	}
+}
+
 // DeleteFolder deletes a folder: EXAMINE of it answers NO [NONEXISTENT].
 func (s *Server) DeleteFolder(name string) {
 	if err := s.user.Delete(name); err != nil {

@@ -105,7 +105,8 @@ func (st *step) reconcile() (bool, error) {
 }
 
 // oldEpochWaits says c is an old IMAP epoch's copy whose included folder's
-// new epoch, made by a reset, has not finished its enumeration.
+// new epoch, made by a reset, has not finished its enumeration, or passed
+// over additions for its place (X7).
 func (st *step) oldEpochWaits(c *mailboxes.ProviderClaim) bool {
 	if c.Occurrence.Kind != contracts.MailboxIMAP {
 		return false
@@ -120,7 +121,7 @@ func (st *step) oldEpochWaits(c *mailboxes.ProviderClaim) bool {
 		return false
 	}
 	fe, err := st.readFold(h)
-	return err == nil && fe.c != nil && fe.c.UIDValidity != c.Occurrence.UIDValidity && fe.c.Reset && !fe.c.BackfillDone
+	return err == nil && fe.c != nil && fe.c.UIDValidity != c.Occurrence.UIDValidity && fe.c.Reset && (!fe.c.BackfillDone || !fe.c.PassedOver.IsZero())
 }
 
 // decideBatch does the checks and imports of ws: every claim written first
