@@ -33,7 +33,11 @@ var errCostPastCap = errors.New("providersync: a call costs more than its bucket
 
 func (b *bucket) refill(now time.Time) {
 	if now.After(b.last) {
-		b.tokens = min(b.cap, b.tokens+b.rate*now.Sub(b.last).Seconds())
+		// float64(x*y): the Go spec forbids fusing a product into the sum
+		// across an explicit conversion, so arm64 (which fuses x*y+z) and
+		// amd64 round alike and a seed plays one life on both (the ninth
+		// review: Outlook 53661 woke 1 ns apart on the two).
+		b.tokens = min(b.cap, b.tokens+float64(b.rate*now.Sub(b.last).Seconds()))
 		b.last = now
 	}
 }

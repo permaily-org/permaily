@@ -341,8 +341,9 @@ func (e *Engine) backoff(failures int, retryAfter time.Duration) (time.Duration,
 	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	f := float64(binary.BigEndian.Uint64(b[:])%10001)/10000*2 - 1 // [-1, 1]
-	return time.Duration(float64(base) * (1 + BackoffJitter*f)), false
+	// float64(x*y): never fused into the sum, on any platform (bucket.refill).
+	f := float64(float64(binary.BigEndian.Uint64(b[:])%10001)/10000*2) - 1 // [-1, 1]
+	return time.Duration(float64(base) * (1 + float64(BackoffJitter*f))), false
 }
 
 // takeAgain says once whether the poll goes on after a failed step.

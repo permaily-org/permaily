@@ -31,7 +31,8 @@ const (
 func (st *step) graphShares(perItem int, passDue bool) (live, pass int) {
 	tokens, rate := st.e.budgets.mailboxBucket(st.id(), contracts.MailboxOutlook).available()
 	left := max(0, st.ctx.left()-StepCutoff)
-	r := int(tokens+rate*left.Seconds()) - (1 + len(providers.GraphExcludedWellKnown))
+	// float64(x*y): never fused into the sum, on any platform (bucket.refill).
+	r := int(tokens+float64(rate*left.Seconds())) - (1 + len(providers.GraphExcludedWellKnown))
 	if per := st.budget.perCall(); per > 0 {
 		// And what its time can finish at the pace its calls have taken:
 		// a slow Graph must not be asked for more than the step can wait

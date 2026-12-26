@@ -690,7 +690,10 @@ func (o *simOracle) diag() string {
 		return "no sync state"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "phase %s (before %s), reconcile %v, rebuild %v, away %+v, import %+v, folders:", s.Phase, s.PhaseBefore, s.Reconcile != nil, s.Rebuild, s.Away, s.Import)
+	// Values, never pointers: a dump prints the same for two plays.
+	imp, result := s.Import, s.Import.Result
+	imp.Result = nil
+	fmt.Fprintf(&b, "phase %s (before %s), reconcile %v, rebuild %v, away %+v, import %+v result %+v, folders:", s.Phase, s.PhaseBefore, s.Reconcile != nil, s.Rebuild, s.Away, imp, result)
 	for _, f := range s.Folders {
 		fmt.Fprintf(&b, " %s:inc=%v,cur=%v,live=%v", f.Folder[:6], f.Included, f.Cursor, f.Live)
 	}

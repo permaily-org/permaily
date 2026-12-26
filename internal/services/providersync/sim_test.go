@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"runtime"
@@ -172,8 +173,12 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 		for _, s := range res.seam {
 			r.oracle.fail("seam", "P3", "%s", s)
 		}
+		// The trace is the life's, taken before the dump that follows it:
+		// two plays of one failing life print one trace (the ninth review).
+		trace := r.sched.trace
 		if keep {
-			for k, v := range r.oracle.claims {
+			for _, k := range slices.Sorted(maps.Keys(r.oracle.claims)) {
+				v := r.oracle.claims[k]
 				r.sched.record = append(r.sched.record, fmt.Sprintf("claim %s is %s (%s)", k, r.oracle.name(v.occ), v.state))
 			}
 		}
@@ -181,7 +186,7 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 			r.logf("state: %s", r.oracle.diag())
 		}
 		res.findings, res.gaps, res.stats = r.oracle.findings, r.oracle.gaps, r.stats
-		res.trace, res.steps, res.ties, res.log, res.record = r.sched.trace, r.sched.steps, r.sched.ties, r.log, r.sched.record
+		res.trace, res.steps, res.ties, res.log, res.record = trace, r.sched.steps, r.sched.ties, r.log, r.sched.record
 		for k, v := range r.oracle.personErrs {
 			res.stats["person_err "+k] = v
 		}
