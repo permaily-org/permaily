@@ -1,6 +1,7 @@
 package providersync_test
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -54,5 +55,23 @@ func TestSimOldEpochJudgedWithTheStepsRetention(t *testing.T) {
 	o.retentionBefore = []simRetention{{at: time.Now().Add(-mailboxes.IngestDeadline - time.Second), days: 90}}
 	if got := o.retentionDecided(); got != 30 {
 		t.Errorf("a change older than a step: judged with %d days, want 30", got)
+	}
+}
+
+// TestSimFindingGraphRoundsBeginAgainInASettledMailbox (6g, Outlook 67628,
+// for the engine's author; run with PROVIDERSYNC_SIM_FINDINGS=1): after the
+// faults stop, folder f3's round begins from its first page again and again
+// (3 times on 44b62f1, 7 on 6g's head), each time with its messages'
+// parents read anew (96 and 262 parent reads at 21 s a call), and a round
+// read again from its first page owes a reconciliation of every claim (D1,
+// owedResets): the 19 writes in the quiet hour. A healthy mailbox finishes
+// a folder's round once.
+func TestSimFindingGraphRoundsBeginAgainInASettledMailbox(t *testing.T) {
+	if os.Getenv("PROVIDERSYNC_SIM_FINDINGS") == "" {
+		t.Skip("an open finding of the engine's: PROVIDERSYNC_SIM_FINDINGS=1 runs it")
+	}
+	res := runSim(t, generate(67628, contracts.MailboxOutlook, 30), false)
+	if n := res.stats["rounds_from_start_max"]; n > 1 {
+		t.Errorf("after the faults stopped one folder's round began from its first page %d times; findings %v", n, res.findings)
 	}
 }

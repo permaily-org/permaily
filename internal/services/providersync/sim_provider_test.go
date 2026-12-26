@@ -178,9 +178,11 @@ type simProvider struct {
 	// folderAsked: what IMAP answers reported of a folder itself, each a
 	// fact about every occurrence of an older epoch in it (noteFolder).
 	folderAsked map[string][]simFolderAnswer
-	seqNow      atomic.Uint64
-	kind        contracts.MailboxKind
-	sched       *simSched
+	// roundsFrom: when each Graph folder's round began from its first page.
+	roundsFrom map[string][]time.Time
+	seqNow     atomic.Uint64
+	kind       contracts.MailboxKind
+	sched      *simSched
 	// slice bounds an IMAP enumeration's page, the server's own (simSlow).
 	slice int
 	// commands: an IMAP call charges the budget a command at a time, as
@@ -1396,6 +1398,14 @@ func (p *simProvider) graphDelta(folder string, from providers.Position, live bo
 	skipPrefix := simGraphBase + folder + "')/messages/delta?$skiptoken="
 	switch {
 	case from.Link == "":
+		if !live {
+			// A round begun from its first page (6g: a settled mailbox's
+			// rounds read again, each owing a reconciliation).
+			if p.roundsFrom == nil {
+				p.roundsFrom = map[string][]time.Time{}
+			}
+			p.roundsFrom[folder] = append(p.roundsFrom[folder], time.Now())
+		}
 		l := &simListing{scope: folder, head: providers.Position{Link: simGraphLink(folder, "deltatoken", strconv.FormatUint(p.seq, 10))}}
 		for _, id := range sortedMapKeys(p.msgs) {
 			if m := p.msgs[id]; m.parent == folder && !m.deleted {

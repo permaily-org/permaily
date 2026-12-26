@@ -185,6 +185,19 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 		if len(r.oracle.findings) > 0 && r.mailbox != "" && !r.ended {
 			r.logf("state: %s", r.oracle.diag())
 		}
+		// How often one Graph folder's round began from its first page
+		// after the faults stopped (6g: Outlook 67628).
+		r.prov.mu.Lock()
+		for _, at := range r.prov.roundsFrom {
+			n := 0
+			for _, t := range at {
+				if !r.faultsEnd.IsZero() && t.After(r.faultsEnd) {
+					n++
+				}
+			}
+			r.stats["rounds_from_start_max"] = max(r.stats["rounds_from_start_max"], n)
+		}
+		r.prov.mu.Unlock()
 		res.findings, res.gaps, res.stats = r.oracle.findings, r.oracle.gaps, r.stats
 		res.trace, res.steps, res.ties, res.log, res.record = trace, r.sched.steps, r.sched.ties, r.log, r.sched.record
 		for k, v := range r.oracle.personErrs {
