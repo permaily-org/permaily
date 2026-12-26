@@ -1,0 +1,9 @@
+From: Elena <elena@secure.example>
+To: me@example.org
+Subject: Cifrado
+MIME-Version: 1.0
+Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name="smime.p7m"
+Content-Disposition: attachment; filename="smime.p7m"
+Content-Transfer-Encoding: base64
+
+MIAGCSqGSIb3DQEHA6CAMIACAQAx

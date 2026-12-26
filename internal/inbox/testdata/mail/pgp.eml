@@ -1,0 +1,26 @@
+From: Fede <fede@pgp.example>
+To: me@example.org
+Subject: ...
+MIME-Version: 1.0
+Content-Type: multipart/encrypted;
+ protocol="application/pgp-encrypted";
+ boundary="qJ8kL2mN4pR6sT8vX0zB"
+
+This is an OpenPGP/MIME encrypted message (RFC 4880 and 3156)
+--qJ8kL2mN4pR6sT8vX0zB
+Content-Type: application/pgp-encrypted
+Content-Description: PGP/MIME version identification
+
+Version: 1
+
+--qJ8kL2mN4pR6sT8vX0zB
+Content-Type: application/octet-stream; name="encrypted.asc"
+Content-Description: OpenPGP encrypted message
+Content-Disposition: inline; filename="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+hQIMA1b2c3d4e5f6AQ/+
+-----END PGP MESSAGE-----
+
+--qJ8kL2mN4pR6sT8vX0zB--

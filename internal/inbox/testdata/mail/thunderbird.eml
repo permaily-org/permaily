@@ -1,0 +1,29 @@
+Message-ID: <7c1d2e3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f@thunderbird.example>
+Date: Fri, 27 Nov 2026 12:30:00 +0100
+MIME-Version: 1.0
+User-Agent: Mozilla Thunderbird
+Content-Language: es-ES
+To: me@example.org
+From: Diego <diego@example.net>
+Subject: Contrato
+Content-Type: multipart/mixed; boundary="------------0aB1cD2eF3gH4iJ5kL6mN7oP"
+
+This is a multi-part message in MIME format.
+--------------0aB1cD2eF3gH4iJ5kL6mN7oP
+Content-Type: text/plain; charset=UTF-8; format=flowed
+Content-Transfer-Encoding: 8bit
+
+Adjunto el contrato firmado.
+
+--------------0aB1cD2eF3gH4iJ5kL6mN7oP
+Content-Type: application/vnd.oasis.opendocument.text;
+ name*0*=UTF-8''Contrato%20de%20arrendamiento%20%E2%80%94%20se%C3%B1o;
+ name*1*=r%20Mu%C3%B1oz%20%28firmado%29.odt
+Content-Disposition: attachment;
+ filename*0*=UTF-8''Contrato%20de%20arrendamiento%20%E2%80%94%20se%C3%B1o;
+ filename*1*=r%20Mu%C3%B1oz%20%28firmado%29.odt
+Content-Transfer-Encoding: base64
+
+UEsDBBQAAAgAAA==
+
+--------------0aB1cD2eF3gH4iJ5kL6mN7oP--
