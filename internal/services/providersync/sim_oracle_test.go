@@ -1248,6 +1248,12 @@ func (o *simOracle) quiet(ops []simOp) {
 	// rounds write their own messages' claims and copies, and only those
 	// are excused (the sixth review, U8).
 	flipped := o.outdatedFlipFolders()
+	// One recovery round a flipped folder: a check and its return for
+	// each of its messages, no more (the eighth review's audit).
+	allowance := 0
+	for f := range flipped {
+		allowance += 2*o.r.prov.graphMessagesIn(f) + 2
+	}
 	excused := 0
 	for _, op := range ops {
 		if op.partition != part || !strings.HasPrefix(op.key, mailboxes.KeyProviderSeen) && !strings.HasPrefix(op.key, "msg#") || op.step == store.StepRead {
@@ -1270,7 +1276,7 @@ func (o *simOracle) quiet(ops []simOp) {
 				epoch++
 				continue
 			}
-			if len(flipped) > 0 && flipped[o.r.prov.graphParentOf(occ)] {
+			if len(flipped) > 0 && flipped[o.r.prov.graphParentOf(occ)] && excused < allowance {
 				excused++
 				continue
 			}

@@ -1,6 +1,8 @@
 package providersync_test
 
 import (
+	"errors"
+
 	"bytes"
 	"context"
 	"fmt"
@@ -346,8 +348,27 @@ func (p *simProvider) graphMove(id, folder string) {
 	}
 }
 
-// noteAsked records an answer about the occurrence of key k; the caller
-// holds p.mu.
+// accepted says e is a fact the engine takes as evidence: not found; a
+// Gmail message's excluded labels; a Graph message's parent an excluded
+// well-known folder itself (I2); never a FactNone or a present answer
+// that proves nothing. The caller holds p.mu.
+func (p *simProvider) accepted(e providers.Evidence) bool {
+	switch {
+	case e.Fact == providers.FactNotFound:
+		return true
+	case e.Fact != providers.FactPresent:
+		return false
+	case p.kind == contracts.MailboxGmail:
+		return e.Class == providers.ClassExcluded
+	case p.kind == contracts.MailboxOutlook:
+		f := p.gfold[e.Parent]
+		return f != nil && f.wellKnown != ""
+	}
+	return false
+}
+
+// noteAsked records an accepted answer about the occurrence of key k; the
+// caller holds p.mu.
 func (p *simProvider) noteAsked(k string) {
 	if p.asked == nil {
 		p.asked = map[string][]uint64{}
@@ -400,11 +421,41 @@ func (p *simProvider) unplaced(k string) bool {
 	switch p.kind {
 	case contracts.MailboxOutlook:
 		m := p.msgs[oc.o.ID]
-		return m != nil && p.graphClass(m.parent) == providers.ClassUnknown
+		return m != nil && p.graphClass(m.parent) == providers.ClassUnknown && !p.graphPastDepth(m.parent)
 	case contracts.MailboxIMAP:
 		return p.imapClass(oc.o.Folder) == providers.ClassUnknown
 	}
 	return false
+}
+
+// graphPastDepth says folder id's chain reaches the root, past
+// MaxFolderDepth: a place the engine refuses, known (D44), not unplaced.
+// The caller holds p.mu.
+func (p *simProvider) graphPastDepth(id string) bool {
+	for depth := 0; depth < 4*providers.MaxFolderDepth; depth++ {
+		f, ok := p.gfold[id]
+		if !ok || f.gone {
+			return false
+		}
+		if f.parent == "" {
+			return depth >= providers.MaxFolderDepth
+		}
+		id = f.parent
+	}
+	return false
+}
+
+// graphMessagesIn counts the messages in folder id now.
+func (p *simProvider) graphMessagesIn(id string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, m := range p.msgs {
+		if !m.deleted && m.parent == id {
+			n++
+		}
+	}
+	return n
 }
 
 // graphParentOf is the folder a Graph message of the occurrence key is in
@@ -1569,7 +1620,6 @@ func (s *simSource) Evidence(ctx context.Context, sc providers.Scope, os []provi
 				e.Fact, e.Class = providers.FactPresent, p.imapClass(o.Folder)
 			}
 		}
-		p.noteAsked(simOccKey(o))
 		if oc := p.occ[simOccKey(o)]; oc != nil {
 			// A later answer with a fact ends the excuse an unanswered
 			// check gave (the fourth review of #310).
@@ -1577,6 +1627,11 @@ func (s *simSource) Evidence(ctx context.Context, sc providers.Scope, os []provi
 		}
 		if fate.none {
 			e = providers.Evidence{Occurrence: o}
+		}
+		if p.accepted(e) {
+			// What the engine was told, an accepted fact, not what is
+			// true (the eighth review, W4).
+			p.noteAsked(simOccKey(o))
 		}
 		out = append(out, e)
 	}
@@ -1603,7 +1658,13 @@ func (s *simSource) Raw(ctx context.Context, o providers.Occurrence, buf []byte)
 	p := s.p
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.noteAsked(simOccKey(o))
+	defer func() {
+		// A body's not-found is Gmail's and Graph's own evidence (D28),
+		// Gmail's excluded labels too; anything else tells nothing (W4).
+		if p.kind != contracts.MailboxIMAP && (errors.Is(err0, providers.ErrNotFound) || err0 == nil && p.kind == contracts.MailboxGmail && got0.Class == providers.ClassExcluded) {
+			p.noteAsked(simOccKey(o))
+		}
+	}()
 	var m *simMsg
 	got := providers.Fetched{}
 	switch p.kind {
