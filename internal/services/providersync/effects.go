@@ -423,6 +423,15 @@ func (st *step) keepParent(w *work, parent string) {
 // it fit in the step; otherwise the import waits (H7; the fifth review of
 // #310, S2: a chain at MaxFolderDepth at 24 seconds a call).
 func (st *step) placeFirst(w *work, per time.Duration) error {
+	if ts, ok := w.src.(*turnSource); ok && ts.t.shared(ts.side) {
+		// The hourly pass takes every other request of the step (K4): each
+		// of the import's calls waits for one of the pass's. Counted as
+		// one, the body was read with no time left for the parent after
+		// it, every time (found by the slow lives on fresh seeds, Outlook
+		// 13587: the message's import, and the one behind it in its unit,
+		// never ended in thirty days).
+		per *= 2
+	}
 	fits := func(n int) bool { return st.ctx.left()-StepCutoff >= time.Duration(n)*per }
 	parent, kept := st.keptParent(w)
 	if !kept {

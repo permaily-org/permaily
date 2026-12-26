@@ -1182,6 +1182,14 @@ func (t *turns) give(side int) {
 	t.cond.Broadcast()
 }
 
+// shared says the other side still takes turns: each request of this side
+// waits for one of the other's.
+func (t *turns) shared(side int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.active[1-side]
+}
+
 func (t *turns) leave(side int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

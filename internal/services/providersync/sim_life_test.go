@@ -1000,7 +1000,35 @@ func (r *simRun) probe() {
 		r.oracle.gap("probe_grant_broken")
 		return
 	}
+	if r.script.Slow.Pace == 0 && r.probeCut() {
+		// The record's stated cost (the owner's ruling on Outlook 13770):
+		// an import whose claim was written and then cut by its step's
+		// deadline before its body waits ClaimStale and is taken over by
+		// the next poll. Its bound: the first poll (PollEvery, its jitter,
+		// a pass), the next one after it (PollEvery and its jitter, past
+		// ClaimStale), and that poll's step.
+		cutBound := 2*(providersync.PollEvery+providersync.PollJitter) + r.script.PassEvery + mailboxes.IngestDeadline
+		for time.Since(began) < cutBound && !held() && !r.oracle.stop() {
+			r.play(time.Now().Add(min(providersync.PollEvery, began.Add(cutBound).Sub(time.Now()))))
+		}
+		if held() {
+			r.oracle.gap("probe_import_cut_by_time")
+			return
+		}
+		bound = cutBound
+	}
 	r.oracle.fail("slow", "P3", "a message that arrived on a healthy mailbox two hours after the faults stopped was not copied within %s", bound)
+}
+
+// probeCut says the probe's own claim was written importing and holds no
+// copy: its import cut by its step's time before its body.
+func (r *simRun) probeCut() bool {
+	for _, c := range r.oracle.allClaims() {
+		if oc := r.prov.occOf(simOccKey(c.Occurrence)); oc != nil && oc.n == r.msgN && c.State == mailboxes.ClaimImporting && !c.Deleted {
+			return true
+		}
+	}
+	return false
 }
 
 // grantBroken says the mailbox needs the person's reauthorisation because

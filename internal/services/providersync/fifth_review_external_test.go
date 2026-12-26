@@ -728,3 +728,68 @@ func TestGmailsHistoryPageIsKeptForItsBodies(t *testing.T) {
 		}
 	}
 }
+
+// TestADeepImportSharingItsStepWithThePass: at 21 seconds a call, a folder
+// eight links below the root holds two messages; the first's import is cut
+// before its body and taken over stale, while the hourly pass over copies
+// kept away shares every step's requests (K4). Each import's calls wait for
+// one of the pass's, so the body and the parent after it take four calls'
+// time: the import waits for a step it fits in, and both messages are
+// copied within a bound of polls. Counted as its own two calls, the body
+// was read with no time left for the parent after it, every time, and
+// neither message was ever copied (found by the slow lives on fresh seeds,
+// Outlook 13587).
+func TestADeepImportSharingItsStepWithThePass(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	in := "inbox"
+	for i := 2; i <= providers.MaxFolderDepth; i++ {
+		in = g.CreateFolder(in, fmt.Sprintf("in%d", i))
+	}
+	away := g.CreateFolder(g.WellKnownID("junkemail"), "away")
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	// Copies kept away, so the hourly pass has its share of every step.
+	var kept []string
+	for i := range 6 {
+		kept = append(kept, g.Deliver("inbox", w.clock.Now(), providerstest.Message(20+i)))
+	}
+	w.settle(a, id, 4)
+	for _, m := range kept {
+		g.Move(m, away)
+	}
+	w.settle(a, id, 4)
+	g.Deliver(in, w.clock.Now(), providerstest.Message(1))
+	g.Deliver(in, w.clock.Now(), providerstest.Message(2))
+	g.OnRequest(func(r graphtest.Request) {
+		w.clock.Advance(21 * time.Second)
+	})
+	// The bound: a step's window (IngestDeadline less StepCutoff, 50 s)
+	// holds two calls at 21 s, one of them the import's while the pass
+	// shares; the message's parent and its eight links are nine calls, at
+	// most nine steps of the folder's turn, which every poll gives it
+	// first when cut (keptFirst); the import itself needs a step its body
+	// and the parent after it fit in, the pass's share done (its page of
+	// entries looked at); the second message needs only its own import,
+	// its place kept. A cut unit's folder begins the next step, so the
+	// chain moves a link a step; with the pass's entries and the folders'
+	// rotation the bound is 16 polls (ADR 0042, D39).
+	const polls = 16
+	for i := 0; i < polls; i++ {
+		if i%12 == 0 {
+			w.clock.Advance(providersync.AwayEvery)
+		}
+		w.poll(a, id)
+		if sc, err := a.ScheduleOf(bg, id); err == nil && sc.NextDue.After(w.clock.Now()) {
+			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+		}
+		if h := w.holds(id); slices.Contains(h, 1) && slices.Contains(h, 2) {
+			t.Logf("both copied at poll %d", i)
+			return
+		}
+	}
+	t.Fatalf("a deep folder's messages not copied within %d polls at 21 seconds a call beside the hourly pass: %v; %v", polls, w.holds(id), a.Counts())
+}
