@@ -196,6 +196,16 @@ var simMutants = []simMutant{
 	{"r14-no-writes-reserve", "R14.2's twin: a step keeps StepCutoff for its end writes, whatever they need at its pace", []simEdit{
 		{"step.go", "return max(StepCutoff, time.Duration(st.reserve.Load()))", "return StepCutoff + 0*time.Duration(st.reserve.Load())"},
 	}},
+	{"r15-reserve-on-reads", "R15.1: the end writes' reserve measured on the sync entry's read, not on writes", []simEdit{
+		{"engine.go", "func (e *Engine) wrote(began time.Time) { e.writePace.Store(int64(e.now().Sub(began))) }", "func (e *Engine) wrote(began time.Time) { _ = began }"},
+		{"step.go", "\tent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), mailboxes.KeySync)\n", "\tbegan := st.e.now()\n\tent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), mailboxes.KeySync)\n\tst.e.writePace.Store(int64(st.e.now().Sub(began)))\n"},
+	}},
+	{"r15-open-every-claim", "R15.2: an IMAP reconciliation opens every claim of a page before its Evidence", []simEdit{
+		{"reconcile.go", "func (st *step) openFits(began time.Time, n int) bool {\n\tif n == 0 {", "func (st *step) openFits(began time.Time, n int) bool {\n\tif true || n == 0 {"},
+	}},
+	{"r15-kept-first-needs-page", "R15.3: a pending unit goes first only while its page is kept", []simEdit{
+		{"graph.go", "\tfor _, f := range st.cursored() {\n\t\tfe, err := st.readFold(f.Folder)\n\t\tif err != nil {\n\t\t\treturn false, false, err\n\t\t}\n\t\tif fe.c == nil || fe.c.Role == roleGone {", "\tfor _, f := range st.cursored() {\n\t\tif _, kept := st.e.keptPageOf(st.id() + \"\\x00\" + f.Folder); !kept {\n\t\t\tcontinue\n\t\t}\n\t\tfe, err := st.readFold(f.Folder)\n\t\tif err != nil {\n\t\t\treturn false, false, err\n\t\t}\n\t\tif fe.c == nil || fe.c.Role == roleGone {"},
+	}},
 	{"r14-imap-slice-wraps", "R14.1: IMAP's live slice is added before it is bounded, and wraps near the top of the UIDs", []simEdit{
 		{"../../providers/imap/source.go", "if slice := uint32(r.Limit); last-first >= slice {", "if slice := uint32(r.Limit); first+slice-1 < last {"},
 	}},
