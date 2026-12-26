@@ -458,6 +458,14 @@ var simPinned = []struct {
 		script: generate(14619, contracts.MailboxGmail, 30),
 	},
 	{
+		// D40 (fresh seeds, a P1): a folder in Deleted Items had a message's
+		// addition passed over and its fold# moved past it; the sync entry
+		// never kept the exclusion, so the folder's return under the inbox
+		// gave it no round and the message was never copied.
+		name: "a folder back from an exclusion gets its round", defect: "D40", want: "",
+		script: generate(19190, contracts.MailboxOutlook, 30),
+	},
+	{
 		// D30: an enclave back after seven hours took its old walk for the
 		// listing, reset a folder and reconciled every claim again.
 		name: "an enclave back changes no folder on its outdated walk", defect: "D30", want: "",

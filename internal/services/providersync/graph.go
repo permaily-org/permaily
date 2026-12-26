@@ -3,6 +3,7 @@ package providersync
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -202,7 +203,7 @@ func (st *step) graphFolders() (bool, error) {
 			// whose imports take over the excluded and gone claims (H4).
 			// Its new snapshot drops what changed since its last delta
 			// read: a reconciliation is owed from the round's end (R8).
-			fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.RoundOwed = "", "", nil, true
+			fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.RoundOwed, fe.c.PassedOver = "", "", nil, true, false
 			if err := st.writeFold(fe); err != nil {
 				return false, err
 			}
@@ -376,6 +377,11 @@ func (st *step) owedResets() error {
 		fe, err := st.readFold(f.Folder)
 		if err != nil {
 			return err
+		}
+		if fe.c != nil && fe.c.PassedOver && f.Included && !slices.Contains(st.reincluded, f.Folder) {
+			// Additions passed over while it was excluded, and included now:
+			// its add-only round (D40).
+			st.reincluded = append(st.reincluded, f.Folder)
 		}
 		if fe.c == nil || fe.c.ResetIn == "" {
 			continue
@@ -801,6 +807,17 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 			return unitResult{}, nil
 		}
 		f.Included = c == providers.ClassIncluded
+		if !f.Included && !fe.c.PassedOver {
+			// Its additions are passed over on this read: the fold# that
+			// moves past them says so, so the folder's return to an
+			// included place gives it its round, even if no sync write
+			// ever recorded the exclusion (found by the simulation on
+			// fresh seeds, Outlook 19190: a step's end write lost after
+			// its fold# moved, the folder moved back under the inbox, and
+			// the message it had received meanwhile was never copied).
+			fe.c.PassedOver = true
+			fe.dirty = true
+		}
 	}
 	return st.runUnit(unitRun{
 		scope: "graph\x00" + fe.c.FolderID, u: u, start: fe.c.Unit,
