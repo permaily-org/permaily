@@ -1,0 +1,34 @@
+From: Gabi <gabi@example.net>
+To: me@example.org
+Subject: Fwd: Reserva confirmada
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fwd-outer-1"
+
+--fwd-outer-1
+Content-Type: text/plain; charset=utf-8
+
+Te reenvío la confirmación.
+
+--fwd-outer-1
+Content-Type: message/rfc822; name="Reserva confirmada.eml"
+Content-Disposition: attachment; filename="Reserva confirmada.eml"
+
+From: Hotel <reservas@hotel.example>
+To: gabi@example.net
+Subject: Reserva confirmada
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="inner-hotel-2"
+
+--inner-hotel-2
+Content-Type: text/plain; charset=utf-8
+
+Su reserva está confirmada.
+
+--inner-hotel-2
+Content-Type: text/html; charset=utf-8
+
+<p>Su reserva está confirmada.</p>
+
+--inner-hotel-2--
+
+--fwd-outer-1--

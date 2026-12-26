@@ -1,0 +1,40 @@
+From: Ana Pérez <ana@contoso.example>
+To: "Me" <me@example.org>
+Subject: =?utf-8?B?RmFjdHVyYSBkZSBub3ZpZW1icmU=?=
+Date: Tue, 24 Nov 2026 09:12:03 +0000
+Message-ID: <DB9PR01MB1234ABCD@DB9PR01MB1234.eurprd01.prod.example>
+Accept-Language: es-ES, en-US
+Content-Language: es-ES
+X-MS-Has-Attach: yes
+Content-Type: multipart/mixed;
+	boundary="_004_DB9PR01MB1234ABCDDB9PR01MB1234eurp_"
+MIME-Version: 1.0
+
+--_004_DB9PR01MB1234ABCDDB9PR01MB1234eurp_
+Content-Type: multipart/alternative;
+	boundary="_000_DB9PR01MB1234ABCDDB9PR01MB1234eurp_"
+
+--_000_DB9PR01MB1234ABCDDB9PR01MB1234eurp_
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: base64
+
+SG9sYSwgYWRqdW50byBsYSBmYWN0dXJhLg==
+
+--_000_DB9PR01MB1234ABCDDB9PR01MB1234eurp_
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>Hola, adjunto la factura.</p></body></html>
+
+--_000_DB9PR01MB1234ABCDDB9PR01MB1234eurp_--
+
+--_004_DB9PR01MB1234ABCDDB9PR01MB1234eurp_
+Content-Type: application/pdf; name="=?utf-8?B?ZmFjdHVyYS3DsS5wZGY=?="
+Content-Description: =?utf-8?B?ZmFjdHVyYS3DsS5wZGY=?=
+Content-Disposition: attachment; filename="=?utf-8?B?ZmFjdHVyYS3DsS5wZGY=?=";
+	size=12; creation-date="Tue, 24 Nov 2026 09:11:00 GMT"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJQ==
+
+--_004_DB9PR01MB1234ABCDDB9PR01MB1234eurp_--

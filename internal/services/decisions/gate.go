@@ -135,7 +135,8 @@ func (s *Service) probe(ctx context.Context, gen uint64) {
 // spendKnown says the month's spend record was read whole within spendCheck
 // and found neither lost, forked nor unopenable, reading it again (within
 // gateRead) when not, at most once every spendCheck since the gate last
-// tried. g.mu is held.
+// tried. That one read is every account's, so it does not end with the
+// request that happened to start it. g.mu is held.
 func (s *Service) spendKnown(ctx context.Context, month string) bool {
 	g := &s.guard
 	now := s.now()
@@ -147,7 +148,7 @@ func (s *Service) spendKnown(ctx context.Context, month string) bool {
 		return false
 	}
 	g.gateReadAt = now
-	ctx, cancel := context.WithTimeout(ctx, gateRead)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gateRead)
 	defer cancel()
 	return s.checkSpend(ctx, month)
 }

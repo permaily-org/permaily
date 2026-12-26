@@ -1047,3 +1047,41 @@ func TestRootCommitKey(t *testing.T) {
 		t.Fatalf("another deployment: %v", err)
 	}
 }
+
+// A caller who leaves while the root secret loads leaves no failure behind:
+// the next one loads it at once. What KMS refuses, or does not answer in time,
+// is remembered.
+func TestACallerWhoLeavesIsNoFailureToLoadTheRootSecret(t *testing.T) {
+	w := newWorld(t)
+	r := w.boot(w.release(0xa1, time.Hour))
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	w.kms.fail = context.Canceled // what the AWS client answers for a context that ended
+	if err := r.ready(gone); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a caller who left: %v", err)
+	}
+	w.kms.fail = nil
+	if err := r.ready(context.Background()); err != nil {
+		t.Fatalf("after a caller who left: %v", err)
+	}
+
+	for name, end := range map[string]func() (context.Context, context.CancelFunc){
+		"refused":     func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) },
+		"out of time": func() (context.Context, context.CancelFunc) { return context.WithTimeout(context.Background(), 0) },
+	} {
+		w := newWorld(t)
+		r := w.boot(w.release(0xa1, time.Hour))
+		ctx, cancel := end()
+		w.kms.fail = errors.New("denied")
+		first := r.ready(ctx)
+		cancel()
+		w.kms.fail = nil
+		if err := r.ready(context.Background()); first == nil || !errors.Is(err, first) {
+			t.Fatalf("%s: not remembered: %v, then %v", name, first, err)
+		}
+		w.now = w.now.Add(rootRetry)
+		if err := r.ready(context.Background()); err != nil {
+			t.Fatalf("%s: after the retry interval: %v", name, err)
+		}
+	}
+}

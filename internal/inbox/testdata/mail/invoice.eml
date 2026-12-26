@@ -1,0 +1,27 @@
+From: facturacion@empresa.example
+To: me@example.org
+Subject: Factura 2026-117
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=frontier-117
+
+--frontier-117
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Estimado cliente: adjuntamos su factura de noviembre.
+
+--frontier-117
+Content-Type: application/pdf; name="Factura nº 117 – Señor Muñoz.pdf"
+Content-Disposition: attachment; filename="C:\\Facturas\\2026\\Factura 117.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjcKJQ==
+
+--frontier-117
+Content-Type: text/xml; name="=?ISO-8859-1?Q?factura_n=BA_117.xml?="; charset="ISO-8859-1"
+Content-Disposition: attachment; filename*=ISO-8859-1''factura%20n%BA%20117.xml
+Content-Transfer-Encoding: base64
+
+PD94bWw/Pg==
+
+--frontier-117--
