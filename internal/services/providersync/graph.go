@@ -307,8 +307,23 @@ func (st *step) markGoneFolders() error {
 		}
 		switch {
 		case isListed && fe.c.Role == roleGone:
-			fe.c.Role, fe.c.GoneIn = role, ""
-			fe.dirty = true
+			// Listed again: unmarked only on its own read, since a walk
+			// done hours ago (a slow mailbox's refresh walk spans hours)
+			// may still list a folder deleted for good; unmarked and
+			// marked again in turn, it started a reconciliation each time
+			// (found by the slow lives on fresh seeds, Outlook 15472). No
+			// call left: the mark stays.
+			if !st.mayStart() {
+				continue
+			}
+			there, err := st.folderThere(fe.c.FolderID)
+			if err != nil {
+				return err
+			}
+			if there {
+				fe.c.Role, fe.c.GoneIn = role, ""
+				fe.dirty = true
+			}
 		case !isListed && st.caps.NotFoundIsEvidence && fe.c.Role == roleGone && fe.c.GoneIn != running && st.covers(running, began, fe.c.OwedAt):
 			// A reconciliation begun after the mark (another reset's) pays
 			// it: the fold# names it.

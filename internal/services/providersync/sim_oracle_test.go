@@ -1044,6 +1044,12 @@ func (o *simOracle) foldsOwe() bool {
 		if c.Name != "" && !c.BackfillDone || c.FolderID != "" && (c.Backfill != "" || c.Unit != nil) {
 			return true
 		}
+		if c.FolderID != "" && o.r.prov.graphFolderGone(c.FolderID) {
+			// A folder deleted for good whose cursor the engine still
+			// holds: its absence and the reconciliation it owes are still
+			// to come (a slow mailbox's walk spans hours: Outlook 15472).
+			return true
+		}
 	}
 	return false
 }

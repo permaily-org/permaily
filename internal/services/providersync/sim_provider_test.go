@@ -407,6 +407,14 @@ func (p *simProvider) graphGone(id string) bool {
 	return f == nil || f.gone
 }
 
+// graphFolderGone says a Graph folder no longer exists.
+func (p *simProvider) graphFolderGone(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f, ok := p.gfold[id]
+	return !ok || f.gone
+}
+
 // graphExpire makes a folder's delta tokens unknown (syncStateNotFound).
 func (p *simProvider) graphExpire(id string) {
 	p.mu.Lock()
