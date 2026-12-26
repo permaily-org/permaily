@@ -70,6 +70,7 @@ func (st *step) runIMAP() (bool, error) {
 		st.ps.settled = map[string]bool{}
 	}
 	for skipped := 0; st.settledCount() < most; {
+		st.reserveWrites()
 		if !st.mayStart() {
 			return false, nil
 		}
@@ -178,6 +179,14 @@ func (st *step) reincludeIMAP() error {
 // enumerateAgain gives a folder an add-only enumeration below its current
 // position (H4), which takes over what its place refused.
 func (st *step) enumerateAgain(fe *foldEntry) {
+	if c := fe.c; c.BaselineUIDNext == c.UIDNext && c.Backlog == 0 && c.BackfillDone == (c.UIDNext <= 1) && c.PassedOver.IsZero() &&
+		c.EnumRetention == st.box.RetentionDays && st.e.now().Sub(c.EnumBegan) < KeepFor {
+		// Given one already, which has read nothing yet: not written again,
+		// so a step cut while it gives one to every folder of a wide mailbox
+		// (its state lost) goes on at the next poll where it stopped
+		// (R14.2's IMAP twin).
+		return
+	}
 	fe.c.BaselineUIDNext, fe.c.Backlog, fe.c.BackfillDone = fe.c.UIDNext, 0, fe.c.UIDNext <= 1
 	fe.c.EnumBegan, fe.c.EnumRetention, fe.c.PassedOver = st.e.now(), st.box.RetentionDays, time.Time{}
 	fe.dirty = true
@@ -292,7 +301,7 @@ func (st *step) imapLive(fe *foldEntry) (done, effected bool, err error) {
 			return false, true, st.imapReset(fe)
 		case errors.Is(err, providers.ErrPageTooLarge):
 			// The session closed: the next one asks for half (T123).
-			st.e.setLimit(key, max(1, limit/2))
+			st.e.setLimit(key, max(1, limit/2), providers.IMAPSlice)
 			return false, true, nil
 		case errors.Is(err, providers.ErrNotFound):
 			return true, false, nil
@@ -331,7 +340,7 @@ func (st *step) imapLive(fe *foldEntry) (done, effected bool, err error) {
 				fe.dirty = true
 			}
 			if limit < providers.IMAPSlice {
-				st.e.setLimit(key, min(providers.IMAPSlice, limit*2))
+				st.e.setLimit(key, min(providers.IMAPSlice, limit*2), providers.IMAPSlice)
 			}
 			return true, false, nil
 		}
@@ -399,7 +408,7 @@ func (st *step) imapBackfill(fe *foldEntry) (done, effected bool, err error) {
 	case errors.Is(err, providers.ErrReset):
 		return false, true, st.imapReset(fe)
 	case errors.Is(err, providers.ErrPageTooLarge):
-		st.e.setLimit(key, max(1, limit/2))
+		st.e.setLimit(key, max(1, limit/2), providers.IMAPSlice)
 		return false, true, nil
 	case errors.Is(err, providers.ErrNotFound):
 		return true, false, nil

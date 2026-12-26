@@ -478,7 +478,7 @@ func (st *step) placeFirst(w *work, per time.Duration) error {
 		// never ended in thirty days).
 		per *= 2
 	}
-	fits := func(n int) bool { return st.ctx.left()-StepCutoff >= time.Duration(n)*per }
+	fits := func(n int) bool { return st.ctx.left()-st.cutoff() >= time.Duration(n)*per }
 	parent, kept := st.keptParent(w)
 	if !kept {
 		if fits(3) {

@@ -730,6 +730,7 @@ const ForgetAfter = 24 * time.Hour
 func (e *Engine) forget(mailbox string) {
 	e.mu.Lock()
 	delete(e.accounts, mailbox)
+	delete(e.ready.domainOf, mailbox) // R14.4
 	delete(e.tokens, mailbox)
 	delete(e.refused, mailbox)
 	delete(e.owedFinish, mailbox)

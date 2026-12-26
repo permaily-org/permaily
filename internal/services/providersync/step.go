@@ -52,6 +52,10 @@ type step struct {
 	// detector found the two writes, the deep import's test under -race).
 	cut   atomic.Bool
 	dirty bool
+	// storePer is the slowest of the step's own store calls so far, and
+	// reserve what its end writes need at that pace (reserveWrites).
+	storePer time.Duration
+	reserve  atomic.Int64
 	// counted says the step moved a count (tally): one its end write
 	// must keep, or a walk is owed (lostCounts).
 	counted bool
@@ -132,7 +136,7 @@ func (st *step) callsFit(n int) bool {
 	if st.budget != nil {
 		per = min(st.budget.perCall(), providers.CallTimeout)
 	}
-	return st.alive() == nil && st.ctx.left()-StepCutoff >= time.Duration(n)*per
+	return st.alive() == nil && st.ctx.left()-st.cutoff() >= time.Duration(n)*per
 }
 
 func (st *step) mayStart() bool {
@@ -140,11 +144,44 @@ func (st *step) mayStart() bool {
 	if st.budget != nil {
 		per = min(st.budget.perCall(), providers.CallTimeout)
 	}
-	if st.alive() != nil || st.ctx.left()-StepCutoff < per {
+	if st.alive() != nil || st.ctx.left()-st.cutoff() < per {
 		st.cut.Store(true)
 		return false
 	}
 	return true
+}
+
+// WritesReserve is the most a step keeps free for its end writes: half of
+// what it has.
+const WritesReserve = 30 * time.Second
+
+// cutoff is what a step keeps free for its end: StepCutoff, or what its
+// end writes need when that is more.
+func (st *step) cutoff() time.Duration { return max(StepCutoff, time.Duration(st.reserve.Load())) }
+
+// reserveWrites sets aside the time of the step's end writes before it
+// visits one folder more: each changed fold#, that folder's, the sync entry
+// and what goes with it, at the pace of its own store calls. In a wide
+// mailbox at 500 ms a store call a step visited thirty folders and had ten
+// seconds to write them: the writes failed, the rotation's place with
+// them, and every poll visited the same folders again, told OK (found with
+// the fourteenth review's R14.2: TestAWideMailboxAtTheSlowRow). At an
+// ordinary pace it is far under StepCutoff and changes nothing. It never
+// takes more than WritesReserve: a step whose folds are all changed before
+// its first visit still visits one. The step's own goroutine only.
+func (st *step) reserveWrites() {
+	n := 0
+	for _, f := range st.folds {
+		if f.dirty && !f.gone && f.c != nil {
+			n++
+		}
+	}
+	st.reserve.Store(int64(min(time.Duration(n+4)*min(st.storePer, time.Second), WritesReserve)))
+}
+
+// storeTook notes how long a store call of the step's own took.
+func (st *step) storeTook(began time.Time) {
+	st.storePer = max(st.storePer, st.e.now().Sub(began))
 }
 
 func (st *step) id() string { return st.box.Box.MailboxID }
@@ -191,7 +228,9 @@ func (st *step) readSync() (found bool, err error) {
 	if err := st.alive(); err != nil {
 		return false, err
 	}
+	began := st.e.now()
 	ent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), mailboxes.KeySync)
+	st.storeTook(began)
 	if errors.Is(err, store.ErrNotFound) {
 		st.sync, st.syncVer, st.syncOK = nil, 0, true
 		return false, nil

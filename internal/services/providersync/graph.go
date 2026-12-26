@@ -30,7 +30,7 @@ const (
 // half while it is due (K4, N2). perItem is what one of live's items asks.
 func (st *step) graphShares(perItem int, passDue bool) (live, pass int) {
 	tokens, rate := st.e.budgets.mailboxBucket(st.id(), contracts.MailboxOutlook).available()
-	left := max(0, st.ctx.left()-StepCutoff)
+	left := max(0, st.ctx.left()-st.cutoff())
 	// float64(x*y): never fused into the sum, on any platform (bucket.refill).
 	r := int(tokens+float64(rate*left.Seconds())) - (1 + len(providers.GraphExcludedWellKnown))
 	if per := st.budget.perCall(); per > 0 {
@@ -255,9 +255,12 @@ func (st *step) graphFolders() (bool, error) {
 			// it, so no reconciliation is owed (U11: a round that blanked
 			// the position lost a live addition its snapshot's admission
 			// refused by date, Outlook 40489).
-			fe.c.Backfill, fe.c.Round, fe.c.PassedOver = "", true, time.Time{}
-			if err := st.writeFold(fe); err != nil {
-				return false, err
+			if !fe.c.Round || fe.c.Backfill != "" || !fe.c.PassedOver.IsZero() {
+				// One given already is not written again (R14.2).
+				fe.c.Backfill, fe.c.Round, fe.c.PassedOver = "", true, time.Time{}
+				if err := st.writeFold(fe); err != nil {
+					return false, err
+				}
 			}
 			st.mu.Lock()
 			if i, ok := st.folderOf(h); ok {
@@ -271,9 +274,12 @@ func (st *step) graphFolders() (bool, error) {
 			// Its first round not done: begun again whole. Its new
 			// snapshot drops what changed since its last read: a
 			// reconciliation is owed from the round's end (R8).
-			fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.LiveUnit, fe.c.RoundOwed, fe.c.PassedOver = "", "", nil, nil, true, time.Time{}
-			if err := st.writeFold(fe); err != nil {
-				return false, err
+			if fe.c.Delta != "" || fe.c.Backfill != "" || fe.c.Unit != nil || fe.c.LiveUnit != nil || !fe.c.RoundOwed || !fe.c.PassedOver.IsZero() {
+				// One begun again already is not written again (R14.2).
+				fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.LiveUnit, fe.c.RoundOwed, fe.c.PassedOver = "", "", nil, nil, true, time.Time{}
+				if err := st.writeFold(fe); err != nil {
+					return false, err
+				}
 			}
 			st.mu.Lock()
 			if i, ok := st.folderOf(h); ok {
@@ -309,8 +315,7 @@ func (st *step) graphLost() error {
 		if fe.c == nil {
 			continue
 		}
-		fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.LiveUnit = "", "", nil, nil
-		if err := st.writeFold(fe); err != nil {
+		if err := st.blankFold(fe); err != nil {
 			return err
 		}
 	}
@@ -642,6 +647,7 @@ func (st *step) graphRotation() (more, effected bool, err error) {
 	n := len(st.sync.Folders)
 	st.mu.Unlock()
 	for i := 0; i < n && st.settledCount() < n; i++ {
+		st.reserveWrites()
 		if !st.mayStart() {
 			return false, false, nil
 		}

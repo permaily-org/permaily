@@ -54,10 +54,19 @@ func (e *Engine) gmailLimit(mailbox string) int {
 	return providers.GmailHistoryMax
 }
 
-func (e *Engine) setLimit(mailbox string, n int) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.limits[mailbox] = n
+// setLimit keeps the page size to ask of a scope (key) after a page past
+// its bound; the whole size, full, is what an absent key means, so it is
+// not kept (the fourteenth review, R14.3: one stayed for each folder that
+// ever met such a page, deleted since). A folder deleted before it recovers
+// leaves its own, within memoMax in all.
+func (e *Engine) setLimit(key string, n, full int) {
+	if n >= full {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		delete(e.limits, key)
+		return
+	}
+	keepIn(e, &e.limits, key, n)
 }
 
 // gmailLive follows Gmail's history from the cursor (ADR 0042, "Gmail,
@@ -115,11 +124,11 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 		case errors.Is(err, providers.ErrPageTooLarge):
 			if limit <= 1 {
 				// No smaller request reads it: a reset of the scope.
-				st.e.setLimit(st.id(), providers.GmailHistoryMax)
+				st.e.setLimit(st.id(), providers.GmailHistoryMax, providers.GmailHistoryMax)
 				return true, true, st.resetGmail()
 			}
 			limit = max(1, limit/2)
-			st.e.setLimit(st.id(), limit)
+			st.e.setLimit(st.id(), limit, providers.GmailHistoryMax)
 			continue
 		case errors.Is(err, providers.ErrInvalid) && token != "":
 			// A page token that no longer works restarts that listing

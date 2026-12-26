@@ -267,8 +267,7 @@ func (st *step) resetAll() error {
 				continue
 			}
 			if st.kind == contracts.MailboxOutlook {
-				fe.c.Delta, fe.c.Backfill, fe.c.Unit = "", "", nil
-				if err := st.writeFold(fe); err != nil {
+				if err := st.blankFold(fe); err != nil {
 					return err
 				}
 			}
@@ -286,6 +285,20 @@ func (st *step) resetAll() error {
 		st.mu.Unlock()
 	}
 	return st.writeSync()
+}
+
+// blankFold gives a Graph folder a new round from its start. One already
+// blank is not written again: a reset of every folder cut by its step's
+// time goes on at the next poll where it stopped, and a mailbox of nearly
+// MaxFolders ends it at 500 ms a store call too (the fourteenth review,
+// R14.2: 192 writes in a step of 60 s, begun again from the first at every
+// poll).
+func (st *step) blankFold(fe *foldEntry) error {
+	if fe.c.Delta == "" && fe.c.Backfill == "" && fe.c.Unit == nil && fe.c.LiveUnit == nil {
+		return nil
+	}
+	fe.c.Delta, fe.c.Backfill, fe.c.Unit, fe.c.LiveUnit = "", "", nil, nil
+	return st.writeFold(fe)
 }
 
 // beginResync puts the state in resyncing with a new reconciliation (a

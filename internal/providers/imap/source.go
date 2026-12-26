@@ -406,7 +406,13 @@ func (s *session) Live(ctx context.Context, r providers.LiveRequest) (providers.
 	if first >= end {
 		return providers.Page{Done: true, Head: h, Next: providers.Position{UIDValidity: h.UIDValidity, UIDNext: first}}, nil
 	}
-	last := min(first+uint32(r.Limit)-1, end-1) //nolint:gosec // G115: Limit is 1 to IMAPSlice
+	last := end - 1
+	// Compared before it is added: near the top of the UIDs' 32 bits the
+	// sum wrapped to a low UID, a range read backwards for ever and the new
+	// mail never (the fourteenth review, R14.1).
+	if slice := uint32(r.Limit); last-first >= slice { //nolint:gosec // G115: Limit is 1 to IMAPSlice
+		last = first + slice - 1
+	}
 	var set imap.UIDSet
 	set.AddRange(imap.UID(first), imap.UID(last))
 	changes, err := s.sizes(ctx, r.Scope.Folder, data.UIDValidity, set)
