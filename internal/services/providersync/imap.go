@@ -1,0 +1,581 @@
+package providersync
+
+import (
+	"errors"
+	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/store"
+)
+
+// imapLimit is the slice an IMAP step asks of a folder: IMAPSlice, halved
+// after an answer past its bound closed the session (ADR 0042, "The client
+// and its bounds", T123), and resumed by the next session.
+func (e *Engine) imapLimit(key string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if n, ok := e.limits[key]; ok {
+		return n
+	}
+	return providers.IMAPSlice
+}
+
+// runIMAP is an IMAP step (ADR 0042, "IMAP, live"): LIST once a poll; new
+// folders baselined; at most FoldersPerPoll folders a poll from
+// sync.next_folder in rotation, each its new UIDs a slice at a time, its
+// backfill and, at most hourly, its presence; then a reconciliation. One
+// unit with effects at most.
+func (st *step) runIMAP() (bool, error) {
+	if err := st.discover(false); err != nil {
+		return false, err
+	}
+	toBaseline, lost, err := st.reconcileFolders()
+	if err != nil {
+		return false, err
+	}
+	if lost {
+		return true, st.imapLost()
+	}
+	if err := st.dropOrphans(); err != nil {
+		return false, err
+	}
+	if len(toBaseline) > 0 {
+		return true, st.baseline(toBaseline)
+	}
+	if err := st.reincludeIMAP(); err != nil {
+		return false, err
+	}
+	// The rotation moves on after every visit, a bounded slice of a
+	// backlog included, so no folder's backlog holds the others (F10); a
+	// folder is settled for this poll once a visit leaves it nothing to do
+	// (or waiting), and a poll settles at most FoldersPerPoll of them.
+	most := min(FoldersPerPoll, len(st.sync.Folders))
+	if st.ps.settled == nil {
+		st.ps.settled = map[string]bool{}
+	}
+	for skipped := 0; len(st.ps.settled) < most; {
+		if !st.mayStart() {
+			return false, nil
+		}
+		st.mu.Lock()
+		n := len(st.sync.Folders)
+		at := st.sync.NextFolder % max(n, 1)
+		f := st.sync.Folders[at]
+		st.sync.NextFolder = (at + 1) % max(n, 1)
+		st.dirty = true
+		st.mu.Unlock()
+		if st.ps.settled[f.Folder] {
+			if skipped++; skipped >= n {
+				break
+			}
+			continue
+		}
+		skipped = 0
+		done, effected, err := st.imapVisit(f)
+		if err != nil {
+			return false, err
+		}
+		if done || !effected {
+			st.ps.settled[f.Folder] = true
+		}
+		if effected {
+			return true, nil
+		}
+	}
+	more, err := st.reconcile()
+	if err != nil {
+		return false, err
+	}
+	st.foldersDone, err = st.imapBackfillsDone()
+	if err != nil {
+		return false, err
+	}
+	st.mu.Lock()
+	if st.sync.Resync != nil && st.foldersDone {
+		st.sync.Resync = nil
+		st.dirty = true
+	}
+	enumerated := st.sync.Resync == nil
+	st.mu.Unlock()
+	st.maybeEndPhase(enumerated)
+	return more, nil
+}
+
+// imapLost resets after a lost checkpoint (a cursor whose fold# is gone):
+// that folder is baselined again as new, and every IMAP claim of the
+// mailbox is reconciled, grouped by the folder and UIDVALIDITY sealed in
+// each (G4, G5).
+func (st *step) imapLost() error {
+	st.mu.Lock()
+	for i := range st.sync.Folders {
+		if st.sync.Folders[i].Cursor && !st.ps.foldKeys[st.sync.Folders[i].Folder] {
+			st.sync.Folders[i].Cursor = false
+		}
+	}
+	st.beginResync(st.e.now())
+	st.sync.Resync = &Resync{StartedAt: st.e.now()}
+	st.mu.Unlock()
+	st.ps.outcome = providers.OutcomeReset
+	return st.writeSync()
+}
+
+// reincludeIMAP gives a folder that became included again an add-only
+// enumeration below its current position (H4).
+func (st *step) reincludeIMAP() error {
+	for _, h := range st.reincluded {
+		fe, err := st.readFold(h)
+		if err != nil {
+			return err
+		}
+		if fe.c == nil {
+			continue
+		}
+		fe.c.BaselineUIDNext, fe.c.Backlog, fe.c.BackfillDone = fe.c.UIDNext, 0, fe.c.UIDNext <= 1
+		fe.dirty = true
+	}
+	st.reincluded = nil
+	return nil
+}
+
+// imapVisit is one folder's turn. It answers done when the folder has
+// nothing more this poll, effected when a unit with effects ran.
+func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
+	if !f.Cursor {
+		return true, false, nil
+	}
+	fe, err := st.readFold(f.Folder)
+	if err != nil {
+		return false, false, err
+	}
+	if fe.c == nil {
+		return true, false, nil
+	}
+	listed := false
+	for _, l := range st.list.Folders {
+		if l.ID == fe.c.Name {
+			listed = true
+		}
+	}
+	if !listed {
+		return st.imapMissing(fe, f)
+	}
+	if !fe.c.MissingSince.IsZero() {
+		fe.c.MissingSince = time.Time{}
+		fe.dirty = true
+	}
+	if f.Included {
+		done, effected, err := st.imapLive(fe)
+		if err != nil || effected || !done {
+			return done, effected, err
+		}
+		if !fe.c.BackfillDone {
+			done, effected, err := st.imapBackfill(fe)
+			if err != nil || effected || !done {
+				return done, effected, err
+			}
+		}
+	}
+	if st.e.now().Sub(fe.c.PresenceCheckedAt) >= PresenceEvery {
+		return st.imapPresence(fe)
+	}
+	return true, false, nil
+}
+
+// imapLive reads a folder's new UIDs from its cursor a slice at a time;
+// the cursor moves past the last UID whose effect is terminal (G3).
+func (st *step) imapLive(fe *foldEntry) (done, effected bool, err error) {
+	key := st.id() + "\x00" + fe.key
+	for {
+		if !st.mayStart() {
+			return false, false, nil
+		}
+		limit := st.e.imapLimit(key)
+		scope := providers.Scope{Kind: contracts.MailboxIMAP, Folder: fe.c.Name}
+		page, err := st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: providers.Position{UIDValidity: fe.c.UIDValidity, UIDNext: fe.c.UIDNext}, Limit: limit})
+		switch {
+		case errors.Is(err, providers.ErrReset):
+			return false, true, st.imapReset(fe)
+		case errors.Is(err, providers.ErrPageTooLarge):
+			// The session closed: the next one asks for half (T123).
+			st.e.setLimit(key, max(1, limit/2))
+			return false, true, nil
+		case errors.Is(err, providers.ErrNotFound):
+			return true, false, nil
+		case err != nil:
+			return false, false, err
+		}
+		for _, u := range page.Units {
+			res, err := st.imapUnit(fe, u, false)
+			if err != nil {
+				return false, false, err
+			}
+			if !res.done && res.waiting {
+				return true, false, nil
+			}
+			if !res.done {
+				return false, true, nil
+			}
+			fe.c.UIDNext, fe.c.Unit = max(fe.c.UIDNext, page.Next.UIDNext), nil
+			fe.dirty = true
+			if res.effects {
+				return false, true, nil
+			}
+		}
+		if len(page.Units) == 0 && page.Next.UIDNext > fe.c.UIDNext {
+			fe.c.UIDNext = page.Next.UIDNext
+			fe.dirty = true
+		}
+		if page.Done {
+			if page.Head.UIDNext > fe.c.UIDNext {
+				fe.c.UIDNext = page.Head.UIDNext
+				fe.dirty = true
+			}
+			if page.Head.ModSeq != 0 && page.Head.ModSeq != fe.c.HighestModSeq {
+				fe.c.HighestModSeq = page.Head.ModSeq
+				fe.dirty = true
+			}
+			if limit < providers.IMAPSlice {
+				st.e.setLimit(key, min(providers.IMAPSlice, limit*2))
+			}
+			return true, false, nil
+		}
+	}
+}
+
+// imapBackfill reads one slice of a folder's history below its baseline,
+// admitted by date.
+func (st *step) imapBackfill(fe *foldEntry) (done, effected bool, err error) {
+	if !st.mayStart() {
+		return false, false, nil
+	}
+	key := st.id() + "\x00" + fe.key
+	limit := st.e.imapLimit(key)
+	scope := providers.Scope{Kind: contracts.MailboxIMAP, Folder: fe.c.Name}
+	st.budget.importMode(true)
+	page, err := st.src.Enumerate(st.ctx, providers.EnumerateRequest{Scope: scope, From: providers.Position{UIDValidity: fe.c.UIDValidity, UIDNext: max(fe.c.Backlog, 1)}, Below: fe.c.BaselineUIDNext, Limit: limit})
+	st.budget.importMode(false)
+	switch {
+	case errors.Is(err, providers.ErrReset):
+		return false, true, st.imapReset(fe)
+	case errors.Is(err, providers.ErrPageTooLarge):
+		st.e.setLimit(key, max(1, limit/2))
+		return false, true, nil
+	case errors.Is(err, providers.ErrNotFound):
+		return true, false, nil
+	case err != nil:
+		return false, false, err
+	}
+	for _, u := range page.Units {
+		res, err := st.imapUnit(fe, u, true)
+		if err != nil {
+			return false, false, err
+		}
+		if !res.done && res.waiting {
+			return true, false, nil
+		}
+		if !res.done {
+			return false, true, nil
+		}
+		fe.c.Backlog, fe.c.Unit = min(max(fe.c.Backlog, page.Next.UIDNext), fe.c.BaselineUIDNext), nil
+		fe.dirty = true
+		if res.effects && !page.Done {
+			return false, true, nil
+		}
+	}
+	if page.Done {
+		fe.c.BackfillDone = true
+		fe.dirty = true
+		return true, len(page.Units) > 0, nil
+	}
+	return false, false, nil
+}
+
+// imapUnit works on one slice: each UID not held is claimed and fetched;
+// one whose known size is past MaxMessageBytes is skipped with no claim,
+// decided again the same way if read again, counted once.
+func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResult, error) {
+	name := "imap"
+	if listed {
+		name = "imap-list"
+	}
+	return st.runUnit(unitRun{
+		scope: name + "\x00" + fe.c.Name, u: u, start: fe.c.Unit,
+		write: func(s *UnitStart) error {
+			fe.c.Unit = s
+			return st.writeFold(fe)
+		},
+		items: func(ch providers.Change, c *mailboxes.ProviderClaim, resumed bool) *work {
+			if c != nil && c.State == mailboxes.ClaimStored {
+				return nil
+			}
+			if ch.Size > providers.MaxMessageBytes {
+				if !resumed {
+					st.note(func(s *SyncState) { s.TooLarge++ })
+				}
+				return nil
+			}
+			adm := admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext, date: ch.Date, reset: fe.c.Reset}
+			if adm.listed && !adm.live && !st.preAdmit(ch.Date, resumed, adm.reset) {
+				return nil
+			}
+			return &work{o: ch.Occurrence, op: opImport, adm: adm, size: ch.Size}
+		},
+	})
+}
+
+// preAdmit applies the admission rule to a listing's date before any claim
+// or fetch: a message not admitted, or history once a bound stopped it
+// (never a reset's enumeration), is skipped and counted once.
+func (st *step) preAdmit(date time.Time, resumed, reset bool) bool {
+	if !resumed {
+		st.note(func(s *SyncState) { s.Import.Examined++ })
+	}
+	ok := st.admitted(date)
+	if ok && date.Before(st.box.ConnectedAt.Add(-ConnectMargin)) && !reset && !st.historyOpen() {
+		ok = false
+	}
+	if !ok && !resumed {
+		st.note(func(s *SyncState) { s.Import.Skipped++ })
+	}
+	return ok
+}
+
+// imapReset is a folder's reset (a changed UIDVALIDITY): a new cursor for
+// the new epoch, whose enumeration lists it whole under the admission rule,
+// and a reconciliation of the claims, grouped by the epoch sealed in each,
+// so the old epoch's copies go on its greater UIDVALIDITY (T36).
+func (st *step) imapReset(fe *foldEntry) error {
+	scope := providers.Scope{Kind: contracts.MailboxIMAP, Folder: fe.c.Name}
+	base, err := st.src.Baseline(st.ctx, scope)
+	if err != nil {
+		return err
+	}
+	// The reconciliation of the old epoch is written before the new epoch
+	// is: a cut between the two finds the old epoch in fold# and resets
+	// again, never a new epoch whose old one nothing reconciles (F3).
+	st.mu.Lock()
+	st.beginResync(st.e.now())
+	st.sync.Resync = &Resync{StartedAt: st.e.now()}
+	st.mu.Unlock()
+	st.ps.outcome = providers.OutcomeReset
+	if err := st.writeSync(); err != nil {
+		return err
+	}
+	fe.c = &FolderCursor{V: 1, Name: fe.c.Name, UIDValidity: base.UIDValidity, BaselineUIDNext: base.UIDNext, UIDNext: base.UIDNext, HighestModSeq: base.ModSeq, BackfillDone: base.UIDNext <= 1, Reset: true}
+	return st.writeFold(fe)
+}
+
+// imapPresence is a folder's presence check (ADR 0042, "Presence", at most
+// hourly): its claims listed by their scope (the folder and its
+// UIDVALIDITY), then UID SEARCH of their UIDs; a UID absent from a search
+// completed with its tagged OK under that UIDVALIDITY was expunged, and its
+// copy goes (IMAP's evidence cannot be reversed, so its deletion commits
+// deleting at the version read). A failed or cut search is evidence for
+// nothing.
+func (st *step) imapPresence(fe *foldEntry) (done, effected bool, err error) {
+	prefix := providers.IMAPScope(fe.c.Name, fe.c.UIDValidity)
+	// A pass cut by time resumes after the last page it decided (F9).
+	after := fe.c.PresenceAfter
+	for {
+		if !st.mayStart() {
+			return false, effected, nil
+		}
+		page, err := st.e.cfg.Importer.List(st.ctx, st.box, prefix, after, ClaimPage)
+		if err != nil {
+			return false, effected, err
+		}
+		var stored []mailboxes.ProviderClaim
+		for _, c := range page {
+			if c.State == mailboxes.ClaimStored && !c.Deleted {
+				stored = append(stored, c)
+			}
+		}
+		if err := st.settleClaims(page); err != nil {
+			return false, effected, err
+		}
+		if len(stored) > 0 {
+			gone, err := st.imapAbsent(fe.c.Name, stored)
+			if err != nil {
+				return false, effected, err
+			}
+			effected = effected || gone > 0
+		}
+		if len(page) < ClaimPage {
+			fe.c.PresenceCheckedAt, fe.c.PresenceAfter = st.e.now(), ""
+			fe.dirty = true
+			return true, effected, nil
+		}
+		after = page[len(page)-1].Key
+		fe.c.PresenceAfter = after
+		fe.dirty = true
+	}
+}
+
+// settleClaims decides the claims a pass over a folder finds with an effect
+// in flight: a deleting one older than ClaimStale is finished, a checking
+// or importing one older than ClaimStale taken over and decided on this
+// step's own reading; a younger one is left to its worker. No unit names
+// them, so without this a deletion stopped after its commit would leave
+// its copy readable.
+func (st *step) settleClaims(cs []mailboxes.ProviderClaim) error {
+	for _, c := range cs {
+		if err := st.finishPersons(&c); err != nil {
+			// Owed: the pass that listed it runs again.
+			return err
+		}
+		if c.State == mailboxes.ClaimStored || !claimHeld(&c) {
+			continue
+		}
+		if !st.mayStart() {
+			return nil
+		}
+		w := &work{o: c.Occurrence, op: opCheck, pass: passUnit}
+		if err := st.one(w); err != nil && !errors.Is(err, errWait) {
+			return err
+		}
+	}
+	return nil
+}
+
+// imapAbsent asks the server about stored claims of one folder and deletes
+// the copies its evidence proves gone, each at the version read.
+func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int, error) {
+	occs := make([]providers.Occurrence, len(claims))
+	for i := range claims {
+		occs[i] = claims[i].Occurrence
+	}
+	if err := st.alive(); err != nil {
+		return 0, err
+	}
+	evs, err := st.src.Evidence(st.ctx, providers.Scope{Kind: contracts.MailboxIMAP, Folder: folder}, occs)
+	if err != nil {
+		return 0, err
+	}
+	if len(evs) != len(claims) {
+		return 0, providers.ErrInvalid
+	}
+	n := 0
+	for i := range claims {
+		if evs[i].Occurrence != occs[i] || !st.gone(evs[i]) {
+			continue
+		}
+		c := claims[i]
+		err := st.e.cfg.Importer.Transit(st.ctx, st.box, &c, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting, CheckedAt: st.e.now()})
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) || errors.Is(err, mailboxes.ErrClaimTooOld) || errors.Is(err, mailboxes.ErrTransition) {
+			// Another write came first, or the person deleted the copy:
+			// read afresh by the next pass.
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		if err := st.e.cfg.Importer.Finish(st.ctx, st.box, &c); err != nil {
+			return n, err
+		}
+		st.e.count("deleted")
+		n++
+	}
+	return n, nil
+}
+
+// imapMissing is a folder missing from this step's LIST (G5): a complete
+// LIST marks it missing_since; missing again from a complete LIST at least
+// MissingFor later makes its claims candidates, decided by EXAMINE of their
+// exact folder and UIDVALIDITY (a greater UIDVALIDITY or NONEXISTENT proves
+// the epoch gone; anything else is no evidence). Neither LIST nor the
+// stored time is evidence. Once it holds no claim, its fold# and then its
+// entry go.
+func (st *step) imapMissing(fe *foldEntry, f FolderState) (done, effected bool, err error) {
+	if !st.list.Complete {
+		return true, false, nil
+	}
+	now := st.e.now()
+	if fe.c.MissingSince.IsZero() {
+		fe.c.MissingSince = now
+		fe.dirty = true
+		return true, false, nil
+	}
+	if now.Sub(fe.c.MissingSince) < MissingFor {
+		return true, false, nil
+	}
+	// The walk of the folder's claims goes on from where it stopped, a
+	// page a visit; the folder goes only once a whole walk met no held
+	// claim (F9).
+	prefix := providers.IMAPScope(fe.c.Name, fe.c.UIDValidity)
+	from := fe.c.MissingAfter
+	page, err := st.e.cfg.Importer.List(st.ctx, st.box, prefix, from, ClaimPage)
+	if err != nil {
+		return false, false, err
+	}
+	var held []mailboxes.ProviderClaim
+	for _, c := range page {
+		if claimHeld(&c) {
+			held = append(held, c)
+		}
+	}
+	walked := len(page) < ClaimPage
+	sawHeld := fe.c.MissingHeld || len(held) > 0
+	if walked {
+		fe.c.MissingAfter, fe.c.MissingHeld = "", false
+	} else {
+		fe.c.MissingAfter, fe.c.MissingHeld = page[len(page)-1].Key, sawHeld
+	}
+	fe.dirty = true
+	if walked && !sawHeld {
+		if err := st.deleteFold(fe); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				return true, false, nil
+			}
+			return false, false, err
+		}
+		delete(st.ps.foldKeys, f.Folder)
+		st.removeFolder(f.Folder)
+		return true, true, nil
+	}
+	if err := st.settleClaims(held); err != nil {
+		return false, false, err
+	}
+	var stored []mailboxes.ProviderClaim
+	for _, c := range held {
+		if c.State == mailboxes.ClaimStored && !c.Deleted {
+			stored = append(stored, c)
+		}
+	}
+	if len(stored) == 0 || !st.mayStart() {
+		return walked, !walked, nil
+	}
+	n, err := st.imapAbsent(fe.c.Name, stored)
+	return walked, n > 0 || !walked, err
+}
+
+// imapBackfillsDone says every included folder with a cursor has listed its
+// history (or a bound stopped it).
+func (st *step) imapBackfillsDone() (bool, error) {
+	st.mu.Lock()
+	phase := st.sync.Phase
+	stopped := st.sync.Import.StoppedWhy != ""
+	st.mu.Unlock()
+	if phase == PhaseSyncing {
+		return true, nil
+	}
+	// A bound ends the history import, but never a reset's enumeration,
+	// which admits the new epoch's mail dated after connecting too.
+	if stopped && phase != PhaseResyncing {
+		return true, nil
+	}
+	for _, f := range st.cursored() {
+		if !f.Included {
+			continue
+		}
+		fe, err := st.readFold(f.Folder)
+		if err != nil {
+			return false, err
+		}
+		if fe.c != nil && !fe.c.BackfillDone {
+			return false, nil
+		}
+	}
+	return true, nil
+}

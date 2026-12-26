@@ -235,6 +235,9 @@ type Folder struct {
 	// included: a descendant of an excluded folder is excluded, a Graph
 	// folder whose ancestry is not complete is ClassUnknown.
 	Class Class
+	// Top says the root's listing gave this Graph folder: its Parent is the
+	// mailbox's root.
+	Top bool
 }
 
 // FolderList is a step's folder discovery: Graph's mailFolders and
@@ -247,6 +250,46 @@ type FolderList struct {
 	// Folders not listed are not imported, and nothing is deleted because
 	// its folder was not listed (partial_folders).
 	Complete bool
+}
+
+// FolderWalker is a Source whose folder discovery can span steps (Graph;
+// the review of #310, F11): a mailbox of many folders needs more listing
+// requests than one step may send, so the engine walks the listings a share
+// of a step at a time, keeps the walk in its memory, classifies with the
+// last walk done and this step's well-known lookups, and reads the place of
+// every parent it uses fresh in that step (Parent).
+type FolderWalker interface {
+	// Walk reads w's listings from where it stopped, at most max requests:
+	// w.Done once every listing ran, w.Complete false when one stopped
+	// short or a bound passed (as FolderList.Complete). A refused grant,
+	// throttling or the context's end fail it, and w resumes at the
+	// request that failed.
+	Walk(ctx context.Context, w *FolderWalk, max int) error
+	// Listing is the FolderList of a done walk, every folder classified
+	// with this call's well-known lookups (GraphExcludedWellKnown).
+	Listing(ctx context.Context, w *FolderWalk) (FolderList, error)
+	// Parent reads one folder's parent now: ErrNotFound when it is gone.
+	Parent(ctx context.Context, id string) (string, error)
+}
+
+// FolderWalk is a discovery in progress: Done and Complete the engine's to
+// read; State the adapter's own, opaque.
+type FolderWalk struct {
+	Done, Complete bool
+	// Requests is how many requests the walk has sent.
+	Requests int
+	State    any
+}
+
+// Root is the parent of the root's listing's folders, as the walk read
+// it; empty when none was listed.
+func (l FolderList) Root() string {
+	for _, f := range l.Folders {
+		if f.Top {
+			return f.Parent
+		}
+	}
+	return ""
 }
 
 // ClassOf is where the listing puts the folder with id: ClassUnknown for an

@@ -1,0 +1,10 @@
+To: ada@example.com
+Subject: A Gmail mailbox was disconnected from your Permaily account
+
+A Gmail mailbox was disconnected from your Permaily account. Its copies are being deleted.
+
+Permaily deleted its access. To remove Permaily from your Google account too, open myaccount.google.com/permissions.
+
+    When: 12 November 2026, 09:30 UTC
+
+If this wasn't you, sign in at app.permaily.com, sign out the devices you don't know, and write to support@permaily.com.

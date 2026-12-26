@@ -204,6 +204,21 @@ type UnitStart struct {
 	StartedAt time.Time `json:"started_at"`
 }
 
+// UnitCount is one unit's counted changes: its nonce, and a bit per change
+// (by its place in the unit) whose count the state holds.
+type UnitCount struct {
+	Nonce string `json:"nonce"`
+	Bits  string `json:"bits"`
+}
+
+// CountedUnits and CountedChanges bound Counted: a change past the first
+// CountedChanges of its unit, or of a unit older than the last
+// CountedUnits, is counted by its own step only.
+const (
+	CountedUnits   = 8
+	CountedChanges = 1024
+)
+
 // Resync is a reset's own enumeration (ADR 0042, "Resets"): its baseline,
 // the page it resumes from, and when it began.
 type Resync struct {
@@ -346,6 +361,17 @@ type SyncState struct {
 	TooComplex     int  `json:"too_complex,omitempty"`
 	PartialFolders bool `json:"partial_folders,omitempty"`
 	CaughtUp       bool `json:"caught_up,omitempty"`
+	// Counted are, for the last CountedUnits units with effects, which of
+	// their changes' counts this state holds (a bit per change, hex): a
+	// replay of a unit whose earlier step's write was lost counts again,
+	// from its claim, what that write held, once (the review of #310, F6).
+	Counted []UnitCount `json:"counted,omitempty"`
+	// Rebuild says the state was made again after it was lost (G4) and
+	// its reset is still owed: written in the same write as the state made
+	// again (Gmail's new baseline in it), cleared only by the write that
+	// starts the reset, so a cut between the two never loses the reset
+	// (the review of #310, F3).
+	Rebuild bool `json:"rebuild,omitempty"`
 }
 
 // FolderCursor is a folder's cursor entry (KeyFold + its HMAC), sealed
@@ -379,9 +405,25 @@ type FolderCursor struct {
 	// epoch whole under the same admission rule, which an unfinished
 	// backfill of the old epoch is part of. Graph's backfill is the
 	// folder's first round (Backfill below), done once Complete.
-	Backlog      uint32     `json:"backlog,omitempty"`
-	BackfillDone bool       `json:"backfill_done,omitempty"`
-	Unit         *UnitStart `json:"unit,omitempty"`
+	Backlog      uint32 `json:"backlog,omitempty"`
+	BackfillDone bool   `json:"backfill_done,omitempty"`
+	// Reset says the epoch's enumeration is a reset's: it copies again
+	// what the reset's reconciliation deletes, admitted by date alone,
+	// never stopped by the history bounds (T36).
+	Reset bool       `json:"reset,omitempty"`
+	Unit  *UnitStart `json:"unit,omitempty"`
+	// PresenceAfter is where an IMAP presence pass cut by time resumes,
+	// and MissingAfter a vanished folder's walk of its claims, MissingHeld
+	// whether that walk has met a held claim: a folder is dropped only
+	// after a whole walk met none (F9).
+	PresenceAfter string `json:"presence_after,omitempty"`
+	MissingAfter  string `json:"missing_after,omitempty"`
+	MissingHeld   bool   `json:"missing_held,omitempty"`
+	// GoneIn is, on a Graph folder marked gone, the nonce of the
+	// reconciliation the mark was written for: a marked folder whose
+	// reconciliation is not the one running (a cut between the mark and
+	// the write that starts it) starts it again (F3).
+	GoneIn string `json:"gone_in,omitempty"`
 }
 
 // Complete says a Graph cursor holds a completed round of folder: a delta
@@ -419,6 +461,9 @@ type Schedule struct {
 	Failures     int                   `json:"failures,omitempty"`
 	LastOK       time.Time             `json:"last_ok,omitzero"`
 	LastOutcome  providers.Outcome     `json:"last_outcome,omitempty"`
+	// Streak is how many polls in a row ended with LastOutcome: the
+	// thresholds of three count one outcome, never a mix (F14).
+	Streak int `json:"streak,omitempty"`
 }
 
 // hexOf says v is lowercase hex of n bytes.
@@ -478,6 +523,11 @@ func (s *SyncState) Check() error {
 	if s.Resync != nil {
 		ok = ok && !s.Resync.StartedAt.IsZero()
 	}
+	ok = ok && len(s.Counted) <= CountedUnits
+	for _, u := range s.Counted {
+		b, err := hex.DecodeString(u.Bits)
+		ok = ok && hexOf(u.Nonce, 16) && err == nil && len(b) <= CountedChanges/8 && hex.EncodeToString(b) == u.Bits
+	}
 	seen := map[string]bool{}
 	for _, f := range s.Folders {
 		ok = ok && hexOf(f.Folder, FolderHMACBytes) && !seen[f.Folder] && (!f.Live || f.Cursor)
@@ -499,10 +549,13 @@ func (c *FolderCursor) Check() error {
 	if graph {
 		ok = ok && (providers.Position{Link: c.Delta}).Check(contracts.MailboxOutlook) == nil &&
 			(providers.Position{Link: c.Backfill}).Check(contracts.MailboxOutlook) == nil &&
-			(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: c.FolderID}).Check() == nil && !c.BackfillDone
+			(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: c.FolderID}).Check() == nil && !c.BackfillDone && !c.Reset &&
+			(c.GoneIn == "" || (c.Role == "gone" && hexOf(c.GoneIn, 16))) &&
+			c.PresenceAfter == "" && c.MissingAfter == "" && !c.MissingHeld
 	} else {
 		ok = ok && (providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: c.Name, UIDValidity: c.UIDValidity, UID: 1}).Check() == nil &&
-			c.UIDNext >= c.BaselineUIDNext && c.Backlog <= c.BaselineUIDNext
+			c.UIDNext >= c.BaselineUIDNext && c.Backlog <= c.BaselineUIDNext && c.GoneIn == "" &&
+			keyShape(c.PresenceAfter) && keyShape(c.MissingAfter)
 	}
 	if !ok {
 		return ErrCodec
@@ -520,7 +573,7 @@ func (a *Away) Check() error {
 
 // Check says whether s is a schedule its codec writes.
 func (s *Schedule) Check() error {
-	ok := s.V == 1 && s.Kind.FromProvider() && !s.NextDue.IsZero() && s.Failures >= 0 &&
+	ok := s.V == 1 && s.Kind.FromProvider() && !s.NextDue.IsZero() && s.Failures >= 0 && s.Streak >= 0 &&
 		(s.LastOutcome == "" || slices.Contains(providers.Outcomes, s.LastOutcome))
 	if s.Lease != nil {
 		ok = ok && s.Lease.Holder != "" && len(s.Lease.Holder) <= 64 && !s.Lease.Until.IsZero()

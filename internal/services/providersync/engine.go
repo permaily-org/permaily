@@ -1,0 +1,426 @@
+package providersync
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/envelope"
+	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/notices"
+	"github.com/permaily-org/permaily/internal/store"
+)
+
+// Keys derives a key for one purpose from the root secret (the schedule's
+// seal and the due index's signature).
+type Keys interface {
+	Derive(ctx context.Context, purpose string) ([]byte, error)
+}
+
+// Config is what the engine is given; pull request 9 composes it.
+type Config struct {
+	// Entries keeps the schedule, the due index, and each provider
+	// mailbox's sync, fold# and away# entries (the claims are the
+	// Importer's).
+	Entries store.Entries
+	Keys    Keys
+	// Importer and Grants are the mailboxes service's (Service.Importer(),
+	// *Service): the step's strict reads, the claims and their effects, the
+	// grant.
+	Importer mailboxes.Importer
+	Grants   mailboxes.GrantStore
+	// Adapters reach each kind's provider; a kind without one is polled
+	// as provider_off.
+	Adapters map[contracts.MailboxKind]providers.Adapter
+	// Tokens refreshes a Gmail or Outlook grant's access token.
+	Tokens providers.Tokens
+	// Notices queues "Permaily can't read one of your mailboxes" (ADR
+	// 0042, "Notices by mail"); nil queues nothing.
+	Notices notices.Queue
+	// IMAPHosts is the image's closed list: an IMAP mailbox whose host is
+	// not on it is provider_off, and each host's failure domain bounds the
+	// sessions to it.
+	IMAPHosts []providers.IMAPHost
+	// Ready says whether a kind's operator secret is installed and matches
+	// the image (Google's for Gmail; Microsoft's for Outlook): a kind not
+	// ready is provider_off, polled for nothing. Nil: every kind is.
+	Ready func(contracts.MailboxKind) bool
+	// Reader is the inbox's reader on the same storage: it finishes a
+	// person's delete whose claim was written Deleted and whose copy is
+	// still there (an answer lost after the claim's write). Nil finishes
+	// none.
+	Reader inbox.Reader
+	// Index lists mailbox identifiers from ADR 0026's index after after,
+	// at most limit, in order: the repair's walk.
+	Index func(ctx context.Context, after string, limit int) ([]string, error)
+	// Pool is the memory pool; New makes one when nil.
+	Pool *Pool
+	// Clock is the engine's time; SystemClock when nil.
+	Clock Clock
+	// Log takes counts and fixed kinds only: never an identifier, an
+	// address, a folder, a subject or a token.
+	Log *slog.Logger
+}
+
+// ErrConfig is a Config missing what the engine needs.
+var ErrConfig = errors.New("providersync: the engine's configuration is incomplete")
+
+// Engine is the poller (ADR 0042, "Sync"). It implements mailboxes.Scheduler
+// and mailboxes.SyncViewer; Run is its passes, its deep pass and its repair.
+type Engine struct {
+	cfg     Config
+	clock   Clock
+	log     *slog.Logger
+	name    string
+	started time.Time
+	budgets *budgets
+	pool    *Pool
+
+	keyMu    sync.Mutex
+	schedKey []byte
+	dueKey   []byte
+
+	mu sync.Mutex
+	// What admission holds (due.go), and what this enclave knows of each
+	// mailbox (its account, learned at its first poll).
+	ready    *admission
+	accounts map[string]string
+	short    scanPos
+	deep     scanPos
+	tokens   map[string]heldToken
+	counts   map[string]int64
+	// limits are the page sizes asked of a scope after one past its bound;
+	// unreadable the reads in a row of one message that came back outside
+	// their shape (in memory only, keyed by an HMAC-free composite never
+	// logged).
+	limits     map[string]int
+	unreadable map[string]int
+	// personDone are the claims the person deleted whose copy this
+	// enclave found gone (or deleted): looked at once.
+	personDone map[string]bool
+	// walks are the Graph mailboxes' walks of their folders (F11).
+	walks map[string]*graphWalks
+	work  sync.WaitGroup
+}
+
+// heldToken is an access token held in memory, never written anywhere.
+type heldToken struct {
+	token   providers.Secret
+	expires time.Time
+}
+
+var (
+	_ mailboxes.Scheduler  = (*Engine)(nil)
+	_ mailboxes.SyncViewer = (*Engine)(nil)
+)
+
+// New is the engine over cfg.
+func New(cfg Config) (*Engine, error) {
+	if cfg.Entries == nil || cfg.Keys == nil || cfg.Importer == nil || cfg.Grants == nil {
+		return nil, ErrConfig
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = SystemClock{}
+	}
+	if cfg.Log == nil {
+		cfg.Log = slog.New(slog.DiscardHandler)
+	}
+	if cfg.Pool == nil {
+		cfg.Pool = NewPool(cfg.Clock)
+	}
+	now := cfg.Clock.Now().UTC()
+	return &Engine{
+		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
+		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
+		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{},
+	}, nil
+}
+
+func (e *Engine) now() time.Time { return e.clock.Now().UTC() }
+
+// Pool is the engine's memory pool, which the egress's connections and the
+// connect routes reserve from too (pull request 9).
+func (e *Engine) Pool() *Pool { return e.pool }
+
+// random is n random bytes in hex (crypto/rand, which never fails).
+func random(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// count adds one to a fixed kind of the hourly log line.
+func (e *Engine) count(kind string) {
+	e.mu.Lock()
+	e.counts[kind]++
+	e.mu.Unlock()
+}
+
+// Counts are the fixed kinds counted since the engine started (the hourly
+// log line's).
+func (e *Engine) Counts() map[string]int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make(map[string]int64, len(e.counts))
+	for k, v := range e.counts {
+		out[k] = v
+	}
+	return out
+}
+
+// keys derives the schedule's sealing key and the due index's signing key
+// once.
+func (e *Engine) keys(ctx context.Context) (sched, due []byte, err error) {
+	e.keyMu.Lock()
+	defer e.keyMu.Unlock()
+	if e.schedKey == nil {
+		s, err := e.cfg.Keys.Derive(ctx, PurposeSchedule)
+		if err != nil {
+			return nil, nil, err
+		}
+		d, err := e.cfg.Keys.Derive(ctx, purposeDue)
+		if err != nil {
+			return nil, nil, err
+		}
+		e.schedKey, e.dueKey = s, d
+	}
+	return e.schedKey, e.dueKey, nil
+}
+
+// purposeDue signs a due minute's entry, which holds nothing but its key.
+const purposeDue = "providers-due"
+
+// ---- the schedule and the due index ----
+
+type schedEntry struct {
+	s *Schedule
+	e *store.Entry
+}
+
+func scheduleAAD(partition, key string) []byte { return envelope.AAD(PurposeSchedule, partition, key) }
+
+// readSchedule reads a mailbox's schedule entry: store.ErrNotFound when
+// there is none, ErrCodec when it does not open.
+func (e *Engine) readSchedule(ctx context.Context, mailbox string) (*schedEntry, error) {
+	key, _, err := e.keys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ent, err := e.cfg.Entries.GetEntry(ctx, SchedulePartition(mailbox), mailbox)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := envelope.OpenText(key, ent.Value, scheduleAAD(ent.Partition, ent.Key))
+	if err != nil {
+		return nil, ErrCodec
+	}
+	s, err := UnmarshalSchedule(plain)
+	if err != nil {
+		return nil, err
+	}
+	return &schedEntry{s: s, e: ent}, nil
+}
+
+// putSchedule writes s at the version of ent (0 and nil: a new entry).
+func (e *Engine) putSchedule(ctx context.Context, mailbox string, s *Schedule, version uint64) (*store.Entry, error) {
+	key, _, err := e.keys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := MarshalSchedule(s)
+	if err != nil {
+		return nil, err
+	}
+	p := SchedulePartition(mailbox)
+	sealed, err := envelope.SealText(key, plain, scheduleAAD(p, mailbox))
+	if err != nil {
+		return nil, err
+	}
+	ent := &store.Entry{Partition: p, Key: mailbox, Value: sealed, Version: version, UpdatedAt: e.now()}
+	if err := e.cfg.Entries.PutEntry(ctx, ent); err != nil {
+		return nil, err
+	}
+	return ent, nil
+}
+
+func dueAAD(partition, key string) []byte { return envelope.AAD(purposeDue, partition, key) }
+
+// putDue writes a due minute for mailbox, signed and holding nothing but
+// its key; one there already is as good.
+func (e *Engine) putDue(ctx context.Context, mailbox string, at time.Time) error {
+	_, key, err := e.keys(ctx)
+	if err != nil {
+		return err
+	}
+	p := DuePartition(at)
+	sealed, err := envelope.SealText(key, nil, dueAAD(p, mailbox))
+	if err != nil {
+		return err
+	}
+	minute := at.UTC().Truncate(time.Minute)
+	err = e.cfg.Entries.PutEntry(ctx, &store.Entry{Partition: p, Key: mailbox, Value: sealed, ExpiresAt: minute.Add(DueLife), UpdatedAt: e.now()})
+	if errors.Is(err, store.ErrExists) {
+		return nil
+	}
+	return err
+}
+
+// dueOpens says whether a due entry was written by this deployment for its
+// partition and key.
+func (e *Engine) dueOpens(ctx context.Context, ent *store.Entry) bool {
+	_, key, err := e.keys(ctx)
+	if err != nil {
+		return false
+	}
+	_, err = envelope.OpenText(key, ent.Value, dueAAD(ent.Partition, ent.Key))
+	return err == nil
+}
+
+// Schedule implements mailboxes.Scheduler: the mailbox's schedule entry,
+// due now, and a due minute of now, when it has none.
+func (e *Engine) Schedule(ctx context.Context, mailbox string, kind contracts.MailboxKind) error {
+	if !kind.FromProvider() || !validMailbox(mailbox) {
+		return providers.ErrInvalid
+	}
+	now := e.now()
+	_, err := e.putSchedule(ctx, mailbox, &Schedule{V: 1, Kind: kind, NextDue: now}, 0)
+	if errors.Is(err, store.ErrExists) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return e.putDue(ctx, mailbox, now)
+}
+
+// Unschedule implements mailboxes.Scheduler: the schedule entry deleted;
+// its due minutes expire (one found later is dropped as it is read).
+func (e *Engine) Unschedule(ctx context.Context, mailbox string) error {
+	err := e.cfg.Entries.DeleteEntry(ctx, SchedulePartition(mailbox), mailbox)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// validMailbox is a mailbox identifier's shape: "mbx_" and 26 base32
+// characters.
+func validMailbox(id string) bool {
+	if len(id) != 30 || id[:4] != "mbx_" {
+		return false
+	}
+	for _, c := range id[4:] {
+		if (c < 'a' || c > 'z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
+}
+
+// kindReady says whether this enclave reads kind now: an adapter for it and
+// its operator secret installed.
+func (e *Engine) kindReady(kind contracts.MailboxKind) bool {
+	if _, ok := e.cfg.Adapters[kind]; !ok {
+		return false
+	}
+	return e.cfg.Ready == nil || e.cfg.Ready(kind)
+}
+
+// imapHost is the closed list's entry for an IMAP host's identifier.
+func (e *Engine) imapHost(id string) (providers.IMAPHost, bool) {
+	for _, h := range e.cfg.IMAPHosts {
+		if h.ID == id {
+			return h, true
+		}
+	}
+	return providers.IMAPHost{}, false
+}
+
+// Run runs the passes over the due index every passEvery, the deep pass
+// and the repair hourly, until ctx ends, then waits for the polls in
+// flight.
+func (e *Engine) Run(ctx context.Context) {
+	defer e.work.Wait()
+	var lastDeep, lastRepair time.Time
+	for ctx.Err() == nil {
+		now := e.now()
+		deep := now.Sub(lastDeep) >= DeepEvery
+		if deep {
+			lastDeep = now
+		}
+		e.Pass(ctx, deep)
+		if now.Sub(lastRepair) >= RepairEvery {
+			lastRepair = now
+			e.Repair(ctx)
+			e.logCounts()
+		}
+		if e.clock.Sleep(ctx, passEvery) != nil {
+			return
+		}
+	}
+}
+
+// passEvery is how often a pass reads the due index.
+const passEvery = 15 * time.Second
+
+// logCounts writes the hourly line: counts by fixed kind, nothing else.
+func (e *Engine) logCounts() {
+	counts := e.Counts()
+	attrs := []any{}
+	for _, k := range slices.Sorted(maps.Keys(counts)) {
+		attrs = append(attrs, k, counts[k])
+	}
+	e.log.Info("providersync", attrs...)
+}
+
+// readFailed counts one more read of o in mailbox that came back outside
+// its shape, and answers how many in a row.
+func (e *Engine) readFailed(mailbox string, o providers.Occurrence) int {
+	k := mailbox + "\x00" + string(o.Kind) + "\x00" + o.Scope() + "\x00" + o.Identifier()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.unreadable[k]; !ok && len(e.unreadable) >= memoMax {
+		e.unreadable = map[string]int{}
+		e.counts["memo_forgotten"]++
+	}
+	e.unreadable[k]++
+	return e.unreadable[k]
+}
+
+// memoMax bounds each of the engine's memories of single messages (its
+// failed reads, a person's delete found finished): past it the memory is
+// forgotten whole and counted (F16). Forgetting costs at most a message's
+// wait of RawTriesMax reads more, or one store read more.
+const memoMax = 4096
+
+// rememberPerson remembers that the person's delete of the claim at k
+// needs nothing more in this enclave.
+func (e *Engine) rememberPerson(k string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.personDone[k] && len(e.personDone) >= memoMax {
+		e.personDone = map[string]bool{}
+		e.counts["memo_forgotten"]++
+	}
+	e.personDone[k] = true
+}
+
+// readOK forgets the failed reads of o.
+func (e *Engine) readOK(mailbox string, o providers.Occurrence) {
+	k := mailbox + "\x00" + string(o.Kind) + "\x00" + o.Scope() + "\x00" + o.Identifier()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.unreadable, k)
+}
+
+// Wait waits for every poll this engine started.
+func (e *Engine) Wait() { e.work.Wait() }

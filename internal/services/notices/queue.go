@@ -50,6 +50,13 @@ type Config struct {
 	// Log takes the kind and the outcome of what the queue does, never an
 	// account, a key, an address or an error's words.
 	Log *slog.Logger
+	// Current says, right before a notice of KindMailboxNeedsReauth is
+	// delivered, whether what it tells still holds: the mailbox's grant
+	// still broken by the same break (providersync's, ADR 0042, "Notices
+	// by mail"). False: the notice is skipped, never sent. An error: tried
+	// again, as a delivery that failed. Nil: such a notice is refused,
+	// never sent unchecked.
+	Current func(ctx context.Context, n Notice) (bool, error)
 }
 
 // ErrConfig is a Config missing what the queue needs.
@@ -424,7 +431,10 @@ func (s *Service) attempt(ctx context.Context, key []byte, k string, force bool)
 		s.failed("lease")
 		return // the lease ends, and the next attempt reads it again
 	}
-	err = s.cfg.Deliverer.Deliver(actx, d.Notice)
+	err = s.current(actx, d.Notice)
+	if err == nil {
+		err = s.cfg.Deliverer.Deliver(actx, d.Notice)
+	}
 	cancel()
 	now = s.now()
 	switch {
@@ -446,6 +456,26 @@ func (s *Service) attempt(ctx context.Context, key []byte, k string, force bool)
 			s.failed("write")
 		}
 	}
+}
+
+// current is the send-time check of a kind that has one: ErrSkip when what
+// the notice tells no longer holds, ErrInvalid when there is no check to
+// make, nil otherwise and for every other kind.
+func (s *Service) current(ctx context.Context, n Notice) error {
+	if n.Kind != KindMailboxNeedsReauth {
+		return nil
+	}
+	if s.cfg.Current == nil {
+		return ErrInvalid
+	}
+	still, err := s.cfg.Current(ctx, n)
+	switch {
+	case err != nil:
+		return err
+	case !still:
+		return ErrSkip
+	}
+	return nil
 }
 
 // finish marks a notice, then deletes its entry at the version written. A

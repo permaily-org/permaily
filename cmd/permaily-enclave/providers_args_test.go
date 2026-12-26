@@ -200,7 +200,6 @@ func TestT169MalformedProvidersFailTheBuildsTest(t *testing.T) {
 		}
 	}
 	for name, args := range map[string][]string{
-		"open":                  {"-providers-open=true", "-providers-uses", closed, "-providers-google-client-id", "g", "-providers-determination", `[{"date":"2027-01-15","sha256":"` + strings.Repeat("0", 64) + `"}]`},
 		"outlook open":          {"-providers-outlook-open=true", "-providers-uses", closed},
 		"a use open":            {"-providers-uses", strings.Replace(closed, `"model":false`, `"model":true`, 1)},
 		"a kind missing":        {"-providers-uses", `{"gmail":{"dkim":false,"model":false,"vendors":false}}`},
@@ -218,7 +217,9 @@ func TestT169MalformedProvidersFailTheBuildsTest(t *testing.T) {
 			t.Errorf("%s: started: %v %s", name, err, logs.String())
 		}
 	}
-	if cfg, _ := parseImage([]string{"-providers-open=true", "-providers-uses", closed, "-providers-google-client-id", "g", "-providers-determination", `[{"date":"2027-01-15","sha256":"` + strings.Repeat("0", 64) + `"}]`}); !errors.Is(providersStartable(cfg.providers, providers.Production), errNoProviderSync) {
-		t.Error("an open image allowed by ADR 0042 is refused as not dormant")
+	// An open image ADR 0042 allows passes the start check, now that the
+	// engine is composed (pull request 9).
+	if cfg, _ := parseImage([]string{"-providers-open=true", "-providers-uses", closed, "-providers-google-client-id", "g", "-providers-determination", `[{"date":"2027-01-15","sha256":"` + strings.Repeat("0", 64) + `"}]`}); providersStartable(cfg.providers, providers.Production) != nil {
+		t.Error("an open image allowed by ADR 0042 is refused at the start")
 	}
 }

@@ -240,7 +240,7 @@ func (s *Service) makeProvider(ctx context.Context, c Caller, id string, n NewPr
 	// Published. ADR 0026's settings, index entry and notice.
 	errSettings := s.writeSettings(ctx, id, dk.Plaintext, 0, contracts.MailboxRetentionDefault, n.Label)
 	errIndex := s.putSigned(ctx, indexPartition, id, indexDoc{Account: c.Account})
-	s.notify(ctx, c.Account, NoticeAdded, connected)
+	s.notify(ctx, c.Account, AddedNotice(n.Kind), connected)
 	// The grant and the schedule, under IngestDeadline from a strict read of
 	// the record and of the list made after the commit (G11).
 	errGrant := s.firstGrant(ctx, id, g)
@@ -507,9 +507,9 @@ func (s *Service) inStep(ctx context.Context, b ProviderBox) error {
 // key was computed from, or that is not a provider's.
 var errNotProviderClaim = errors.New("mailboxes: a claim that is not this occurrence's")
 
-// errMarkLost is a provider mark that met another version: nothing is
+// ErrMarkLost is a provider mark that met another version: nothing is
 // written, and the unit is taken again (I6).
-var errMarkLost = errors.New("mailboxes: the claim changed before its mark")
+var ErrMarkLost = errors.New("mailboxes: the claim changed before its mark")
 
 func (s *Service) claimKey(b ProviderBox, o providers.Occurrence) (string, error) {
 	if err := o.Check(); err != nil || o.Kind != b.Kind {
@@ -871,7 +871,7 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 	next := *c
 	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimStored, "", m.CheckedIn, ""
 	if err := s.putClaim(ctx, b, &next, c.Version, s.now()); errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
-		return errMarkLost
+		return ErrMarkLost
 	} else if err != nil {
 		return err
 	}
@@ -890,6 +890,14 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 // readable item. Finish's failure is the answer: the claim is deleting, its
 // finish owed to whoever finds it stale.
 func (s importer) notStored(ctx context.Context, b ProviderBox, c *ProviderClaim, why, nonce string) error {
+	if c.Acquired == AcquiredStale {
+		// A bound is no evidence the message is gone: an earlier writer's
+		// published copy stands (F1).
+		kept, err := s.Keep(ctx, b, c, nonce)
+		if err != nil || kept {
+			return err
+		}
+	}
 	w, err := c.Rejection(ClaimExcluded, why)
 	if err != nil {
 		return err
@@ -953,6 +961,47 @@ func (s *Service) importAuth(ctx context.Context, kind contracts.MailboxKind, ra
 		return nil, true
 	}
 	return auth, false
+}
+
+// Keep implements Importer.
+func (s importer) Keep(ctx context.Context, b ProviderBox, c *ProviderClaim, checkedIn string) (bool, error) {
+	if c.State != ClaimImporting || c.Acquired != AcquiredStale || c.Occurrence.Kind != b.Kind || c.Deleted {
+		return false, ErrTransition
+	}
+	if err := s.nearExpiry(claimExpiry(c)); err != nil {
+		return false, err
+	}
+	// The item is the last part Store writes: there, the copy was
+	// published whole. A deletion mark (a finish or the person's delete
+	// under way) leaves it to that deletion.
+	history, err := s.reader.History(ctx, b.Box, c.Message)
+	if errors.Is(err, contracts.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	gone, err := s.writer.Gone(ctx, b.Box, c.Message)
+	if err != nil || gone {
+		return false, err
+	}
+	// The mark, within the step's deadline, at the version of the
+	// takeover; no fallback (I6).
+	if err := s.inStep(ctx, b); err != nil {
+		return false, err
+	}
+	next := *c
+	next.State, next.ExcludedWhy, next.CheckedAt, next.CheckedIn, next.ReconciledIn = ClaimStored, "", s.now(), checkedIn, ""
+	if err := s.putClaim(ctx, b, &next, c.Version, s.now()); errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+		return false, ErrMarkLost
+	} else if err != nil {
+		return false, err
+	}
+	*c = next
+	if s.cfg.Arrivals != nil && !history {
+		s.cfg.Arrivals.Arrived(b.Box.MailboxID, c.ReceivedAt)
+	}
+	return true, nil
 }
 
 // Finish implements Importer.

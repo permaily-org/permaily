@@ -144,12 +144,50 @@ func TestTheMailboxNoticesAreSamples(t *testing.T) {
 	for _, s := range mailboxSamples() {
 		got[s.name] = true
 	}
-	for _, name := range []string{"mailbox-added", "forwarding-asked", "mailbox-disconnected", "mailbox-paused", "mailbox-resumed"} {
+	names := []string{"mailbox-added", "forwarding-asked", "mailbox-disconnected", "mailbox-paused", "mailbox-resumed",
+		"mailbox-added-gmail", "mailbox-added-outlook", "mailbox-added-imap", "mailbox-disconnected-gmail", "mailbox-disconnected-outlook", "mailbox-disconnected-imap"}
+	for _, name := range names {
 		if !got[name] {
 			t.Errorf("no sample %s", name)
 		}
 	}
-	if len(got) != 5 {
+	if len(got) != len(names) {
 		t.Errorf("samples %v", got)
+	}
+}
+
+// T205 (ADR 0042, the spike): a provider mailbox's notices name its kind in
+// fixed words and nothing of the mailbox; once disconnected, where to
+// remove Permaily's access at the provider, which Permaily does not do:
+// Google's page; for Outlook, Microsoft's two pages and that changing the
+// password doesn't remove it. No notice tells anyone to change a password.
+func TestT205TheProviderMailboxesNotices(t *testing.T) {
+	text := map[string]string{}
+	for _, s := range mailboxSamples() {
+		text[s.name] = s.mail.Text
+	}
+	for name, want := range map[string][]string{
+		"mailbox-added-gmail":          {"A Gmail mailbox was added", "read-only"},
+		"mailbox-added-outlook":        {"An Outlook mailbox was added"},
+		"mailbox-added-imap":           {"An IMAP mailbox was added"},
+		"mailbox-disconnected-gmail":   {"myaccount.google.com/permissions"},
+		"mailbox-disconnected-outlook": {"account.live.com/consent/Manage", "myapps.microsoft.com", "Changing your Microsoft password doesn't remove it."},
+		"mailbox-disconnected-imap":    {"delete the app password"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(text[name], w) {
+				t.Errorf("%s does not say %q:\n%s", name, w, text[name])
+			}
+		}
+		for _, never := range []string{"forward", "address no longer accepts", "change your password", "Change your password"} {
+			if strings.Contains(text[name], never) {
+				t.Errorf("%s says %q", name, never)
+			}
+		}
+	}
+	for _, s := range sampleMails() {
+		if strings.Contains(strings.ToLower(s.mail.Text), "change your password") || strings.Contains(strings.ToLower(s.mail.Text), "change your microsoft password") {
+			t.Errorf("%s tells someone to change a password", s.name)
+		}
 	}
 }

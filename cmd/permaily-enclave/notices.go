@@ -31,6 +31,11 @@ type noticesParts struct {
 type composedNotices struct {
 	svc *notices.Service
 	to  *lateDeliverer
+	// current is the provider engine's check of a broken grant's notice
+	// (notices.Config.Current), given once the engine is made (checkBy):
+	// until then, and in a dormant image that composes none, such a notice
+	// is refused as with no check, never sent unchecked.
+	current atomic.Pointer[func(context.Context, notices.Notice) (bool, error)]
 }
 
 // composeNotices is the queue of the notices about connections (ADR 0041,
@@ -41,11 +46,40 @@ type composedNotices struct {
 // again, as any attempt that cannot send now.
 func composeNotices(n noticesParts) (*composedNotices, error) {
 	to := &lateDeliverer{}
-	svc, err := notices.New(notices.Config{Entries: n.entries, Keys: n.keys, Deliverer: to, Now: n.now, Log: n.log})
+	c := &composedNotices{to: to}
+	svc, err := notices.New(notices.Config{Entries: n.entries, Keys: n.keys, Deliverer: to, Now: n.now, Log: n.log, Current: c.check})
 	if err != nil {
 		return nil, err
 	}
-	return &composedNotices{svc: svc, to: to}, nil
+	c.svc = svc
+	return c, nil
+}
+
+// check is notices.Config.Current: the engine's NoticeCurrent once it is
+// given, else errNoEngine. A dormant image has no engine, yet its queue
+// may read a broken grant's notice an open image queued before a rollback
+// (the code review of #314, 1): refused, it would be deleted while the
+// grant stays noticed, and the person never told of that break. Failing
+// instead, the attempt is tried again on the queue's backoff (a minute,
+// doubling to an hour: about thirty attempts in the notice's day), so the
+// notice waits until an open image's engine checks and sends it, or is
+// dropped unsent at the end of its day; the person then sees the mailbox
+// as needing its connection again in the app, and no mail of that break.
+func (c *composedNotices) check(ctx context.Context, n notices.Notice) (bool, error) {
+	if f := c.current.Load(); f != nil {
+		return (*f)(ctx, n)
+	}
+	return false, errNoEngine
+}
+
+// errNoEngine is the check of a broken grant's notice in an image with no
+// engine: a failure the queue tries again, never a refusal.
+var errNoEngine = errors.New("notices: no provider engine to check a broken grant's notice")
+
+// checkBy gives the queue the provider engine's check (ADR 0042, "Notices
+// by mail"): the composition calls it once the engine is made.
+func (c *composedNotices) checkBy(f func(context.Context, notices.Notice) (bool, error)) {
+	c.current.Store(&f)
 }
 
 // deliverBy makes a the queue's Deliverer. The composition calls it once,
