@@ -592,7 +592,11 @@ func (st *step) unitSteps(r unitRun) (unitResult, error) {
 		if !w.terminal && !w.settleOnly {
 			res.done = false
 		}
-		mark(i, w.terminal || w.settleOnly)
+		// A refusal for the folder's own place whose mark is not durable
+		// yet (it goes with the step's end write), or an effect that leaves
+		// another debt to that write, ends the prefix: a resumption after a
+		// lost end write must meet it again (the eleventh review, R11.1).
+		mark(i, (w.terminal || w.settleOnly) && !w.debt && !(w.placeRefused && !r.placeMarked))
 	}
 	if len(todo) == 0 {
 		if !res.done {

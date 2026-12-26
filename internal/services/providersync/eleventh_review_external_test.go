@@ -110,7 +110,13 @@ func TestEleventhIMAPPrefixSurvivesLostPlaceMark(t *testing.T) {
 	w.st.Interrupt = previous
 	w.real.im.SetScript(nil)
 	w.hooks.set(func(h *hooks) { h.raw = nil })
-	if !refused || !lost {
+	// Since R11.1 a prefix stops before a refusal for place whose mark is
+	// not durable, so the state that loses the end write (a prefix past the
+	// refusal, no passed_over) is not met: lost stays false and the poll
+	// ends as usual. Without R11.1 it is met, the end write is lost, and
+	// the message is never copied. (A resumption whose mark was lost and
+	// whose prefix stops short is X8's: TestAResumedUnitJudgesARefusalAgain.)
+	if !refused {
 		t.Fatalf("setup refused=%v lost=%v folds=%+v", refused, lost, readFolds(w, a, id))
 	}
 	for range 12 {

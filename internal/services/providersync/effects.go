@@ -109,6 +109,10 @@ type work struct {
 	// is written (X9, graphPlaced).
 	listedParent string
 	prior        *mailboxes.ProviderClaim
+	// debt: its effect is terminal but leaves an obligation the step's end
+	// write keeps (a copy handed to the away pass): no unit prefix passes
+	// it (R11.1).
+	debt bool
 	// since is when its unit began (its unit's start, a reconciliation's),
 	// openedAt when its claim write in this step was done: what a link of
 	// a folder's ancestry must be read after to refuse, or remove (S2).
@@ -1157,6 +1161,9 @@ func (st *step) commit(w *work, ev providers.Evidence) error {
 		st.mu.Lock()
 		st.handoffs = append(st.handoffs, wrote)
 		st.mu.Unlock()
+		// Its away# entry goes with the step's end write: a debt a unit's
+		// prefix must not pass before it is durable (R11.1).
+		w.debt = true
 	}
 	return nil
 }
