@@ -97,10 +97,12 @@ type simOracle struct {
 	included   map[string]bool
 	flips      []simFlip
 	folderStep time.Time
-	r      *simRun
-	mb     *mailboxes.Service
-	box    *mailboxes.ProviderBox
-	seq    uint64
+	// epochBase: each IMAP folder epoch's ("name/uidvalidity") baseline.
+	epochBase map[string]uint32
+	r         *simRun
+	mb        *mailboxes.Service
+	box       *mailboxes.ProviderBox
+	seq       uint64
 
 	claims map[string]*simClaimView
 	byOcc  map[string]*simClaimView
@@ -198,6 +200,8 @@ func (o *simOracle) observe() {
 		switch {
 		case op.step == store.StepEntry && strings.HasPrefix(op.key, mailboxes.KeyProviderSeen):
 			o.claimWritten(op)
+		case op.step == store.StepEntry && strings.HasPrefix(op.key, mailboxes.KeyFold) && op.err == nil:
+			o.foldWritten(op)
 		case op.step == store.StepEntry && op.key == mailboxes.KeySync:
 			o.syncWritten(op)
 		case op.step == store.StepItem && strings.HasPrefix(op.key, "msg#"):
@@ -357,6 +361,15 @@ func (o *simOracle) checkNewEpochFirst(v *simClaimView) {
 	}
 	next := o.r.prov.successor(oc)
 	if next == nil {
+		return
+	}
+	if base, ok := o.epochBase[fmt.Sprintf("%s/%d", next.o.Folder, next.o.UIDValidity)]; ok && base > 0 && next.o.UID >= base {
+		// The message came back into the folder after the new epoch's
+		// baseline: a live addition of the new epoch, which its
+		// enumeration never lists and G2's order does not cover (nothing
+		// ties the two occurrences without comparing content); the end's
+		// "missed" holds it to its copy. Counted apart.
+		o.gap("g2_entered_after_baseline")
 		return
 	}
 	// Stored, or checked over its stored copy at this moment.
@@ -962,6 +975,31 @@ func (o *simOracle) outdatedFlip() bool {
 		}
 	}
 	return false
+}
+
+// foldWritten notes each IMAP folder epoch's baseline (its first UID the
+// live stream reads, not its enumeration).
+func (o *simOracle) foldWritten(op simOp) {
+	b := o.readBox()
+	if b == nil {
+		return
+	}
+	ent, err := o.r.st.Memory.GetEntry(context.Background(), op.partition, op.key)
+	if err != nil {
+		return
+	}
+	plain, err := envelope.OpenText(b.Box.Key, ent.Value, envelope.AAD(providersync.PurposeFold, o.r.mailbox, op.key))
+	if err != nil {
+		return
+	}
+	c, err := providersync.UnmarshalFold(plain)
+	if err != nil || c.Name == "" {
+		return
+	}
+	if o.epochBase == nil {
+		o.epochBase = map[string]uint32{}
+	}
+	o.epochBase[fmt.Sprintf("%s/%d", c.Name, c.UIDValidity)] = c.BaselineUIDNext
 }
 
 // foldsOwe says an included folder's cursor still owes work the oracle's

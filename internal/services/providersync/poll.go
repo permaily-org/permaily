@@ -37,6 +37,12 @@ type pollState struct {
 	// invalidated twice in a poll asked the person to reconnect a grant
 	// whose refresh still worked).
 	refreshed bool
+	// refreshes: the refreshes a 401 made this poll, at most
+	// UnauthorizedRefreshes; last401: a 401 no body read has followed, so
+	// the poll ends unauthorized, never OK (D33).
+	refreshes int
+	last401   bool
+	box401    *mailboxes.ProviderBox
 	domain    string
 	// broke: this poll wrote the grant broken (or found it so).
 	broke bool
@@ -191,6 +197,17 @@ func (e *Engine) release(ctx context.Context, q queued, se *schedEntry, ps *poll
 		return
 	}
 	next := ps.started.Add(PollEvery + jitter(q.mailbox))
+	if ps.last401 && ps.outcome == providers.OutcomeOK {
+		// A 401 no body read followed: the mail stopped (D33). Right after
+		// a poll that ended so, the grant is broken, at its current
+		// version (a refresh may have rotated it since).
+		ps.outcome = providers.OutcomeUnauthorized
+		if s.LastOutcome == providers.OutcomeUnauthorized && ps.box401 != nil {
+			if g, err := e.cfg.Grants.Grant(ctx, *ps.box401); err == nil && g.State == mailboxes.GrantOK {
+				e.breakGrant(ctx, *ps.box401, g, providers.WhyUnauthorized)
+			}
+		}
+	}
 	if ps.outcome == s.LastOutcome {
 		s.Streak++
 	} else {
@@ -540,18 +557,20 @@ func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, s
 		e.breakGrant(ctx, st.box, g, f.Why)
 	case errors.Is(err, providers.ErrUnauthorized):
 		e.dropToken(st.box.Box.MailboxID)
-		if ps.refreshed && st.budget != nil && st.budget.made() < 2 {
+		ps.last401, ps.box401 = true, &st.box
+		if ps.refreshed && st.budget != nil && st.budget.made() < 2 || ps.refreshes >= UnauthorizedRefreshes {
+			// A fresh token refused at its first call, or a 401 past this
+			// poll's refreshes: the poll ends unauthorized, never OK; right
+			// after a poll that ended so, the grant is broken, whatever
+			// call was refused (D33).
 			if in(providers.OutcomeUnauthorized) {
 				e.breakGrant(ctx, st.box, g, providers.WhyUnauthorized)
-				return
 			}
-			// A fresh token refused at its first call, once: the poll
-			// ends unauthorized, and the next refreshes and tries again;
-			// refused so there too, the grant is broken.
 			return
 		}
-		// Refresh once: the next step refreshes and tries again.
+		// Refresh: the next step refreshes and tries again.
 		ps.refreshed = true
+		ps.refreshes++
 		ps.outcome, ps.failure = providers.OutcomeOK, nil
 		ps.again = true
 	case errors.Is(err, providers.ErrIdentity) && in(providers.OutcomeIdentity) && sched.Streak+1 >= 3:

@@ -146,10 +146,13 @@ type simOcc struct {
 	// not ahead: that listing was bound to admit it.
 	listedNotAhead bool
 	lost           bool
-	date           time.Time
-	large          bool
-	complex        bool
-	unreadable     int
+	// expunged: an IMAP occurrence expunged in its own epoch, before its
+	// folder's UIDVALIDITY changed.
+	expunged   bool
+	date       time.Time
+	large      bool
+	complex    bool
+	unreadable int
 	// status is its status now; everIncluded whether it ever was included.
 	status       simStatus
 	everIncluded bool
@@ -496,6 +499,13 @@ func (p *simProvider) imapRevalidate(name string) {
 		return
 	}
 	old := f.msgs
+	for _, oc := range p.occ {
+		if oc.o.Kind == contracts.MailboxIMAP && oc.o.Folder == name && oc.o.UIDValidity == f.validity && old[oc.o.UID] == nil {
+			// Expunged in its own epoch before the new one: gone, which
+			// its epoch's search proves, not an old epoch's copy (G2).
+			oc.expunged = true
+		}
+	}
 	p.validity++
 	f.validity, f.next, f.msgs = p.validity, 1, map[uint32]*simMsg{}
 	for _, uid := range sortedUIDKeys(old) {
@@ -631,6 +641,9 @@ func (p *simProvider) statusOf(o providers.Occurrence) simStatus {
 		return stOther
 	}
 	f := p.ifold[o.Folder]
+	if oc := p.occ[simOccKey(o)]; oc != nil && oc.expunged {
+		return stGone
+	}
 	if f != nil && !f.gone && f.validity > o.UIDValidity {
 		return stGoneEpoch
 	}

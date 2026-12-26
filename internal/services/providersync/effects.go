@@ -599,6 +599,7 @@ func (st *step) fetch(w *work) error {
 		return err
 	}
 	st.e.readOK(st.id(), w.o)
+	st.ps.last401 = false
 	class := got.Class
 	date := got.Date
 	// Gmail's labels in the answer are evidence (an excluded label); an

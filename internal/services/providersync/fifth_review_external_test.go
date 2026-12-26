@@ -583,3 +583,34 @@ func TestAnEnclaveBackOnAnOldWalkKeepsWhatTheOtherCopied(t *testing.T) {
 		}
 	}
 }
+
+// TestAWaitingUnitDoesNotHideNewMail: a Graph delta unit waiting on another
+// enclave's younger claim does not keep its page: the folder's next read
+// brings mail that came since, copied while the claim waits; kept, the
+// page stood for the folder's live read for KeepFor and new mail waited an
+// hour (found by the simulation, Outlook 6284).
+func TestAWaitingUnitDoesNotHideNewMail(t *testing.T) {
+	w, a, b, id := graphWorld(t)
+	w.settle(a, id, 3)
+	x := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	failed := false
+	w.fake.Before = func(c providerstest.Call) error {
+		if c.Method == "raw" && !failed {
+			failed = true
+			return providers.ErrUnavailable
+		}
+		return nil
+	}
+	w.poll(b, id)
+	if c := w.claim(b, id, x); !failed || c == nil || c.State != mailboxes.ClaimImporting {
+		t.Fatalf("B's import was not cut before its body: %+v", c)
+	}
+	w.fake.Before = nil
+	w.poll(a, id)
+	y := w.fake.Add(t, providerstest.Message(2), w.clock.Now())
+	w.clock.Advance(20 * time.Second)
+	w.poll(a, id)
+	if !w.stored(a, id, y) {
+		t.Fatalf("new mail waited behind a unit waiting on a younger claim: %+v; %v", w.claim(a, id, y), a.Counts())
+	}
+}

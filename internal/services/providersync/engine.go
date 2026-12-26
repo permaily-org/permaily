@@ -464,9 +464,12 @@ func (e *Engine) readOK(mailbox string, o providers.Occurrence) {
 // body. What authorises an effect is read again in its step: the parent
 // after the body, and every claim. keptPageChanges bounds a kept page.
 const (
-	KeepFor         = time.Hour
-	keptPageChanges = 128
-	keptChangeBytes = 512
+	KeepFor = time.Hour
+	// UnauthorizedRefreshes bounds the refreshes 401s make in one poll
+	// (D33): past them the poll ends unauthorized.
+	UnauthorizedRefreshes = 3
+	keptPageChanges       = 128
+	keptChangeBytes       = 512
 )
 
 type keptPage struct {

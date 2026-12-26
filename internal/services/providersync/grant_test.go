@@ -440,3 +440,39 @@ func TestT102TheWeeklyExpiry(t *testing.T) {
 }
 
 var _ = slices.Contains[[]int]
+
+// D33's bound (the orchestrator's check): a provider that answers 401 to
+// every message read and 200 to everything else refreshes at most
+// UnauthorizedRefreshes times a poll; the poll ends unauthorized, never OK,
+// and the next poll that ends so breaks the grant, whatever call was
+// refused. Unbounded, each poll refreshed for its whole budget and ended
+// OK: the person was never told, and their mail had stopped.
+func TestA401OnEveryReadIsBounded(t *testing.T) {
+	w, a, _, id := connected(t, contracts.MailboxGmail)
+	w.poll(a, id, providers.OutcomeOK)
+	w.fake.Before = func(c providerstest.Call) error {
+		if c.Method == "raw" {
+			return providers.ErrUnauthorized
+		}
+		return nil
+	}
+	for i := range 3 {
+		w.fake.Add(t, providerstest.Message(10+i), w.clock.Now())
+	}
+	before := w.tokens.count()
+	w.poll(a, id)
+	if n := w.tokens.count() - before; n > providersync.UnauthorizedRefreshes {
+		t.Fatalf("%d refreshes in a poll", n)
+	}
+	if s, _ := a.ScheduleOf(bg, id); s.LastOutcome != providers.OutcomeUnauthorized {
+		t.Fatalf("the poll ended %s", s.LastOutcome)
+	}
+	if g := w.grantOf(a, id); g.State == mailboxes.GrantBroken {
+		t.Fatal("broken after one poll")
+	}
+	w.clock.Advance(providersync.PollEvery + providersync.PollJitter)
+	w.poll(a, id)
+	if g := w.grantOf(a, id); g.State != mailboxes.GrantBroken || g.BrokenWhy != providers.WhyUnauthorized {
+		t.Fatalf("two polls ended unauthorized: grant %+v", g)
+	}
+}

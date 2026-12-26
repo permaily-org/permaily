@@ -674,7 +674,15 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		}
 		if !res.done && res.waiting {
 			// Another worker's younger claim: this folder waits for a
-			// later poll.
+			// later poll. A delta page is not kept for it: kept while the
+			// unit waits, it stood for the folder's live read for an hour,
+			// and new mail behind it waited that long (found by the
+			// simulation, Outlook 6284); read again from its link, it
+			// brings what came since. A round's page stays kept: read
+			// again from its first page, a round owes a reconciliation.
+			if !round {
+				st.e.dropPage(pk)
+			}
 			return true, false, nil
 		}
 		if !res.done {

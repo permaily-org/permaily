@@ -377,6 +377,28 @@ var simPinned = []struct {
 		script: generate(680, contracts.MailboxOutlook, 30),
 	},
 	{
+		// D34: a Graph delta unit waited on another enclave's younger
+		// claim and its page was kept, standing for the inbox's live read
+		// for an hour: the probe waited behind it.
+		name: "a waiting unit does not hide new mail", defect: "D34", want: "",
+		script: generate(6284, contracts.MailboxOutlook, 30),
+	},
+	{
+		// The oracle (fresh seeds): an IMAP occurrence expunged in its own
+		// epoch, then its folder revalidated, is gone, not an old epoch's
+		// copy that must wait for the new one.
+		name: "an occurrence expunged before its folder's new epoch is gone", defect: "G2", want: "",
+		script: generate(6422, contracts.MailboxIMAP, 30),
+	},
+	{
+		// G2's named cost (fresh seeds): a message that left an IMAP folder
+		// and came back after the new epoch's baseline is a live addition;
+		// its old epoch's copy may go first, the end's "missed" holding it
+		// to its copy.
+		name: "a message back after the new epoch's baseline is copied by the live stream", defect: "G2", want: "",
+		script: generate(5614, contracts.MailboxIMAP, 30),
+	},
+	{
 		// D30: an enclave back after seven hours took its old walk for the
 		// listing, reset a folder and reconciled every claim again.
 		name: "an enclave back changes no folder on its outdated walk", defect: "D30", want: "",
