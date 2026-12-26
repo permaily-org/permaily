@@ -609,3 +609,35 @@ func markFolds(t *testing.T, w *world, a *enclave, id, folder string, at time.Ti
 		t.Fatal("setup: no fold# to mark")
 	}
 }
+
+// TestAReconnectionBeginsTheStreakAgain (U5): a streak of failures counts
+// against one authorisation. An AUTHENTICATIONFAILED, then a reconnection
+// whose password is wrong too: its first AUTHENTICATIONFAILED is one, not
+// the second of the old streak, and breaks nothing; its second does.
+func TestAReconnectionBeginsTheStreakAgain(t *testing.T) {
+	w := newWorld(t, contracts.MailboxIMAP)
+	w.history = 0
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	box := w.box(a, id)
+	g := w.grantOf(a, id)
+	g.IMAP.AppPassword = providers.NewSecret("a wrong one")
+	w.st.Forbid() // the wrong passwords may be written
+	must(t, a.mb.PutGrant(bg, box, g))
+	w.poll(a, id, providers.OutcomeAuthenticationFailed)
+	// Connected again, as the person's reconnection writes it: a new
+	// authorisation, with a password as wrong.
+	g = w.grantOf(a, id)
+	g.AuthID, g.GrantedAt = mailboxes.NewAuthID(), w.clock.Now()
+	g.IMAP.AppPassword = providers.NewSecret("another wrong one")
+	must(t, a.mb.PutGrant(bg, box, g))
+	w.poll(a, id, providers.OutcomeAuthenticationFailed)
+	if g := w.grantOf(a, id); g.State != mailboxes.GrantOK {
+		t.Fatalf("the new authorisation's first AUTHENTICATIONFAILED broke it: %s", g.BrokenWhy)
+	}
+	w.poll(a, id, providers.OutcomeAuthenticationFailed, providers.OutcomeBroken)
+	if g := w.grantOf(a, id); g.State != mailboxes.GrantBroken || g.BrokenWhy != providers.WhyLoginFailed {
+		t.Fatalf("its second did not: %+v", g.State)
+	}
+}
