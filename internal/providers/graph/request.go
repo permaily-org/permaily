@@ -143,6 +143,15 @@ func (s *source) transportErr(ctx, cctx context.Context, err error) error {
 	if cctx.Err() != nil {
 		return providers.ErrTimeout
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		// A deadline the transport met an instant before either timer:
+		// the call's own bound when its deadline is earlier than its
+		// caller's, else the caller's end (the eighth review, W6).
+		if providers.OwnBound(ctx, cctx) {
+			return providers.ErrTimeout
+		}
+		return context.DeadlineExceeded
+	}
 	return providers.ErrUnavailable
 }
 
