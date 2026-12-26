@@ -1206,6 +1206,29 @@ The seventh review of 6b (`seventh_review_{external,internal}_test.go`) and the 
 - **V6 (a P3) · A nonce attached to a kept page keeps the pages' bound.**
 - **The review's audit.** `unplaced_not_terminal` and `quiet` excuse only an occurrence no listing places, not a known excluded subtree (a). The oracle now requires an answer the engine read about the message after its checking write, besides the provider's truth (`deleting-unasked`); the mutant `evidence-not-read` (an earlier not-found reused) is found in 14 of 75 lives, 3 first by the new rule (b). U1's limit is stated with the engine's batch and the session's four commands (c, d).
 
+### After the eighth review of #310 (2026-12-26)
+
+The eighth review of 6c (`eighth_review_{external,internal}_test.go`) and the fresh seeds on 6c; each in its own commit with its test.
+
+- **W1 (a P1) · The joint limit of storage and provider, measured, and a poll that leaves its work undone fails.** An import makes about forty store calls (Gmail 36, Graph 40, IMAP 40 for one new message); a step's 50 s holds them and the provider's calls together, so the slowest sustained store call at which everything works depends on the provider's pace. **The stated limits** (measured with the real adapters, the slowest store call at which new mail is copied and the first import runs, rounded down; polls allowed: 144 at a provider's edge, 30 otherwise):
+
+| Provider | At its edge | About half | Fast (1 s) |
+|---|---|---|---|
+| Gmail | 24 s a call: 2 s a store call | 14 s: 3 s | 4 s |
+| Graph | 24 s a call: 100 ms | 14 s: 2 s | 3 s |
+| IMAP | 6 s a command: 2 s | 3 s: 2 s | 3 s |
+
+A Graph import at 24 s a call has about two seconds of its step for everything else (its body and the parent after it are two calls, D39), so slow storage and Graph at its very limit do not fit together; healthy storage answers in milliseconds. Outside the table nothing is lost, the poll ends as a failure, never OK, and everything recovers. Progress is durable: a claim ended or a copy published, a round's page, a unit, a UID or a backlog moved (a Graph delta link, new at every read, is none by itself), the first walk's requests, a link learnt anew; a read counts only when the poll left no claim it wrote unfinished. A claim taken over at every poll and never ended is no progress (`poll_no_progress`).
+- **W2 (a P1) · A Graph unit's start without its reading's link is not resumed;** the unsettled-place branch writes the link too.
+- **W3 (a P1) · `MaxFoldBytes` is derived:** three links at `MaxLinkBytes`, each byte and the folder id's at most two once encoded, and 2 KiB of the rest (21 KiB); a poll keeps at most `FoldTextBytes` (4 MiB) of fold# texts, in the place of its listing page's decoded share.
+- **The walk's takeovers (fresh seeds: Gmail 44778; Outlook 45268, 49143, 49571, 51696).** A claim the walk owes stays owed while its tries wait for time, its place or its own young claim, tried once a poll at its first step, up to `OwedTriesMax` (twelve); twelve calls at two a try settle the deepest place in six polls, half of `KeepFor`, its links kept between. A takeover is judged as a listed import, by its body's date (Gmail) or its claim's (Graph, IMAP); an excluded folder's settle-only import is judged by its date, not taken as live.
+- **W5 (a P2) · A pass dispatches what is ready first, and its schedule reads share one budget** (`ScheduleReadFor`), dispatching again after each phase; a deep pass its budget cuts keeps its position and is no failure.
+- **W6 (a P2) · Graph decides a call's own bound by the deadlines,** as IMAP and Gmail do (`providers.OwnBound`).
+- **W7 (a P3) · A kept page alone over the bound with its nonce goes.**
+- **W4 (the oracle) · Only an accepted fact the engine was told justifies a deletion** (a not-found, Gmail's excluded labels, a Graph parent an excluded well-known folder); a `FactNone` or a present answer justifies nothing; an unplaced occurrence no longer includes a folder past the depth bound; D30's allowance is one recovery round of each flipped folder.
+- **The deep import's test under `-race`** failed once in CI: the two sides of a Graph step's turns both wrote the step's `cut`; it is atomic now, and the test passed 100 times under `-race`, both messages copied at poll 9 to 11 of its 16.
+- **Open:** Outlook 49293 (`kept`, a message dated outside the window held) fails here on 6b and 6c too, so it is older than this round; its copy was not made by an import in the step the record shows, and its cause is still being traced. Outlook 48614 and 49609 (`not-quiet`, a claim checked and stored again in the quiet hour after a walk) pass on this tree; at 6c the check came from the inbox's delta after a refresh walk, and which change ended it is not established.
+
 ### What bounds a lying or broken provider (for the owner)
 
 The engine deletes only on an explicit fact with its proof (`TestTheEvidenceRule`), so one wrong answer deletes at most the copies it was asked about. The record has no cap on how many copies one poll, one mailbox or one hour may delete. What bounds it today: a deletion needs a candidate (a history record, a delta `@removed`, an IMAP presence pass at most hourly a folder, a reconciliation after a reset or a lost checkpoint); the buckets bound the checks (a Gmail mailbox about 120 a minute through one enclave, a Graph mailbox 40); an IMAP presence search asks up to 10,000 UIDs at once, so one false "absent" answer, or a false greater `UIDVALIDITY` or `[NONEXISTENT]`, removes a folder's copies in one step. A false "too large" or "excluded" at an import leaves a message uncopied while its unit's proof stands; it deletes nothing. If the owner wants a bound, the record would need one (for example: a poll that finds more than a share of its checks "gone" stops deleting and reports); none is built.
