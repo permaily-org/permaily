@@ -894,6 +894,15 @@ func (o *simOracle) admissionByDate(oc *simOcc, c mailboxes.ProviderClaim, view 
 	if oc.servedLive {
 		return expMust, "told as live"
 	}
+	if oc.date.IsZero() && oc.labelServed {
+		// No date proves nothing old: a Gmail label's change of it served
+		// after connecting is admitted (the owner's ruling on the tenth
+		// review, R10.3, b). A Graph delta's change is told live above; an
+		// undated message only ever listed is not admitted (R11.4). Before
+		// the allowances for what dates cannot prove: a served change is no
+		// unseen arrival (the twelfth review, R12.2).
+		return expMust, "undated_label_change_served"
+	}
 	if oc.date.After(oc.arrived.Add(mailboxes.ClockSkew)) && !oc.listedNotAhead && !o.heldN[oc.n] && o.otherClaimed(oc) {
 		// IMAP's epoch change (the fifth review of #310, a named cost for
 		// the owner): an import of the message's old occurrence, claimed
@@ -942,13 +951,6 @@ func (o *simOracle) admissionByDate(oc *simOcc, c mailboxes.ProviderClaim, view 
 	}
 	if !oc.date.IsZero() && oc.date.After(wide) {
 		return expEither, "retention_changed_window"
-	}
-	if oc.date.IsZero() && oc.labelServed {
-		// No date proves nothing old: a Gmail label's change of it served
-		// after connecting is admitted (the owner's ruling on the tenth
-		// review, R10.3, b). A Graph delta's change is told live above; an
-		// undated message only ever listed is not admitted (R11.4).
-		return expMust, "undated_label_change_served"
 	}
 	return expMustNot, "dated outside the window, never live"
 }

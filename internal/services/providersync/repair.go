@@ -21,12 +21,13 @@ const indexPage = 1000
 // remakes a missing schedule entry, or a due minute of now for a schedule
 // whose next_due has passed and whose due minute is not there, only for a
 // mailbox that passes both, deletes the schedule entry of one that has
-// ended, and queues a broken grant's notice not yet queued.
+// ended, and queues a broken grant's notice not yet queued. It dispatches as
+// it goes, and makes the ordinary passes that fall due during its walk.
 func (e *Engine) Repair(ctx context.Context) {
 	if e.cfg.Index == nil {
 		return
 	}
-	after := ""
+	after, passed := "", e.now()
 	for ctx.Err() == nil {
 		ids, err := e.cfg.Index(ctx, after, indexPage)
 		if err != nil {
@@ -36,6 +37,17 @@ func (e *Engine) Repair(ctx context.Context) {
 		for _, id := range ids {
 			e.repairOne(ctx, id)
 			after = id
+			// What it held ready runs now, not once the whole index is
+			// walked; and a walk longer than passEvery gives way to the
+			// ordinary pass that Run would make meanwhile, for the mail due
+			// since and the leases that ended (the twelfth review, R12.1:
+			// 2,000 overdue mailboxes at 500 ms a read, first poll after 34
+			// minutes).
+			e.dispatch(ctx)
+			if e.now().Sub(passed) >= passEvery {
+				e.Pass(ctx, false)
+				passed = e.now()
+			}
 		}
 		if len(ids) < indexPage {
 			return
