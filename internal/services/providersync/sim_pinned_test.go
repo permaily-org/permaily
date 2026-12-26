@@ -528,9 +528,10 @@ var simPinned = []struct {
 		script: generate(40489, contracts.MailboxOutlook, 30),
 	},
 	{
-		// Fresh seeds on 6b: a folder still owed its round at the settle
-		// limit (passes from U2's narrowed mark here).
-		name: "a slow outlook life settles its rounds", defect: "U2", want: "",
+		// D44 (fresh seeds on 6b): a folder's unit held for a month by an
+		// import past MaxFolderDepth, as 29985's; the depth fix alone ends
+		// it on 6b.
+		name: "a slow outlook life settles its rounds", defect: "D44", want: "",
 		script: generate(36206, contracts.MailboxOutlook, 30),
 	},
 	{
