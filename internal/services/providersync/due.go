@@ -189,22 +189,26 @@ func (e *Engine) Ready() (ready, running int) {
 // 10746). A deep pass that stops at its caps is no error and keeps its
 // position.
 func (e *Engine) Pass(ctx context.Context, deep bool) bool {
-	// What is ready runs first; the pass's schedule reads, its scans and
-	// its retries together, have one budget, ScheduleReadFor: what it
-	// leaves is remembered for the next pass; and what each phase made
-	// ready runs at once (the eighth review, W5: held reads in the scans
-	// kept a mailbox already ready waiting twelve minutes).
+	// What is ready runs first; the pass's schedule reads, its scans' and
+	// its retries' together, have one budget, ScheduleReadFor: what it
+	// leaves is remembered for the next pass; what each phase made ready
+	// runs at once (W5). The budget is for schedule reads, not the index:
+	// the scans read the due minutes under the pass's own context, and a
+	// deep pass left unfinished, by its caps or its budget, goes on at the
+	// next ordinary pass, not a DeepEvery later (the ninth review, X3: 72
+	// hours of empty minutes passed a 15 s budget and the rest waited an
+	// hour).
 	e.dispatch(ctx)
-	bctx, cancel := context.WithTimeout(ctx, ScheduleReadFor)
-	defer cancel()
-	e.scanShort(bctx)
+	rb := &readBudget{left: ScheduleReadFor}
+	e.scanShort(ctx, rb)
 	e.dispatch(ctx)
 	ok := true
 	if deep {
-		ok = e.scanDeep(bctx)
+		done, read := e.scanDeep(ctx, rb)
+		ok = done && read
 		e.dispatch(ctx)
 	}
-	e.retrySchedules(bctx)
+	e.retrySchedules(ctx, rb)
 	e.dispatch(ctx)
 	return ok
 }
@@ -213,7 +217,7 @@ func (e *Engine) Pass(ctx context.Context, deep bool) bool {
 // is behind, each minute back to ScanBack, then goes on with its forward
 // scan from where the last pass stopped, at most ScanEntriesMax entries in
 // all, paginating within a minute (ADR 0042, "Due index").
-func (e *Engine) scanShort(ctx context.Context) {
+func (e *Engine) scanShort(ctx context.Context, rb *readBudget) {
 	now := e.now().Truncate(time.Minute)
 	e.mu.Lock()
 	pos := e.short
@@ -230,7 +234,7 @@ func (e *Engine) scanShort(ctx context.Context) {
 	}
 	read += len(head)
 	for _, ent := range head {
-		e.consider(ctx, ent)
+		e.consider(ctx, rb, ent)
 	}
 	for read < ScanEntriesMax && !pos.minute.After(now) {
 		limit := ScanEntriesMax - read
@@ -242,7 +246,7 @@ func (e *Engine) scanShort(ctx context.Context) {
 		read += len(page)
 		for _, ent := range page {
 			pos.after = ent.Key
-			e.consider(ctx, ent)
+			e.consider(ctx, rb, ent)
 		}
 		if len(page) < limit {
 			if pos.minute.Equal(now) {
@@ -261,65 +265,52 @@ func (e *Engine) scanShort(ctx context.Context) {
 }
 
 // scanDeep walks the due minutes of the last DueLife oldest first from its
-// own position, at most ScanEntriesMax entries and DeepMinutesMax minute
-// queries, moving past every entry it examines, whether it took it, found
-// its lease held or found the queue full, and wrapping to the oldest
-// retained minute after the newest (ADR 0042, "One rule for what falls
-// behind", H10, I8). An enclave started again begins at the oldest.
-func (e *Engine) scanDeep(ctx context.Context) bool {
+// own position, at most ScanEntriesMax entries and DeepScanFor of index
+// reads, moving past every entry it examines, whether it took it, found
+// its lease held or found the queue full; one that reaches the newest
+// minute is done, and the next begins at the oldest retained minute (ADR
+// 0042, "One rule for what falls behind", H10, I8, X3). An enclave started
+// again begins at the oldest.
+func (e *Engine) scanDeep(ctx context.Context, rb *readBudget) (done, read bool) {
 	now := e.now().Truncate(time.Minute)
 	oldest := now.Add(-DueLife)
 	e.mu.Lock()
 	pos := e.deep
 	e.mu.Unlock()
-	if !pos.started || pos.minute.Before(oldest) {
+	if !pos.started || pos.minute.Before(oldest) || pos.minute.After(now) {
 		pos = scanPos{started: true, minute: oldest}
 	}
-	read, queries := 0, 0
-	wrapped, failed := false, false
-	for read < ScanEntriesMax && queries < DeepMinutesMax {
-		if pos.minute.After(now) {
-			if wrapped {
-				break
-			}
-			wrapped = true
-			pos = scanPos{started: true, minute: oldest}
-		}
-		limit := ScanEntriesMax - read
-		if ctx.Err() != nil {
-			// The pass's budget is spent: the next deep pass goes on from
-			// here; no failure (W5).
-			break
-		}
+	start := e.now()
+	entries, failed := 0, false
+	for entries < ScanEntriesMax && !pos.minute.After(now) && e.now().Sub(start) < DeepScanFor {
+		limit := ScanEntriesMax - entries
 		page, err := e.cfg.Entries.ListEntries(ctx, DuePartition(pos.minute), "", pos.after, limit)
-		queries++
 		if err != nil {
-			if ctx.Err() == nil {
-				e.count("scan_failed")
-				failed = true
-			}
+			e.count("scan_failed")
+			failed = true
 			break
 		}
-		read += len(page)
+		entries += len(page)
 		for _, ent := range page {
-			e.consider(ctx, ent)
+			e.consider(ctx, rb, ent)
 			pos.after = ent.Key
 		}
 		if len(page) < limit {
 			pos.minute, pos.after = pos.minute.Add(time.Minute), ""
 		}
 	}
+	done = pos.minute.After(now)
 	e.mu.Lock()
 	e.deep = pos
 	e.mu.Unlock()
-	return !failed
+	return done, !failed
 }
 
 // consider holds a due entry's mailbox ready when it is due and fits: an
 // entry that does not open, or whose mailbox has no schedule, is deleted;
 // one whose mailbox is not due yet, or whose lease another holder keeps,
 // stays where it is.
-func (e *Engine) consider(ctx context.Context, ent store.Entry) {
+func (e *Engine) consider(ctx context.Context, rb *readBudget, ent store.Entry) {
 	e.mu.Lock()
 	busy := e.ready.held[ent.Key] || e.ready.running[ent.Key]
 	full := e.ready.total >= ReadyMax
@@ -333,14 +324,16 @@ func (e *Engine) consider(ctx context.Context, ent store.Entry) {
 	}
 	// Each schedule read has its own deadline, within the pass's budget,
 	// so a few held reads cannot take a pass (U4, W5).
-	if ctx.Err() != nil {
+	if rb.left <= 0 {
 		// The pass's budget is spent: read at the next pass.
 		keepIn(e, &e.scheduleRetry, ent.Key, ent)
 		return
 	}
-	rctx, cancel := context.WithTimeout(ctx, ScheduleReadFor)
+	began := e.now()
+	rctx, cancel := context.WithTimeout(ctx, rb.left)
 	se, err := e.readSchedule(rctx, ent.Key)
 	cancel()
+	rb.left -= max(e.now().Sub(began), time.Nanosecond)
 	if errors.Is(err, store.ErrNotFound) {
 		// Unscheduled (the mailbox ended): its due minutes go.
 		e.mu.Lock()
@@ -386,16 +379,28 @@ func (e *Engine) consider(ctx context.Context, ent store.Entry) {
 	e.mu.Unlock()
 }
 
-// ScheduleReadFor bounds the schedule reads of a pass in all, its scans and
-// its retries together (U4, V4, W5).
+// ScheduleReadFor bounds the time a pass spends reading schedules, in all,
+// its scans and its retries together (U4, V4, W5); the time it spends
+// reading the due index is not counted (the ninth review, X3: a deep pass
+// at 100 ms a due query spent the budget on empty minutes, and a mailbox
+// two hours overdue was never read).
 const ScheduleReadFor = 15 * time.Second
+
+// DeepScanFor bounds the time one deep pass reads the due index; a deep
+// pass cut there goes on from where it stopped at the next pass, passEvery
+// later (X3). At 100 ms a due query a pass reads 150 minutes, so the whole
+// DueLife takes 29 passes, about 15 minutes; at 10 ms, 3 passes.
+const DeepScanFor = passEvery
+
+// readBudget is what is left of a pass's ScheduleReadFor.
+type readBudget struct{ left time.Duration }
 
 // retrySchedules considers again the due entries whose schedule a pass
 // could not read, after the pass has dispatched what was ready, within
 // ScheduleReadFor in all, taken in rotation from where the last pass
 // stopped, so one entry never hides another (U4; the seventh review, V4:
 // two dozen held reads took a pass six minutes before anything ran).
-func (e *Engine) retrySchedules(ctx context.Context) {
+func (e *Engine) retrySchedules(ctx context.Context, rb *readBudget) {
 	e.mu.Lock()
 	ents := make([]store.Entry, 0, len(e.scheduleRetry))
 	for _, ent := range e.scheduleRetry {
@@ -409,11 +414,11 @@ func (e *Engine) retrySchedules(ctx context.Context) {
 	slices.SortFunc(ents, func(a, b store.Entry) int { return strings.Compare(a.Key, b.Key) })
 	start := sort.Search(len(ents), func(i int) bool { return ents[i].Key > from })
 	for i := range ents {
-		if ctx.Err() != nil {
+		if rb.left <= 0 || ctx.Err() != nil {
 			return
 		}
 		ent := ents[(start+i)%len(ents)]
-		e.consider(ctx, ent)
+		e.consider(ctx, rb, ent)
 		e.mu.Lock()
 		e.retryFrom = ent.Key
 		e.mu.Unlock()

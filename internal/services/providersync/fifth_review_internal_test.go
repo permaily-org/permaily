@@ -373,11 +373,11 @@ func TestAFailedDeepPassIsTriedAgain(t *testing.T) {
 	}
 	must(t, e.putDue(context.Background(), id, due))
 	mem.fail = 1
-	e.scanDeep(context.Background())
+	e.scanDeep(context.Background(), &readBudget{left: ScheduleReadFor})
 	if ready, _ := e.Ready(); ready != 0 {
 		t.Fatal("admitted on a schedule it could not read")
 	}
-	e.retrySchedules(context.Background())
+	e.retrySchedules(context.Background(), &readBudget{left: ScheduleReadFor})
 	if ready, _ := e.Ready(); ready != 1 {
 		t.Fatalf("an overdue mailbox not taken by the next pass: %d ready", ready)
 	}

@@ -52,10 +52,8 @@ const (
 	DueLife     = 72 * time.Hour
 	DeepEvery   = time.Hour
 	RepairEvery = time.Hour
-	// ScanEntriesMax bounds the entries a pass reads, short or deep;
-	// DeepMinutesMax the minute queries of a deep pass (72 hours).
+	// ScanEntriesMax bounds the entries a pass reads, short or deep.
 	ScanEntriesMax = 2 * ReadyMax
-	DeepMinutesMax = int(DueLife / time.Minute)
 	// RetryAfterMax caps a provider's Retry-After (longer is
 	// providers.OutcomeLongRetry); Backoff are the waits without one, then
 	// hourly, each within BackoffJitter of itself.

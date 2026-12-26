@@ -36,8 +36,8 @@ func TestSixthReviewOneUnreadScheduleStarvesOthers(t *testing.T) {
 		must(t, e.putDue(context.Background(), id, due))
 	}
 	for range 3 {
-		e.scanShort(context.Background())
-		e.scanDeep(context.Background())
+		e.scanShort(context.Background(), &readBudget{left: ScheduleReadFor})
+		e.scanDeep(context.Background(), &readBudget{left: ScheduleReadFor})
 	}
 	if ready, _ := e.Ready(); ready != 1 {
 		t.Fatalf("healthy overdue mailbox behind unread schedule starved: ready=%d deep=%+v", ready, e.deep)

@@ -280,7 +280,7 @@ func TestThePollersShape(t *testing.T) {
 	if RawImportBytes*RawImports+PageBytes*PageReservations+IMAPSessionBytes*IMAPSessions+ConnectionBytes*Connections+ConnectBytes*ConnectRequests > ProviderBytes {
 		t.Error("the classes do not fit the pool")
 	}
-	if StepCutoff >= 60*time.Second || PollBudget >= LeaseFor || DeepMinutesMax != 4320 || ScanEntriesMax != 2048 {
+	if StepCutoff >= 60*time.Second || PollBudget >= LeaseFor || DeepScanFor != passEvery || ScanEntriesMax != 2048 {
 		t.Error("the poller's times")
 	}
 	if GmailMailboxCap != 15*GmailMailboxPerSecond || GmailImportCap != 15*GmailImportPerSecond || GmailProjectCap != 15*GmailProjectPerSecond {
