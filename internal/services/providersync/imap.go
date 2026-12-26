@@ -69,7 +69,22 @@ func (st *step) runIMAP() (bool, error) {
 	if st.ps.settled == nil {
 		st.ps.settled = map[string]bool{}
 	}
-	for skipped := 0; len(st.ps.settled) < most; {
+	// Settled are counted among the folders the sync entry still names: a
+	// folder dropped in this poll, counted, ended the rotation before a
+	// folder still to visit (found by the simulation on fresh seeds, IMAP
+	// 17378: the inbox was not read in that poll, and its message waited).
+	settled := func() int {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		n := 0
+		for _, f := range st.sync.Folders {
+			if st.ps.settled[f.Folder] {
+				n++
+			}
+		}
+		return n
+	}
+	for skipped := 0; settled() < most; {
 		if !st.mayStart() {
 			return false, nil
 		}
