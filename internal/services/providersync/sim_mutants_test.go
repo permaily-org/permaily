@@ -30,6 +30,10 @@ type simMutant struct {
 }
 
 var simMutants = []simMutant{
+	{"evidence-not-read", "the audit's b: a deletion decided on an earlier answer, not one read after its checking write", []simEdit{
+		{"effects.go", "\tevs, err := st.source(w).Evidence(st.ctx, s, []providers.Occurrence{o})\n\tif err != nil {\n\t\treturn providers.Evidence{}, err\n\t}\n\tif len(evs) != 1 || evs[0].Occurrence != o {\n\t\treturn providers.Evidence{}, providers.ErrInvalid\n\t}\n\treturn evs[0], nil\n}",
+			"\tst.e.mu.Lock()\n\tif ev, ok := mutEvidence[o]; ok && ev.Fact == providers.FactNotFound {\n\t\tst.e.mu.Unlock()\n\t\treturn ev, nil\n\t}\n\tst.e.mu.Unlock()\n\tevs, err := st.source(w).Evidence(st.ctx, s, []providers.Occurrence{o})\n\tif err != nil {\n\t\treturn providers.Evidence{}, err\n\t}\n\tif len(evs) != 1 || evs[0].Occurrence != o {\n\t\treturn providers.Evidence{}, providers.ErrInvalid\n\t}\n\tst.e.mu.Lock()\n\tmutEvidence[o] = evs[0]\n\tst.e.mu.Unlock()\n\treturn evs[0], nil\n}\n\nvar mutEvidence = map[providers.Occurrence]providers.Evidence{}"},
+	}},
 	{"ancestry-is-evidence", "I2: a folder's ancestry taken as evidence", []simEdit{
 		{"effects.go", `return st.caps.WellKnownIsEvidence && st.list != nil && st.list.WellKnownOf(ev.Parent) != ""`, `return st.caps.WellKnownIsEvidence && st.list != nil && st.list.ClassOf(ev.Parent) == providers.ClassExcluded`},
 	}},

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -167,7 +168,12 @@ type simStatusAt struct {
 
 type simProvider struct {
 	// raws: each occurrence's body reads and how they ended (noteRaw).
-	raws  map[string][]simRaw
+	raws map[string][]simRaw
+	// asked: the oracle's sequence at each answer about an occurrence
+	// (an Evidence, a body's read), what the engine read, not what was
+	// true (the seventh review's audit, b); seqNow the oracle's sequence.
+	asked  map[string][]uint64
+	seqNow atomic.Uint64
 	kind  contracts.MailboxKind
 	sched *simSched
 	// slice bounds an IMAP enumeration's page, the server's own (simSlow).
@@ -335,6 +341,28 @@ func (p *simProvider) graphMove(id, folder string) {
 	if oc := p.occ[id]; oc != nil {
 		oc.servedLive = false
 	}
+}
+
+// noteAsked records an answer about the occurrence of key k; the caller
+// holds p.mu.
+func (p *simProvider) noteAsked(k string) {
+	if p.asked == nil {
+		p.asked = map[string][]uint64{}
+	}
+	p.asked[k] = append(p.asked[k], p.seqNow.Load())
+}
+
+// askedSince says the engine read an answer about the occurrence of key k
+// at or after the oracle's sequence seq.
+func (p *simProvider) askedSince(k string, seq uint64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, s := range p.asked[k] {
+		if s >= seq {
+			return true
+		}
+	}
+	return false
 }
 
 // unplaced says the occurrence of key k is where no listing places it (a
@@ -1500,6 +1528,7 @@ func (s *simSource) Evidence(ctx context.Context, sc providers.Scope, os []provi
 				e.Fact, e.Class = providers.FactPresent, p.imapClass(o.Folder)
 			}
 		}
+		p.noteAsked(simOccKey(o))
 		if oc := p.occ[simOccKey(o)]; oc != nil {
 			// A later answer with a fact ends the excuse an unanswered
 			// check gave (the fourth review of #310).
@@ -1533,6 +1562,7 @@ func (s *simSource) Raw(ctx context.Context, o providers.Occurrence, buf []byte)
 	p := s.p
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.noteAsked(simOccKey(o))
 	var m *simMsg
 	got := providers.Fetched{}
 	switch p.kind {

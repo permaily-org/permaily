@@ -176,6 +176,7 @@ func (o *simOracle) afterWorld() {
 		o.box = nil
 	}
 	o.seq++
+	o.r.prov.seqNow.Store(o.seq)
 	o.r.prov.refresh(o.seq)
 }
 
@@ -191,6 +192,7 @@ func (o *simOracle) observe() {
 	part := inbox.Partition(o.r.mailbox)
 	for _, op := range ops {
 		o.seq++
+		o.r.prov.seqNow.Store(o.seq)
 		if op.partition != part {
 			continue
 		}
@@ -333,6 +335,13 @@ func (o *simOracle) claimWritten(op simOp) {
 			return
 		}
 		if o.evidenceSince(v.occ, v.prevSeq) {
+			if !o.r.prov.askedSince(v.occ, v.prevSeq) {
+				// Gone in truth, but the engine read nothing about it
+				// since its checking write: what it decided on was not
+				// fresh evidence (the seventh review's audit, b).
+				o.fail("deleting-unasked", "P1", "the claim of %s committed deleting with no answer about it read since its %s write (%s)", o.name(v.occ), v.prevState, o.history(v.occ))
+				return
+			}
 			v.justified = true
 			o.checkNewEpochFirst(v)
 			return
