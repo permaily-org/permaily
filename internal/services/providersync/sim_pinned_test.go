@@ -486,6 +486,12 @@ var simPinned = []struct {
 		script: generate(17908, contracts.MailboxOutlook, 30),
 	},
 	{
+		// D43: an enclave back hours later baselined again an IMAP folder
+		// another had reset, from a reset it had found and owed.
+		name: "an owed reset is paid by another's", defect: "D43", want: "",
+		script: generate(16067, contracts.MailboxIMAP, 30),
+	},
+	{
 		// D30: an enclave back after seven hours took its old walk for the
 		// listing, reset a folder and reconciled every claim again.
 		name: "an enclave back changes no folder on its outdated walk", defect: "D30", want: "",

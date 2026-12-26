@@ -219,7 +219,16 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 		fe.dirty = true
 	}
 	st.e.mu.Lock()
-	owed := st.e.resetsOwed[st.id()+"\x00"+fe.key]
+	epoch, owed := st.e.resetsOwed[st.id()+"\x00"+fe.key]
+	if owed && epoch != fe.c.UIDValidity {
+		// Another step reset it since (another enclave's): what was owed
+		// is paid, and a reset of the new epoch is no reset (found by the
+		// slow lives on fresh seeds, IMAP 16067: an enclave back hours
+		// later baselined the new epoch again, and every claim of the
+		// folder was reconciled once more).
+		delete(st.e.resetsOwed, st.id()+"\x00"+fe.key)
+		owed = false
+	}
 	st.e.mu.Unlock()
 	if owed {
 		return false, true, st.imapReset(fe)
@@ -480,7 +489,7 @@ func (st *step) imapReset(fe *foldEntry) error {
 	if !st.mayStart() {
 		// No call fits after the one that found the reset: the next step
 		// baselines first (the fifth review of #310, the slow lives).
-		keepIn(st.e, &st.e.resetsOwed, key, true)
+		keepIn(st.e, &st.e.resetsOwed, key, fe.c.UIDValidity)
 		return nil
 	}
 	st.e.mu.Lock()
