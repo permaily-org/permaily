@@ -91,7 +91,7 @@ func (st *step) runIMAP() (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if st.cut && !done {
+		if st.cut.Load() && !done {
 			// The step's time ended in the visit: the next step, of this
 			// poll or the next, begins with this folder, its slice kept
 			// (Graph's keptFirst for IMAP: at a slow server's pace a unit

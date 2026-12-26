@@ -181,7 +181,7 @@ func (st *step) decideBatch(ws []*work) error {
 			// (found by the slow lives, Outlook 611; the import's body
 			// uncounted, it was taken over at every poll and never
 			// decided, and its reconciliation never ended: Outlook 19936).
-			st.cut = true
+			st.cut.Store(true)
 			break
 		}
 		err := st.open(w)

@@ -136,7 +136,7 @@ func (st *step) run() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return (more || st.cut) && st.syncOK, nil
+	return (more || st.cut.Load()) && st.syncOK, nil
 }
 
 // end is the step's end writes: each changed fold# entry, then the sync

@@ -1,6 +1,8 @@
 package providersync
 
 import (
+	"sync/atomic"
+
 	"time"
 
 	"crypto/hkdf"
@@ -39,8 +41,10 @@ type step struct {
 	sync    *SyncState
 	syncVer uint64
 	syncOK  bool
-	// cut says mayStart said no: the step's time ran out with work left.
-	cut   bool
+	// cut says mayStart said no: the step's time ran out with work left;
+	// both sides of a Graph step's turns set it (an atomic: the race
+	// detector found the two writes, the deep import's test under -race).
+	cut   atomic.Bool
 	dirty bool
 	// counted says the step moved a count (tally): one its end write
 	// must keep, or a walk is owed (lostCounts).
@@ -131,7 +135,7 @@ func (st *step) mayStart() bool {
 		per = min(st.budget.perCall(), providers.CallTimeout)
 	}
 	if st.alive() != nil || st.ctx.left()-StepCutoff < per {
-		st.cut = true
+		st.cut.Store(true)
 		return false
 	}
 	return true

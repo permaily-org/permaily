@@ -166,7 +166,7 @@ var simMutants = []simMutant{
 		{"../mailboxes/provider_service.go", "history, err := s.reader.History(ctx, b.Box, c.Message)\n\tif errors.Is(err, contracts.ErrNotFound) {\n\t\treturn false, nil\n\t}", "history, err := s.reader.History(ctx, b.Box, c.Message)\n\tif errors.Is(err, contracts.ErrNotFound) {\n\t\terr = nil\n\t}"},
 	}},
 	{"cut-ends-poll", "a step cut by time ends its poll", []simEdit{
-		{"units.go", "return (more || st.cut) && st.syncOK, nil", "return more && st.syncOK, nil"},
+		{"units.go", "return (more || st.cut.Load()) && st.syncOK, nil", "return more && st.syncOK, nil"},
 	}},
 	{"r6-takeover-drops-reason", "R6: a takeover clears the content reason", []simEdit{
 		{"../mailboxes/provider_service.go", "c.Replaced, c.Refused = replaced, reason", "c.Replaced, c.Refused = replaced, reason[:0]"},

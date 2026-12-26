@@ -146,7 +146,7 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 				// another worker's younger claim ends this poll, one cut by
 				// the step's time goes on in the next step.
 				st.setCursor(cursor)
-				if res.waiting && !st.cut {
+				if res.waiting && !st.cut.Load() {
 					st.e.dropPage(pk)
 					return false, true, nil
 				}

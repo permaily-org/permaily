@@ -748,7 +748,7 @@ func (st *step) graphFolder(f FolderState) (done, effected bool, err error) {
 		if !res.done && fe.c.Unit != nil {
 			st.e.notePageUnit(pk, fe.c.Unit.Nonce)
 		}
-		if !res.done && st.cut {
+		if !res.done && st.cut.Load() {
 			// A unit the step's time cut, or an import it deferred: the
 			// poll's next step begins with it, the step's whole time its
 			// own (H7; the fifth review of #310, the slow lives).
@@ -1018,7 +1018,7 @@ func (st *step) graphTurns(live []*work) (bool, error) {
 			// that every attempt waits on until stale. The next step
 			// begins with this folder (the fifth review of #310, the slow
 			// lives).
-			st.cut = true
+			st.cut.Store(true)
 			break
 		}
 		if err := st.open(w); errors.Is(err, errWait) {
