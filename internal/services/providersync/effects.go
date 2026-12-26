@@ -101,6 +101,11 @@ type work struct {
 	// parentFirst: its kept place is excluded, so its parent is read again
 	// before any body, as a live addition's is.
 	parentFirst bool
+	// listedParent: a Graph item's parent as its page listed it; prior:
+	// its claim as the unit read it (nil: none). Placed before any claim
+	// is written (X9, graphPlaced).
+	listedParent string
+	prior        *mailboxes.ProviderClaim
 	// since is when its unit began (its unit's start, a reconciliation's),
 	// openedAt when its claim write in this step was done: what a link of
 	// a folder's ancestry must be read after to refuse, or remove (S2).

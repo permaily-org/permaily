@@ -1010,7 +1010,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				if !held && !toldLive(c) && !st.preAdmit(ch.Date, false) {
 					return nil
 				}
-				w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, date: ch.Date}, size: ch.Size}
+				w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, date: ch.Date}, size: ch.Size, listedParent: listedParent(ch, fe), prior: c}
 				made = append(made, w)
 				return w
 			}
@@ -1027,7 +1027,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				return nil
 			}
 			live := ch.Date.IsZero() || !ch.Date.Before(st.box.ConnectedAt) || toldLive(c)
-			w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: live, graphLive: true, date: ch.Date}, size: ch.Size}
+			w := &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: live, graphLive: true, date: ch.Date}, size: ch.Size, listedParent: listedParent(ch, fe), prior: c}
 			made = append(made, w)
 			return w
 		},
@@ -1036,6 +1036,68 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 			return err
 		},
 	})
+}
+
+// graphPlaced places an import's listed parent before its claim is
+// written (the ninth review, X9; Outlook 53661: an import past
+// MaxFolderDepth claimed before its place was read, the step ended halfway
+// down the chain every poll, the other enclave refused it as gone, and
+// this one claimed it again). The first judgement takes the links this
+// enclave read within KeepFor, reading only those missing, so a chain read
+// in parts goes on where the last poll stopped; a place not settled puts
+// the import off with no claim (a wait by design). Kept links only let an
+// import go on: a place they judge excluded is read again in this step,
+// and only then is a claim already excluded or gone left as it is (no
+// takeover); an unknown place goes on to the import's own judgement.
+func (st *step) graphPlaced(w *work) (bool, error) {
+	if _, walks := st.src.(providers.FolderWalker); w.listedParent == "" || !walks {
+		// A source whose folders are listed whole places a parent by its
+		// listing alone, as the import's own reads do; nothing to read
+		// first (and the listing is not read again for each item: it is
+		// not kept as places, and a step of 2,400 items read it 2,400
+		// times, unbounded in memory, found by T187).
+		return true, nil
+	}
+	st.mu.Lock()
+	listed := st.places != nil
+	st.mu.Unlock()
+	if !listed {
+		// The step's listing, which the ancestry walks from: read once a
+		// step; every parent is placed again after the claim writes.
+		if err := st.listFolders(); errors.Is(err, errDiscovering) {
+			w.waited = true
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+	}
+	class, settled, err := st.placeOf(w, w.listedParent, time.Time{})
+	if err == nil && settled && class == providers.ClassExcluded {
+		class, settled, err = st.readPlace(w, w.listedParent, st.began)
+	}
+	switch {
+	case err != nil:
+		return false, err
+	case !settled:
+		// Its links being read is a wait by design; a step whose time ran
+		// out before it could read them put the import off (X2).
+		w.waited = !st.cut.Load()
+		return false, nil
+	case class == providers.ClassExcluded && w.prior != nil && !w.prior.Deleted &&
+		(w.prior.State == mailboxes.ClaimExcluded || w.prior.State == mailboxes.ClaimGone):
+		w.terminal = true
+		return false, nil
+	}
+	return true, nil
+}
+
+// listedParent is a Graph item's parent as listed: its own, else the
+// folder whose page listed it.
+func listedParent(ch providers.Change, fe *foldEntry) string {
+	if ch.Parent != "" {
+		return ch.Parent
+	}
+	return fe.c.FolderID
 }
 
 // hasAdditions says a unit lists a message added or changed.
@@ -1071,6 +1133,13 @@ func (st *step) graphTurns(live []*work) (bool, error) {
 	for _, w := range live {
 		if !st.mayStart() {
 			break
+		}
+		if w.op == opImport {
+			if ok, err := st.graphPlaced(w); err != nil {
+				return false, err
+			} else if !ok {
+				continue
+			}
 		}
 		if w.op == opImport && w.c == nil && !st.callsFit(2) {
 			// An import's claim is written only when its body and the

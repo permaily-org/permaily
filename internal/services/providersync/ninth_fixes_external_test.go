@@ -129,7 +129,9 @@ func TestAPollThatPutsOffItsWorkIsNotOK(t *testing.T) {
 		if w.stored(a, id, o) {
 			t.Fatal("setup: the import fitted")
 		}
-		if sc.LastOutcome == providers.OutcomeOK {
+		if i > 0 && sc.LastOutcome == providers.OutcomeOK {
+			// The first poll learns the parent's link (X9's place before
+			// the claim): progress (W1). After it, nothing moves.
 			t.Errorf("poll %d left its import undone and ended OK: counts=%v", i, a.Counts())
 		}
 	}
@@ -220,5 +222,66 @@ func TestALiveReadDuringARoundKeepsU11sOrder(t *testing.T) {
 				t.Errorf("after the round, the new message is held %d times: %v", n, held)
 			}
 		})
+	}
+}
+
+// TestAnImportPastTheDepthBoundEndsOnce (the ninth review, X9; Outlook
+// 53661): a message in a folder past MaxFolderDepth, two enclaves polling
+// in turn at 1.5 s a Graph call. No claim is written before the place is
+// settled, a chain read in parts goes on where the last poll stopped, and
+// a claim refused is not taken over again: the message is never copied and
+// its claim ends and stays ended.
+func TestAnImportPastTheDepthBoundEndsOnce(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	// A chain at the depth bound, then moved one level deeper once both
+	// enclaves listed it: their listings place it included a while.
+	parent, top := "inbox", ""
+	for _, name := range []string{"f1", "a", "b", "c", "d", "e", "f"} {
+		parent = g.CreateFolder(parent, name)
+		if top == "" {
+			top = parent
+		}
+	}
+	holder := g.CreateFolder("inbox", "h")
+	// Forty more folders, whose deltas take each step's first minute, so
+	// the chain is read late in a step, as in the life.
+	for i := range 40 {
+		g.CreateFolder("inbox", fmt.Sprint("x", i))
+	}
+	a, b := w.enclave(), w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	w.settle(b, id, 4)
+	must(t, g.MoveFolder(top, holder))
+	g.OnRequest(func(graphtest.Request) { w.clock.Advance(1500 * time.Millisecond) })
+	defer g.OnRequest(nil)
+	o := providers.Occurrence{Kind: contracts.MailboxOutlook, ID: g.Deliver(parent, w.clock.Now(), providerstest.Message(1))}
+	writes := 0
+	last := uint64(0)
+	for i := range 40 {
+		e := a
+		if i%2 == 1 {
+			e = b
+		}
+		w.poll(e, id)
+		w.clock.Advance(providersync.PollEvery / 2)
+		if c := w.claim(a, id, o); c != nil && c.Version != last {
+			last = c.Version
+			writes++
+		}
+	}
+	if slices.Contains(w.holds(id), 1) {
+		t.Fatal("a message past the depth bound was copied")
+	}
+	c := w.claim(a, id, o)
+	if c != nil && !c.Terminal() {
+		t.Fatalf("its claim did not end: %+v", c)
+	}
+	t.Logf("claim written %d times, ends %+v", writes, c)
+	if writes > 6 {
+		t.Errorf("its claim was written %d times over 40 polls: refused and claimed again", writes)
 	}
 }
