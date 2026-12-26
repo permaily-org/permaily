@@ -231,13 +231,14 @@ func syncPositions(s *SyncState) string {
 	if f := s.Backfill; f != nil {
 		fmt.Fprintf(&b, "|b%s%s%t", f.Page.Link, f.Page.PageToken, f.Done)
 	}
-	if r := s.Reconcile; r != nil {
-		b.WriteString("|c" + r.Nonce + r.After)
+	// A pass begun is no progress by itself; its position moving is.
+	if r := s.Reconcile; r != nil && r.After != "" {
+		b.WriteString("|c" + r.After)
 	}
-	if a := s.Away; a != nil {
+	if a := s.Away; a != nil && a.After != "" {
 		b.WriteString("|a" + a.After)
 	}
-	if t := s.Tally; t != nil {
+	if t := s.Tally; t != nil && t.After != "" {
 		b.WriteString("|t" + t.After)
 	}
 	return b.String()
