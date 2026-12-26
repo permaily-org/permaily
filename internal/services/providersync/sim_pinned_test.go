@@ -550,9 +550,7 @@ func TestSimPinned(t *testing.T) {
 		t.Run(c.defect+" "+c.name, func(t *testing.T) {
 			// A pinned life plays as it did when pinned: the simulator's
 			// later models (an IMAP server's commands) are off for it.
-			sc := *c.script
-			sc.Slow.Command, sc.Slow.Over = 0, 0
-			res := runSim(t, &sc, false)
+			res := runSim(t, withoutLater(c.script), false)
 			got := ""
 			for _, f := range res.findings {
 				if c.want != "" && f.Rule == c.want {

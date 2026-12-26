@@ -1,6 +1,8 @@
 package providersync_test
 
 import (
+	"sort"
+
 	"context"
 	"errors"
 	"fmt"
@@ -82,6 +84,10 @@ type simStep struct {
 	N    int
 	S, T string
 	D, F int
+	// Added: a step a later model of the simulator added (the seventh
+	// review's: folders out and back in minutes, a reconnection while
+	// calls are under way, many folders); a pinned life plays without.
+	Added bool `json:",omitempty"`
 }
 
 // Date modes.
@@ -357,7 +363,57 @@ func generate(seed uint64, kind contracts.MailboxKind, size int) *simScript {
 			sc.Slow.Over = time.Duration(8+g.IntN(5)) * time.Second
 		}
 	}
+	addLater(g, sc, kind, at)
 	return sc
+}
+
+// addLater adds, after every earlier draw, the later models' steps
+// (Added): a folder of the person's moved out of the included places and
+// back within minutes while mail arrives in it (the sixth review's U2, U10
+// and U11 lived there), a reconnection while the mailbox's calls are under
+// way (U5, V3), and, for Graph, many folders, which a slow store's reads
+// make long to list (U3, V1).
+func addLater(g *rand.Rand, sc *simScript, kind contracts.MailboxKind, end time.Duration) {
+	if kind == contracts.MailboxGmail || end <= time.Hour {
+		return
+	}
+	var add []simStep
+	for i := range g.IntN(3) {
+		at := 30*time.Minute + time.Duration(g.Int64N(int64(end-time.Hour)))
+		n := 900 + i
+		if kind == contracts.MailboxOutlook {
+			f := []string{"f1", "f2"}[g.IntN(2)]
+			out := []string{"junk", "deleted"}[g.IntN(2)]
+			add = append(add,
+				simStep{At: at, Op: "fadd", S: f, T: "inbox", Added: true},
+				simStep{At: at + time.Minute, Op: "add", N: n, S: f, D: dNow, Added: true},
+				simStep{At: at + time.Duration(2+g.IntN(4))*time.Minute, Op: "fmove", S: f, T: out, Added: true},
+				simStep{At: at + time.Duration(7+g.IntN(8))*time.Minute, Op: "fmove", S: f, T: "inbox", Added: true})
+		} else {
+			f := []string{"F1", "F2"}[g.IntN(2)]
+			add = append(add,
+				simStep{At: at, Op: "fadd", S: f, T: "", Added: true},
+				simStep{At: at + time.Minute, Op: "add", N: n, S: f, D: dNow, Added: true},
+				simStep{At: at + time.Duration(2+g.IntN(4))*time.Minute, Op: "frole", S: f, T: `\Junk`, Added: true},
+				simStep{At: at + time.Duration(7+g.IntN(8))*time.Minute, Op: "frole", S: f, T: "", Added: true})
+		}
+	}
+	if g.IntN(4) == 0 {
+		add = append(add, simStep{At: 20*time.Minute + time.Duration(g.Int64N(int64(end))), Op: "reconnect", Added: true})
+	}
+	if kind == contracts.MailboxOutlook && g.IntN(6) == 0 {
+		add = append(add, simStep{At: time.Minute, Op: "folders", D: 40 + g.IntN(60), Added: true})
+	}
+	sc.Steps = append(sc.Steps, add...)
+	sort.SliceStable(sc.Steps, func(i, j int) bool { return sc.Steps[i].At < sc.Steps[j].At })
+}
+
+// withoutLater is sc as it was pinned: no later model's steps or slowness.
+func withoutLater(sc *simScript) *simScript {
+	out := *sc
+	out.Slow.Command, out.Slow.Over = 0, 0
+	out.Steps = slices.DeleteFunc(slices.Clone(sc.Steps), func(s simStep) bool { return s.Added })
+	return &out
 }
 
 func simFolderStep(g *rand.Rand, kind contracts.MailboxKind) simStep {
@@ -668,6 +724,11 @@ func (r *simRun) apply(s simStep) {
 			r.tokens.mu.Lock()
 			r.tokens.gone = true
 			r.tokens.mu.Unlock()
+		}
+	case "folders":
+		// Many folders of the person's, empty, under the inbox.
+		for i := range s.D {
+			r.graphFolderAt(fmt.Sprintf("many/%d", i), r.graphFolder("inbox"))
 		}
 	case "reconnect":
 		r.prov.mu.Lock()
