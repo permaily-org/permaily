@@ -507,7 +507,10 @@ func TestF13ABreakAfterARotation(t *testing.T) {
 	refused := func(rotated string) providerstest.TokenAnswer {
 		return providerstest.TokenAnswer{Refreshed: providers.Refreshed{AccessToken: providers.NewSecret("refused-token"), RefreshToken: providers.NewSecret(rotated), ExpiresAt: start.AddDate(1, 0, 0)}}
 	}
-	w.tokens.answer(refused("M.rotated-1"), refused("M.rotated-2"))
+	w.tokens.answer(refused("M.rotated-1"), refused("M.rotated-2"), refused("M.rotated-3"), refused("M.rotated-4"))
+	// Refused at its first call in two polls in a row (D33).
+	w.poll(a, id)
+	w.clock.Advance(providersync.PollEvery + providersync.PollJitter)
 	w.poll(a, id)
 	g := w.grantOf(a, id)
 	if g.State != mailboxes.GrantBroken || g.BrokenWhy != providers.WhyUnauthorized || len(w.queue.all()) != 1 {

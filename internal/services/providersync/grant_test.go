@@ -154,14 +154,24 @@ func TestT25ABrokenGrant(t *testing.T) {
 			t.Fatal("connecting again did not resume from the cursor")
 		}
 	})
-	t.Run("a second 401", func(t *testing.T) {
+	t.Run("a fresh token refused in two polls", func(t *testing.T) {
+		// A fresh token refused at its first call breaks the grant only
+		// when the poll before ended so too: once, it may be a token
+		// invalidated between its refresh and its use (found by the
+		// simulation, Outlook 680: the person was asked to reconnect a
+		// grant whose refresh still worked).
 		w, a, _, id := connected(t, contracts.MailboxGmail)
 		bad := providerstest.TokenAnswer{Refreshed: providers.Refreshed{AccessToken: providers.NewSecret("ya29.refused"), ExpiresAt: start.AddDate(1, 0, 0)}}
-		w.tokens.answer(bad, bad)
+		w.tokens.answer(bad, bad, bad, bad)
+		w.poll(a, id)
+		if g := w.grantOf(a, id); g.State == mailboxes.GrantBroken || w.tokens.count() != 2 {
+			t.Fatalf("one poll: grant %+v after %d refreshes", g, w.tokens.count())
+		}
+		w.clock.Advance(providersync.PollEvery + providersync.PollJitter)
 		w.poll(a, id)
 		g := w.grantOf(a, id)
-		if g.State != mailboxes.GrantBroken || g.BrokenWhy != providers.WhyUnauthorized || w.tokens.count() != 2 {
-			t.Fatalf("grant %+v after %d refreshes", g, w.tokens.count())
+		if g.State != mailboxes.GrantBroken || g.BrokenWhy != providers.WhyUnauthorized || w.tokens.count() != 4 {
+			t.Fatalf("two polls: grant %+v after %d refreshes", g, w.tokens.count())
 		}
 	})
 	t.Run("AUTHENTICATIONFAILED in two polls", func(t *testing.T) {

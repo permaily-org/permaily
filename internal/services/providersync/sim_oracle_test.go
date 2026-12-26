@@ -573,8 +573,15 @@ func (o *simOracle) settled() {
 	// holds stays, nothing more is owed to it (ADR 0042, "States").
 	broken := false
 	if g, err := o.mb.Grant(context.Background(), *b); err != nil || g.State != mailboxes.GrantOK {
-		broken = true
-		o.gap("needs_reauth_at_the_end")
+		if !o.r.worldRevoked() {
+			// Only the world breaks a grant (its script revoked it): one
+			// the engine broke for slow or failing calls stops the
+			// person's mail until they act.
+			o.fail("reauth-without-cause", "P2", "the mailbox asks to be reconnected, but its grant was never revoked")
+		} else {
+			broken = true
+			o.gap("needs_reauth_at_the_end")
+		}
 	}
 	view, sync := o.syncView()
 	// What the person is shown is the engine's view (the counts live in

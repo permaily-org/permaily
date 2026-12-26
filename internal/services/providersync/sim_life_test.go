@@ -991,15 +991,28 @@ func (r *simRun) probe() {
 	r.oracle.fail("slow", "P3", "a message that arrived on a healthy mailbox two hours after the faults stopped was not copied within %s", bound)
 }
 
-// grantBroken says the mailbox needs the person's reauthorisation: it is
-// not polled, for a reason the record names.
+// grantBroken says the mailbox needs the person's reauthorisation because
+// the world revoked its grant: it is not polled, for a reason the record
+// names. A grant the engine broke on its own excuses nothing.
 func (r *simRun) grantBroken() bool {
 	b := r.oracle.readBox()
-	if b == nil {
+	if b == nil || !r.worldRevoked() {
 		return false
 	}
 	g, err := r.oracle.mb.Grant(context.Background(), *b)
 	return err != nil || g.State != mailboxes.GrantOK
+}
+
+// worldRevoked says the script's last word on the grant is a revocation
+// (an IMAP password changed, an OAuth grant gone), not yet reconnected.
+func (r *simRun) worldRevoked() bool {
+	r.prov.mu.Lock()
+	imap := r.prov.authFail
+	r.prov.mu.Unlock()
+	r.tokens.mu.Lock()
+	oauth := r.tokens.gone
+	r.tokens.mu.Unlock()
+	return imap || oauth
 }
 
 // The work and room of a slow life (the fifth review of #310): its time

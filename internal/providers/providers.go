@@ -979,7 +979,8 @@ const (
 	OutcomeUnavailable Outcome = "unavailable"
 	// OutcomeTimeout: a call past its 30 seconds, or the step's deadline.
 	OutcomeTimeout Outcome = "timeout"
-	// OutcomeUnauthorized: a 401: refreshed once; a second breaks the grant.
+	// OutcomeUnauthorized: a 401: refreshed once; a fresh token refused at
+	// its first call in two polls in a row breaks the grant.
 	OutcomeUnauthorized Outcome = "unauthorized"
 	// OutcomeForbidden: a Graph 403 or conditional-access challenge; three
 	// in a row break the grant.

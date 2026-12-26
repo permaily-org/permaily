@@ -364,6 +364,19 @@ var simPinned = []struct {
 		script: generate(3069, contracts.MailboxOutlook, 30),
 	},
 	{
+		// D33: the world invalidated the access token twice in one poll;
+		// the second 401, after a step that had read with the refreshed
+		// token, broke a grant whose refresh still worked.
+		name: "a token invalidated twice in a poll keeps the grant", defect: "D33", want: "",
+		script: generate(833, contracts.MailboxGmail, 30),
+	},
+	{
+		// D33: the world invalidated the token again between its refresh
+		// and its first use; one such refusal broke the grant.
+		name: "a fresh token refused once keeps the grant", defect: "D33", want: "",
+		script: generate(680, contracts.MailboxOutlook, 30),
+	},
+	{
 		// D30: an enclave back after seven hours took its old walk for the
 		// listing, reset a folder and reconciled every claim again.
 		name: "an enclave back changes no folder on its outdated walk", defect: "D30", want: "",

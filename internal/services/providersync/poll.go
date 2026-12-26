@@ -29,7 +29,13 @@ type pollState struct {
 	until   time.Time // the lease's
 	outcome providers.Outcome
 	failure *providers.Failure
-	// refreshed: a 401 already made this poll refresh once.
+	// refreshed: a 401 already made this poll refresh once. A 401 breaks
+	// the grant only when the token that refresh gave failed at its first
+	// call; one that read first, or after a step that ended well, is a new
+	// 401, refreshed once again (found
+	// by the simulation, Gmail 833, Outlook 680: an access token
+	// invalidated twice in a poll asked the person to reconnect a grant
+	// whose refresh still worked).
 	refreshed bool
 	domain    string
 	// broke: this poll wrote the grant broken (or found it so).
@@ -376,6 +382,8 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 	if ps.outcome == providers.OutcomeOK || ps.outcome == "" {
 		ps.outcome = providers.OutcomeOK
 	}
+	// A step that ended well read with its token: a later 401 is a new one.
+	ps.refreshed = false
 	return more
 }
 
@@ -532,8 +540,14 @@ func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, s
 		e.breakGrant(ctx, st.box, g, f.Why)
 	case errors.Is(err, providers.ErrUnauthorized):
 		e.dropToken(st.box.Box.MailboxID)
-		if ps.refreshed {
-			e.breakGrant(ctx, st.box, g, providers.WhyUnauthorized)
+		if ps.refreshed && st.budget != nil && st.budget.made() < 2 {
+			if in(providers.OutcomeUnauthorized) {
+				e.breakGrant(ctx, st.box, g, providers.WhyUnauthorized)
+				return
+			}
+			// A fresh token refused at its first call, once: the poll
+			// ends unauthorized, and the next refreshes and tries again;
+			// refused so there too, the grant is broken.
 			return
 		}
 		// Refresh once: the next step refreshes and tries again.

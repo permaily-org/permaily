@@ -234,6 +234,13 @@ func (b *stepBudget) perCall() time.Duration {
 	return max(0, b.e.now().Sub(b.first)-b.waited) / time.Duration(b.calls-1)
 }
 
+// made is how many calls this step has charged.
+func (b *stepBudget) made() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls
+}
+
 // keepPace keeps the pace this step measured for the next (H7).
 func (b *stepBudget) keepPace() {
 	b.mu.Lock()
