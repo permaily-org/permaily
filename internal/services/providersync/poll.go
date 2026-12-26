@@ -46,8 +46,12 @@ type pollState struct {
 	box401    *mailboxes.ProviderBox
 	// auth: the authorisation (the grant's GrantedAt) the poll's last step
 	// read with, what its outcome counts against (U5).
-	auth   time.Time
-	domain string
+	auth time.Time
+	// cut counts the poll's steps that ran out of their time; progressed
+	// says one ended (U1).
+	cut        int
+	progressed bool
+	domain     string
 	// broke: this poll wrote the grant broken (or found it so).
 	broke bool
 	// again: the step failed in a way the next step retries (a 401 met
@@ -146,9 +150,26 @@ func (e *Engine) poll(ctx context.Context, q queued) string {
 			break
 		}
 	}
+	if ps.outcome == providers.OutcomeOK && ps.cut > 0 && !ps.progressed {
+		// Every step ran out of its time inside a call or its reads, and
+		// none ended: nothing was read, whatever the provider. It ends as
+		// a timeout, backed off from and shown (CheckedAt stays, the
+		// backoff is the view's), never OK for ever (the sixth review,
+		// U1: a slow IMAP server's every command at 24 seconds).
+		ps.outcome = providers.OutcomeTimeout
+		e.count("poll_no_progress")
+	}
 	e.release(ctx, q, se, ps, time.Time{})
 	return ps.domain
 }
+
+// IMAPSlowestCommand is the slowest an IMAP server's every command may
+// answer with everything working: each call, its commands all, within its
+// bound (providers.CallTimeout), the largest a presence check's (EXAMINE,
+// UID SEARCH, the FETCH that confirms an absence, a LIST), and a step's
+// session and a call more within its time (the sixth review, U1). Past it
+// a call is a timeout, the poll a failure backed off from and shown.
+const IMAPSlowestCommand = 6 * time.Second
 
 // errPanicked is a step that panicked: recovered, it ends that step as
 // unavailable, so its mailbox backs off and no other mailbox is touched.
@@ -348,6 +369,7 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 		// The step's time passed in its strict reads: no store call after
 		// it (T196); the poll goes on with another step.
 		e.count("step_out_of_time")
+		ps.cut++
 		ps.again = true
 		return ps.takeAgain()
 	}
@@ -416,6 +438,7 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 	if ps.outcome == providers.OutcomeOK || ps.outcome == "" {
 		ps.outcome = providers.OutcomeOK
 	}
+	ps.progressed = true
 	// A step that ended well read with its token: a later 401 is a new one.
 	ps.refreshed = false
 	return more
@@ -559,12 +582,14 @@ func (e *Engine) dropToken(mailbox string) {
 func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, sched *Schedule, err error) {
 	ps := st.ps
 	ps.folds = nil
-	if st.ctx != nil && st.ctx.Err() != nil && !errors.Is(err, errPanicked) {
+	if st.ctx != nil && st.ctx.Err() != nil && !errors.Is(err, errPanicked) && !errors.Is(err, providers.ErrTimeout) {
 		// The step's own deadline passed while a call was under way (an
 		// adapter may answer it as its own cancellation): the step ran out
-		// of time, the provider did not fail; its work goes on in the next step or poll
+		// of time, the provider did not fail; its work goes on in the next step or poll.
+		// A call's own bound that came first is the provider's timeout (U1)
 		// (claims it left are taken over once stale), with no backoff.
 		e.count("step_out_of_time")
+		ps.cut++
 		ps.again = true
 		return
 	}

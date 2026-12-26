@@ -19,35 +19,71 @@ import (
 	"github.com/permaily-org/permaily/internal/store"
 )
 
-func TestSixthReviewRealIMAP24(t *testing.T) {
-	w := realWorld(t, contracts.MailboxIMAP)
+// slowIMAPWorld is a real IMAP mailbox with one message copied, then
+// expunged, and a new one arrived, every command from then on answering
+// in pace (the sixth review, U1).
+func slowIMAPWorld(t *testing.T, pace time.Duration) (w *world, a *enclave, id string, gone, arrived providers.Occurrence, counts map[string]int) {
+	w = realWorld(t, contracts.MailboxIMAP)
 	w.history = 0
-	a := w.enclave()
+	w.withIMAPBound(providers.CallTimeout)
+	a = w.enclave()
 	w.fill()
-	id := w.connect(a)
-	o := w.real.im.Add(t, providerstest.Message(1), w.clock.Now())
+	id = w.connect(a)
+	gone = w.real.im.Add(t, providerstest.Message(1), w.clock.Now())
 	w.settle(a, id, 3)
-	if !w.stored(a, id, o) {
+	if !w.stored(a, id, gone) {
 		t.Fatal("setup: not copied")
 	}
-	w.real.im.Delete(t, o)
-	n := w.real.im.Add(t, providerstest.Message(2), w.clock.Now())
+	w.real.im.Delete(t, gone)
+	arrived = w.real.im.Add(t, providerstest.Message(2), w.clock.Now())
 	w.clock.Advance(providersync.PresenceEvery)
-	counts := map[string]int{}
+	counts = map[string]int{}
 	w.real.im.SetScript(func(c imaptest.Command) *imaptest.Reply {
 		counts[c.Name]++
-		w.clock.Advance(24 * time.Second)
+		// A second at a time, so each bound ends when it falls due.
+		for range int(pace / time.Second) {
+			w.clock.Advance(time.Second)
+		}
 		return nil
 	})
+	return w, a, id, gone, arrived, counts
+}
+
+// TestSixthReviewRealIMAPAtTheSlowestPace: at IMAPSlowestCommand a
+// command, every call fits its bound (providers.CallTimeout) and a step
+// its session and a call more: new mail is copied and the expunged copy
+// goes.
+func TestSixthReviewRealIMAPAtTheSlowestPace(t *testing.T) {
+	w, a, id, gone, arrived, counts := slowIMAPWorld(t, providersync.IMAPSlowestCommand)
 	for range 8 {
 		w.poll(a, id)
 		w.clock.Advance(providersync.PollEvery)
 	}
-	if !w.stored(a, id, n) {
-		t.Errorf("new mail never copied; commands=%v engine=%v claim=%+v", counts, a.Counts(), w.claim(a, id, n))
+	if !w.stored(a, id, arrived) {
+		t.Errorf("new mail never copied; commands=%v engine=%v claim=%+v", counts, a.Counts(), w.claim(a, id, arrived))
 	}
-	if c := w.claim(a, id, o); c != nil && c.State != mailboxes.ClaimGone {
+	if c := w.claim(a, id, gone); c != nil && c.State != mailboxes.ClaimGone {
 		t.Errorf("expunged copy remains; claim=%+v", c)
+	}
+}
+
+// TestSixthReviewRealIMAP24: at 24 seconds a command a call of several
+// commands passes its bound: the poll ends as a failure, backed off from,
+// and the view shows it (no check since, a backoff); never a poll that
+// ends OK having read nothing.
+func TestSixthReviewRealIMAP24(t *testing.T) {
+	w, a, id, _, _, counts := slowIMAPWorld(t, 24*time.Second)
+	before := w.clock.Now()
+	w.poll(a, id)
+	sc, err := a.ScheduleOf(bg, id)
+	must(t, err)
+	if sc.LastOutcome == providers.OutcomeOK || sc.Failures == 0 || !sc.BackoffUntil.After(w.clock.Now()) {
+		t.Fatalf("a poll at 24 s a command ended %s, %d failures, backoff %v; commands=%v engine=%v", sc.LastOutcome, sc.Failures, sc.BackoffUntil, counts, a.Counts())
+	}
+	_, v, err := a.SyncView(bg, w.box(a, id).Box, contracts.MailboxIMAP)
+	must(t, err)
+	if v.CheckedAt.After(before) || v.BackoffUntil.IsZero() {
+		t.Fatalf("the view does not show it: checked %v, backoff %v", v.CheckedAt, v.BackoffUntil)
 	}
 }
 

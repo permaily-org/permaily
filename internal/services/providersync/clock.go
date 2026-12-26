@@ -53,13 +53,20 @@ type deadlineCtx struct {
 
 // withDeadline is parent ended at deadline by clock, and its cancel.
 func withDeadline(parent context.Context, clock Clock, deadline time.Time) (*deadlineCtx, context.CancelFunc) {
+	return withDeadlineCause(parent, clock, deadline, context.DeadlineExceeded)
+}
+
+// withDeadlineCause is withDeadline whose own end has cause: a provider
+// call's bound ends with providers.ErrTimeout, so its adapter tells it
+// from its step's end, whichever the clock reached first (U1).
+func withDeadlineCause(parent context.Context, clock Clock, deadline time.Time, cause error) (*deadlineCtx, context.CancelFunc) {
 	// Each provider call made under it is bounded on the same clock
 	// (providers.CallContext, R3).
 	parent = providers.WithCallClock(parent, func(p context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-		return withDeadline(p, clock, clock.Now().Add(d))
+		return withDeadlineCause(p, clock, clock.Now().Add(d), providers.ErrTimeout)
 	})
 	ctx, cancel := context.WithCancelCause(parent)
-	stop := clock.AfterFunc(deadline.Sub(clock.Now()), func() { cancel(context.DeadlineExceeded) })
+	stop := clock.AfterFunc(deadline.Sub(clock.Now()), func() { cancel(cause) })
 	return &deadlineCtx{Context: ctx, clock: clock, deadline: deadline}, func() {
 		stop()
 		cancel(context.Canceled)
@@ -70,8 +77,12 @@ func withDeadline(parent context.Context, clock Clock, deadline time.Time) (*dea
 // the deadline, whether or not the timer has fired yet.
 func (c *deadlineCtx) Err() error {
 	if err := c.Context.Err(); err != nil {
-		if cause := context.Cause(c.Context); errors.Is(cause, context.DeadlineExceeded) {
+		cause := context.Cause(c.Context)
+		if errors.Is(cause, context.DeadlineExceeded) {
 			return cause
+		}
+		if errors.Is(cause, providers.ErrTimeout) {
+			return context.DeadlineExceeded
 		}
 		return err
 	}

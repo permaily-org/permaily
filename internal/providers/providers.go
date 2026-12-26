@@ -1177,10 +1177,18 @@ func WithCallClock(ctx context.Context, c CallClock) context.Context {
 }
 
 // CallContext is one call's context, bounded at d on the step's clock when
-// ctx carries one (WithCallClock), on the wall clock otherwise.
+// ctx carries one (WithCallClock), on the wall clock otherwise. Its own
+// bound ends it with ErrTimeout as its cause (context.Cause), an end of ctx
+// with ctx's: TimedOut tells them apart.
 func CallContext(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	if c, ok := ctx.Value(callClockKey{}).(CallClock); ok && c != nil {
 		return c(ctx, d)
 	}
-	return context.WithTimeout(ctx, d)
+	return context.WithTimeoutCause(ctx, d, ErrTimeout)
+}
+
+// TimedOut says a context of CallContext ended at its own bound, before
+// its parent did.
+func TimedOut(ctx context.Context) bool {
+	return ctx.Err() != nil && errors.Is(context.Cause(ctx), ErrTimeout)
 }

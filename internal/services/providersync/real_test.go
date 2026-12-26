@@ -44,6 +44,9 @@ type played struct {
 	gm      *gmailtest.Server
 	gr      *graphtest.Server
 	im      *imaptest.Server
+	// imapDial is the IMAP adapter's dial, to build it again with another
+	// bound (withIMAPBound).
+	imapDial pimap.Dial
 	// down makes the proxy refuse every tunnel: the provider unreachable
 	// (setDown closes the transport's idle connections, so none is reused).
 	down      atomic.Bool
@@ -121,6 +124,7 @@ func realWorld(t *testing.T, kind contracts.MailboxKind) *world {
 	case contracts.MailboxIMAP:
 		d := policy.IMAP(cfg)
 		p.closeIdle = func() {}
+		p.imapDial = d.Dial
 		p.adapter = pimap.New(pimap.Config{Dial: d.Dial, Hosts: []pimap.Host{p.im.Host()}, Timeout: 10 * time.Second})
 	}
 	t.Cleanup(func() {
@@ -786,4 +790,11 @@ func TestH7SlowGraphCopiesRoundAndLiveMail(t *testing.T) {
 			t.Logf("at %v a request: the round's message in %d polls, a live one in %d more", latency, first, live)
 		})
 	}
+}
+
+// withIMAPBound builds the world's IMAP adapter again with bound as its
+// call timeout (providers.CallTimeout in production), before an enclave
+// is made.
+func (w *world) withIMAPBound(bound time.Duration) {
+	w.real.adapter = pimap.New(pimap.Config{Dial: w.real.imapDial, Hosts: []pimap.Host{w.real.im.Host()}, Timeout: bound})
 }
