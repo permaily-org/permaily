@@ -882,6 +882,15 @@ func (o *simOracle) admissionByDate(oc *simOcc, c mailboxes.ProviderClaim, view 
 		// a finding (the eighth round's 49293).
 		return expMustNot, "a graph change of a message older than the window"
 	}
+	if oc.servedLive && sc.Kind == contracts.MailboxOutlook && o.graphOld(oc.date) && c.Key != "" && c.Origin != mailboxes.OriginLive {
+		// The same change with a claim never told live (one made while the
+		// message was inside the window, then cut): judged by its date as
+		// the engine judges it at the takeover, the retention included; a
+		// copy made inside the window stays, none is owed outside it
+		// (Outlook 70409: the retention lowered to 7 days ended a claim of
+		// a message dated 11 days back).
+		return expEither, "graph_change_dated_out_never_live"
+	}
 	if oc.servedLive {
 		return expMust, "told as live"
 	}

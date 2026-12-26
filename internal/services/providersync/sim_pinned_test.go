@@ -647,6 +647,15 @@ var simPinned = []struct {
 		name: "an old epoch is judged with the retention its step read", defect: "6f-g2-retention", want: "", later: true,
 		script: generate(63067, contracts.MailboxIMAP, 30),
 	},
+	{
+		// The fresh range on 44b62f1: a claim of a Graph change made while
+		// the message was inside the window, cut, then the retention
+		// lowered to 7 days; the claims walk's takeover refused it by date
+		// (the message 11 days old), as the rule says. The oracle asked a
+		// copy of it as told live; it judges such a claim by date now.
+		name: "a graph claim never told live is judged by date at its takeover", defect: "70409-retention", want: "", later: true,
+		script: generate(70409, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
