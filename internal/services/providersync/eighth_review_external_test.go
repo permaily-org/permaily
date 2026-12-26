@@ -25,6 +25,10 @@ import (
 	"github.com/permaily-org/permaily/internal/store"
 )
 
+// TestEighthReviewLegacyUnitLosesReturn guards W2 and X8 together: a unit
+// start without its reading's link is not resumed (W2), and a refusal for
+// place whose mark was lost is judged again (X8); either alone keeps the
+// message, and the test fails only with both removed.
 func TestEighthReviewLegacyUnitLosesReturn(t *testing.T)            { eighthResumeUnit(t, true) }
 func TestEighthReviewNewUnitSavedAfterSurvivesRestart(t *testing.T) { eighthResumeUnit(t, false) }
 func eighthResumeUnit(t *testing.T, legacy bool) {
@@ -54,21 +58,32 @@ func eighthResumeUnit(t *testing.T, legacy bool) {
 			g.Move(m, under)
 		}
 	})
-	// The step's end write is lost: the poll ends there, the unit begun,
-	// the inbox's cursor where it was.
-	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeySync})
-	pollCtx, cancel := context.WithCancel(bg)
-	done := make(chan providers.Outcome, 1)
-	go func() { done <- a.PollNow(pollCtx, id) }()
-	cut.Wait(t)
-	cancel()
-	cut.Fail(providersynctest.ErrCut)
-	<-done
-	g.OnRequest(nil)
-	if !moved {
-		t.Fatal("setup: the move was not made")
-	}
+	// The step's end write is lost once the claim is excluded: the poll
+	// ends there, the unit begun, the inbox's cursor where it was. (Lost at
+	// that state, not at the poll's first sync write: since well-known ids
+	// are kept, the first step reads the inbox and its import waits for the
+	// next step, so the first sync write comes before any claim.)
 	occ := providers.Occurrence{Kind: contracts.MailboxOutlook, ID: m}
+	pollCtx, cancel := context.WithCancel(bg)
+	defer cancel()
+	previous := w.st.Interrupt
+	lost := false
+	w.st.Interrupt = func(ctx context.Context, step store.Step, p, k string) error {
+		if !lost && step == store.StepEntry && k == mailboxes.KeySync {
+			if c := w.claim(a, id, occ); c != nil && c.State == mailboxes.ClaimExcluded {
+				lost = true
+				cancel()
+				return providersynctest.ErrCut
+			}
+		}
+		return previous(ctx, step, p, k)
+	}
+	a.PollNow(pollCtx, id)
+	w.st.Interrupt = previous
+	g.OnRequest(nil)
+	if !moved || !lost {
+		t.Fatalf("setup: moved %v, end write lost %v", moved, lost)
+	}
 	c := w.claim(a, id, occ)
 	if c == nil || c.State != mailboxes.ClaimExcluded {
 		t.Fatalf("setup: the claim is %+v", c)
