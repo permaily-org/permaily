@@ -337,6 +337,26 @@ func (p *simProvider) graphMove(id, folder string) {
 	}
 }
 
+// unplaced says the occurrence of key k is where no listing places it (a
+// Graph folder past the depth bound or gone from the tree, an IMAP folder
+// with no class), not in a known excluded subtree.
+func (p *simProvider) unplaced(k string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	oc := p.occ[k]
+	if oc == nil {
+		return false
+	}
+	switch p.kind {
+	case contracts.MailboxOutlook:
+		m := p.msgs[oc.o.ID]
+		return m != nil && p.graphClass(m.parent) == providers.ClassUnknown
+	case contracts.MailboxIMAP:
+		return p.imapClass(oc.o.Folder) == providers.ClassUnknown
+	}
+	return false
+}
+
 // graphParentOf is the folder a Graph message of the occurrence key is in
 // now; empty for any other.
 func (p *simProvider) graphParentOf(k string) string {

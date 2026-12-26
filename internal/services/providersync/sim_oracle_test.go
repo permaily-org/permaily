@@ -644,7 +644,7 @@ func (o *simOracle) settled() {
 		if c, ok := byOcc[k]; ok {
 			switch c.State {
 			case mailboxes.ClaimImporting, mailboxes.ClaimChecking, mailboxes.ClaimDeleting:
-				if c.State == mailboxes.ClaimImporting && oc.status == stOther && n == 0 {
+				if c.State == mailboxes.ClaimImporting && oc.status == stOther && n == 0 && o.r.prov.unplaced(k) {
 					// Its message is in a place no listing classes: "a
 					// parent the listing does not place is not terminal".
 					// One whose copy is published is no gap: its import is
@@ -801,10 +801,14 @@ func (o *simOracle) admissionByDate(oc *simOcc, c mailboxes.ProviderClaim, view 
 	if !c.ReceivedAt.IsZero() && c.ReceivedAt.After(made) {
 		made = c.ReceivedAt
 	}
-	if o.heldN[oc.n] && time.Now().After(made.AddDate(0, 0, o.retentionMin()).Add(-24*time.Hour)) {
-		// A copy of it was held and its retention has ended, or nearly
-		// (a slow life's settle may run for weeks): nothing more is owed.
-		// One never held is still owed: its retention is no excuse.
+	if o.heldN[oc.n] && time.Now().After(made.AddDate(0, 0, o.retentionMin()).Add(-mailboxes.IngestDeadline-mailboxes.ClockSkew)) {
+		// A copy of it was held and its retention has ended (a slow
+		// life's settle may run for weeks): nothing more is owed. The
+		// allowance begins where the engine's own rule stops writing to a
+		// claim, IngestDeadline plus ClockSkew before its expiry
+		// (mailboxes' nearExpiry, ErrClaimTooOld), not a day before (the
+		// seventh review, V5). One never held is still owed: its retention
+		// is no excuse.
 		return expEither, "retention_ended"
 	}
 	if oc.servedLive {
@@ -1245,7 +1249,10 @@ func (o *simOracle) quiet(ops []simOp) {
 			occ = it.occ
 		}
 		if occ != "" {
-			if oc := o.r.prov.occOf(occ); oc != nil && oc.status == stOther {
+			if oc := o.r.prov.occOf(occ); oc != nil && oc.status == stOther && o.r.prov.unplaced(occ) {
+				// Where no listing places it, a claim waits (not a known
+				// excluded subtree, whose claims end: the seventh review's
+				// audit).
 				continue
 			}
 			if oc := o.r.prov.occOf(occ); oc != nil && oc.status == stGoneEpoch {
