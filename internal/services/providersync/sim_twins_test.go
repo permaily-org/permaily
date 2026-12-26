@@ -171,3 +171,50 @@ func TestTwinD35IMAPDeletionStoppedBeforeItsCopysDeleteIsFinished(t *testing.T) 
 		})
 	}
 }
+
+// D34's twins for Gmail and IMAP (the owner's ruling on the 6e findings):
+// while another enclave's younger claim holds a unit, Gmail and IMAP hold
+// the later mail of that stream until the claim is stale, ClaimStale (70 s,
+// under a poll): not copied 20 s after it came, copied at the first poll
+// after ClaimStale. Gmail's history is one ordered stream and the waiting
+// unit ends the poll; IMAP keeps its live slice while its unit waits. D34's
+// stronger rule, the next read bringing what came since, is Graph's alone
+// (TestAWaitingUnitDoesNotHideNewMail).
+func TestTwinD34GmailAndIMAPHoldLaterMailUntilClaimStale(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxIMAP} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			w.history = 0
+			a, b := w.enclave(), w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 3)
+			x := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+			failed := false
+			w.fake.Before = func(c providerstest.Call) error {
+				if c.Method == "raw" && !failed {
+					failed = true
+					return providers.ErrUnavailable
+				}
+				return nil
+			}
+			w.poll(b, id)
+			if c := w.claim(b, id, x); !failed || c == nil || c.State != mailboxes.ClaimImporting {
+				t.Fatalf("setup: B's import was not cut before its body: %+v", c)
+			}
+			w.fake.Before = nil
+			w.poll(a, id)
+			y := w.fake.Add(t, providerstest.Message(2), w.clock.Now())
+			w.clock.Advance(20 * time.Second)
+			w.poll(a, id)
+			if w.stored(a, id, y) {
+				t.Fatal("the later mail was copied while the younger claim held its unit: the bound changed, restate it")
+			}
+			w.clock.Advance(mailboxes.ClaimStale)
+			w.poll(a, id)
+			if !w.stored(a, id, y) || !w.stored(a, id, x) {
+				t.Fatalf("at the first poll after ClaimStale: later %v, held %v; %v", w.stored(a, id, y), w.stored(a, id, x), a.Counts())
+			}
+		})
+	}
+}

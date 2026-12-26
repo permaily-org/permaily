@@ -598,12 +598,27 @@ var simPinned = []struct {
 		name: "a graph life settles quiet, again", defect: "X10-not-quiet", want: "", later: true,
 		script: generate(58325, contracts.MailboxOutlook, 30),
 	},
-	// X10's Outlook 54600, 58650, 58946 and 56511 are not pinned: the take-over
-	// of a cut Graph import is cut again (the engine's, for the main
-	// author), and which of them shows it depends on the architecture's
-	// arithmetic (54600, 58650 and 58946 on arm64, 56511 on amd64);
-	// TestX10FindingGraphCutImportCutAgainAtTakeOver on
-	// tmp/310-6e-sim-findings plays the four.
+	// X10's Outlook 54600, 58650, 58946 and 56511: the take-over of a cut
+	// Graph import was cut again, and which of them showed it depended on
+	// the architecture's arithmetic (54600, 58650 and 58946 on arm64, 56511
+	// on amd64; one arithmetic since d4aab3c); mended by X9 (c974b93: no
+	// claim before the place is settled).
+	{
+		name: "a cut graph import is copied at its take-over", defect: "X10-take-over", want: "", later: true,
+		script: generate(54600, contracts.MailboxOutlook, 30),
+	},
+	{
+		name: "a cut graph import is copied at its take-over, again", defect: "X10-take-over", want: "", later: true,
+		script: generate(58650, contracts.MailboxOutlook, 30),
+	},
+	{
+		name: "a cut graph import is copied at its take-over, a third", defect: "X10-take-over", want: "", later: true,
+		script: generate(58946, contracts.MailboxOutlook, 30),
+	},
+	{
+		name: "a cut graph import is copied at its take-over, a fourth", defect: "X10-take-over", want: "", later: true,
+		script: generate(56511, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
