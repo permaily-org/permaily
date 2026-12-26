@@ -333,6 +333,7 @@ func (e *Engine) listDue(ctx context.Context, partition, after string, limit int
 // stays where it is.
 func (e *Engine) consider(ctx context.Context, rb *readBudget, ent store.Entry) {
 	e.mu.Lock()
+	e.stuck(ent.Key)
 	busy := e.ready.held[ent.Key] || e.ready.running[ent.Key]
 	full := e.ready.total >= ReadyMax
 	e.mu.Unlock()
@@ -396,8 +397,78 @@ func (e *Engine) consider(ctx context.Context, rb *readBudget, ent store.Entry) 
 	if account == "" {
 		account = "?" + ent.Key
 	}
-	e.ready.admit(queued{mailbox: ent.Key, account: account, kind: se.s.Kind, due: ent})
+	if e.ready.admit(queued{mailbox: ent.Key, account: account, kind: se.s.Kind, due: ent}) {
+		e.markSince(ent.Key)
+	}
 	e.mu.Unlock()
+}
+
+// HeldFor bounds how long a mailbox stays held ready and not picked; a
+// poll runs at most PollBudget under a lease of LeaseFor, so one running
+// past LeaseFor and a step's IngestDeadline is past its own bounds.
+const HeldFor = DeepEvery
+
+// stuck is the defence of 6f's family S (a mailbox nobody polls any more):
+// a mailbox held ready longer than HeldFor without being picked is let go,
+// counted ready_stale, so the scan that meets its due entry admits it
+// again; a poll running past its lease and a step is counted poll_overrun
+// once and never let go, since a second poll of one mailbox in one enclave
+// could then run beside it (rule 4). The caller holds e.mu.
+func (e *Engine) stuck(mailbox string) {
+	at, ok := e.since[mailbox]
+	if !ok {
+		return
+	}
+	age := e.now().Sub(at)
+	switch {
+	case e.ready.held[mailbox] && age > HeldFor:
+		e.ready.unhold(mailbox)
+		delete(e.since, mailbox)
+		e.counts["ready_stale"]++
+	case e.ready.running[mailbox] && age > LeaseFor+ingestDeadline && !e.overrun[mailbox]:
+		if e.overrun == nil {
+			e.overrun = map[string]bool{}
+		}
+		e.overrun[mailbox] = true
+		e.counts["poll_overrun"]++
+	}
+}
+
+// markSince notes that mailbox became held or began its poll now; the
+// caller holds e.mu.
+func (e *Engine) markSince(mailbox string) {
+	if e.since == nil {
+		e.since = map[string]time.Time{}
+	}
+	e.since[mailbox] = e.now()
+}
+
+// unhold drops a mailbox held ready from its queue.
+func (a *admission) unhold(mailbox string) {
+	for _, k := range a.kinds {
+		for i, account := range k.order {
+			items := k.accounts[account]
+			for n, q := range items {
+				if q.mailbox != mailbox {
+					continue
+				}
+				items = slices.Delete(items, n, n+1)
+				if len(items) == 0 {
+					delete(k.accounts, account)
+					k.order = slices.Delete(k.order, i, i+1)
+					if k.next > i {
+						k.next--
+					}
+				} else {
+					k.accounts[account] = items
+				}
+				k.n--
+				a.total--
+				delete(a.held, mailbox)
+				return
+			}
+		}
+	}
 }
 
 // ScheduleReadFor bounds the time a pass spends reading schedules, in all,
@@ -459,6 +530,8 @@ func (e *Engine) pollDone(q queued, domain *string) {
 	}
 	e.mu.Lock()
 	e.ready.done(q, *domain)
+	delete(e.since, q.mailbox)
+	delete(e.overrun, q.mailbox)
 	e.mu.Unlock()
 }
 
@@ -467,6 +540,10 @@ func (e *Engine) dispatch(ctx context.Context) {
 	for {
 		e.mu.Lock()
 		q, ok := e.ready.pick()
+		if ok {
+			e.markSince(q.mailbox)
+			delete(e.overrun, q.mailbox)
+		}
 		e.mu.Unlock()
 		if !ok {
 			return

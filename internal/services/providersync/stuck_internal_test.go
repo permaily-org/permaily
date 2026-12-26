@@ -44,3 +44,37 @@ func TestADeepPassThatEndedBeginsAgainAtTheOldest(t *testing.T) {
 		}
 	})
 }
+
+// TestAMailboxHeldReadyTooLongIsLetGo (the 6f defence): a mailbox held
+// ready longer than HeldFor without being picked is let go and counted, so
+// a scan admits it again; a poll running past its lease and a step is
+// counted once and stays running (rule 4: never two polls of one mailbox
+// in one enclave).
+func TestAMailboxHeldReadyTooLongIsLetGo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, err := New(Config{Entries: store.NewMemory(), Keys: keysFunc{}, Importer: noImporter{}, Grants: noGrants{}})
+		must(t, err)
+		const held, running = "mbx_abcdefghijklmnopqrstuvwxyz", "mbx_bcdefghijklmnopqrstuvwxya"
+		e.mu.Lock()
+		e.ready.admit(queued{mailbox: running, account: "a", kind: contracts.MailboxGmail})
+		e.ready.pick()
+		e.markSince(running)
+		e.ready.admit(queued{mailbox: held, account: "b", kind: contracts.MailboxGmail})
+		e.markSince(held)
+		e.mu.Unlock()
+		time.Sleep(HeldFor + time.Minute)
+		e.mu.Lock()
+		e.stuck(held)
+		e.stuck(running)
+		e.stuck(running)
+		stillHeld, stillRunning, total := e.ready.held[held], e.ready.running[running], e.ready.total
+		e.mu.Unlock()
+		c := e.Counts()
+		if stillHeld || total != 0 || c["ready_stale"] != 1 {
+			t.Errorf("a mailbox held ready %v: still held %v, %d ready, ready_stale %d", HeldFor+time.Minute, stillHeld, total, c["ready_stale"])
+		}
+		if !stillRunning || c["poll_overrun"] != 1 {
+			t.Errorf("a poll past its bound: still running %v (must be), poll_overrun %d (want 1)", stillRunning, c["poll_overrun"])
+		}
+	})
+}

@@ -143,6 +143,11 @@ type Engine struct {
 	scheduleRetry map[string]store.Entry
 	// retryFrom is where the next pass's retries begin (V4).
 	retryFrom string
+	// since is when each mailbox this enclave holds ready, or polls, began
+	// to be so (stuck, the 6f defence).
+	since map[string]time.Time
+	// overrun says a poll of the mailbox was counted past its bound.
+	overrun map[string]bool
 	// resetsOwed are the IMAP folders whose reset a step found and had no
 	// time to baseline, with the UIDVALIDITY of the cursor that met it: the
 	// next step baselines them first, without the read that found it, if
