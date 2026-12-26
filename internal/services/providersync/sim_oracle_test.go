@@ -91,6 +91,9 @@ func (f simFinding) String() string {
 }
 
 type simOracle struct {
+	// retentionBefore: the retention in force before each change of it
+	// (retentionDecided).
+	retentionBefore []simRetention
 	// dry: a judgement wouldSettle makes and forgets, not logged.
 	dry bool
 	// writes counts the writes of claims and copies seen.
@@ -410,8 +413,9 @@ func (o *simOracle) evidenceSince(occ string, seq uint64) bool {
 		switch s {
 		case stGoneEpoch:
 			// G2: an old epoch's copy goes only when the new epoch's
-			// enumeration admits the message by its date.
-			return !o.refusedByDate(oc.date)
+			// enumeration admits the message by its date, judged with the
+			// retention the deciding step read (retentionDecided).
+			return !o.refusedByDateWith(oc.date, o.retentionDecided())
 		case stExcluded:
 			return o.r.script.Kind != contracts.MailboxIMAP
 		}
@@ -725,11 +729,54 @@ func (o *simOracle) window() (lo, hi time.Time) {
 // refusedByDate: a listing now would refuse a message of date d, with a
 // day's margin either side (or d unknown).
 func (o *simOracle) refusedByDate(d time.Time) bool {
+	b := o.readBox()
+	if b == nil {
+		return true
+	}
+	return o.refusedByDateWith(d, b.RetentionDays)
+}
+
+// refusedByDateWith is refusedByDate under a retention of days.
+func (o *simOracle) refusedByDateWith(d time.Time, days int) bool {
 	if d.IsZero() {
 		return true
 	}
-	lo, hi := o.window()
+	b := o.readBox()
+	if b == nil {
+		return true
+	}
+	lo := b.ConnectedAt.AddDate(0, 0, -b.HistoryDays).Add(-providersync.ConnectMargin)
+	if r := time.Now().AddDate(0, 0, -days); r.After(lo) {
+		lo = r
+	}
+	hi := time.Now().Add(mailboxes.ClockSkew)
 	return d.Before(lo.Add(-24*time.Hour)) || d.After(hi.Add(24*time.Hour))
+}
+
+// simRetention is the retention in force until a change of it, at.
+type simRetention struct {
+	at   time.Time
+	days int
+}
+
+// retentionDecided is the longest retention a step deciding now may have
+// read: the mailbox's now, and the one before each change made within a
+// step's time (IngestDeadline), since a step decides on the mailbox it read
+// at its start (6f, IMAP 63067: an old epoch's copy deleted one second
+// after the retention went from 90 days to 30, by a step that read 90; the
+// message was held still through the folder it was renamed to).
+func (o *simOracle) retentionDecided() int {
+	b := o.readBox()
+	days := 0
+	if b != nil {
+		days = b.RetentionDays
+	}
+	for _, r := range o.retentionBefore {
+		if time.Since(r.at) <= mailboxes.IngestDeadline && r.days > days {
+			days = r.days
+		}
+	}
+	return days
 }
 
 // admittedByDate: a listing now would admit it, with a day's margin.

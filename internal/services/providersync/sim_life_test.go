@@ -764,6 +764,11 @@ func (r *simRun) apply(s simStep) {
 	case "retention":
 		days := s.D
 		id := r.mailbox
+		if b := r.oracle.readBox(); b != nil {
+			// The retention in force until now: a step that read the
+			// mailbox before the change decides on it (retentionDecided).
+			r.oracle.retentionBefore = append(r.oracle.retentionBefore, simRetention{at: time.Now(), days: b.RetentionDays})
+		}
 		r.personDo("retention", func(ctx context.Context) error {
 			_, err := r.web().Update(ctx, simCaller(), id, contracts.MailboxUpdate{RetentionDays: &days})
 			return err
@@ -1047,7 +1052,13 @@ func (r *simRun) probe() {
 	s := simStep{Op: "add", N: r.msgN, S: map[contracts.MailboxKind]string{contracts.MailboxGmail: "inbox", contracts.MailboxOutlook: "inbox", contracts.MailboxIMAP: "INBOX"}[r.script.Kind]}
 	r.apply(s)
 	r.oracle.afterWorld()
-	bound := providersync.PollEvery + providersync.PollJitter + 3*time.Minute
+	// The first poll after the probe, a pass and its step; and, for Graph,
+	// that poll's rotation up to the inbox, which may begin with a walk of
+	// every folder (an enclave whose walk went stale walks again, D30):
+	// the folder count is the life's (6f, Outlook 65997: 118 folders at 1.5
+	// seconds a call, a walk and the deltas before the inbox, copied at
+	// 8 min 59 s against 8 min 30 s).
+	bound := providersync.PollEvery + providersync.PollJitter + 3*time.Minute + r.probeRotation()
 	if r.script.Slow.Pace > 0 {
 		// A slow life's bound, computed from the life (slowProbe).
 		bound = r.slowProbe()

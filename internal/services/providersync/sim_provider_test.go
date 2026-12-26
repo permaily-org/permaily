@@ -1323,9 +1323,10 @@ func (p *simProvider) gmailHistory(r providers.LiveRequest) (providers.Page, err
 		pg.Units = append(pg.Units, providers.Unit{ID: l.unitIDs[i], Changes: []providers.Change{ch}})
 		// messageAdded is new mail; a label's change is no arrival (the
 		// eighth round's 49293 ruling: Gmail's changes are judged by date).
-		// An addition served with excluded labels (a draft, spam) tells
-		// nothing live: the engine claims nothing for it, and its later
-		// label change is judged by date (the tenth review, R10.3).
+		// An added record whose own labels are excluded tells nothing the
+		// engine admits (gmailUnit skips it), even when the message is
+		// included by now: a later change brings it, judged by its date
+		// (the tenth review, R10.3; 6f, Gmail 63455: added in Trash, labelled at once, dated ahead).
 		p.served(ch.Occurrence, ch.Kind == providers.ChangeAdded && ch.Class != providers.ClassExcluded)
 	}
 	if end == len(l.changes) {

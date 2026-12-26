@@ -619,6 +619,34 @@ var simPinned = []struct {
 		name: "a cut graph import is copied at its take-over, a fourth", defect: "X10-take-over", want: "", later: true,
 		script: generate(56511, contracts.MailboxOutlook, 30),
 	},
+	{
+		// 6f, family S: a deep pass that ended kept its position, and the
+		// next deep pass, an hour later, went on from it: the mailbox's only
+		// due minute, passed over under a crashed enclave's lease, was never
+		// read again, and no poll ran to the life's end (first bad f7b238c).
+		name: "a deep pass begins again at the oldest minute", defect: "6f-deep-position", want: "", later: true,
+		script: generate(63644, contracts.MailboxGmail, 30),
+	},
+	{
+		// 6f, the oracle: a Gmail message added in Trash and labelled at
+		// once was taken as told live; its date decides (49293's ruling).
+		name: "a gmail added record in an excluded place tells nothing live", defect: "6f-gmail-told-live", want: "", later: true,
+		script: generate(63455, contracts.MailboxGmail, 30),
+	},
+	{
+		// 6f, the oracle: the probe's first poll walked a hundred folders
+		// again (a walk gone stale, D30) before the inbox; the plain bound
+		// counts the rotation too (probeRotation).
+		name: "a graph probe's bound counts a walk of every folder", defect: "6f-probe-rotation", want: "", later: true,
+		script: generate(65997, contracts.MailboxOutlook, 30),
+	},
+	{
+		// 6f, the oracle: an old epoch's copy decided by a step that read the
+		// retention before it was lowered a second earlier (G2), the message
+		// held still through the folder F1 was renamed to.
+		name: "an old epoch is judged with the retention its step read", defect: "6f-g2-retention", want: "", later: true,
+		script: generate(63067, contracts.MailboxIMAP, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
