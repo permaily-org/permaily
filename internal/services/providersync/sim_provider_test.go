@@ -1524,7 +1524,11 @@ func (p *simProvider) imapSlice(name string, from providers.Position, below uint
 			size = simLarge
 		}
 		o := providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: name, UIDValidity: f.validity, UID: uid}
-		if m.large && p.imapClass(name) == providers.ClassIncluded {
+		if m.large {
+			// Met: the engine enumerates only a folder its step's listing
+			// includes, and refuses this UID by its listed size with no body
+			// read, whatever the folder's class a second later (6h, IMAP
+			// 79272: \Junk a second before the slice).
 			p.metLarge[p.countKey(o, m)] = true
 		}
 		u.Changes = append(u.Changes, providers.Change{Occurrence: o, Kind: providers.ChangeAdded, Date: m.date, Size: size, Class: p.imapClass(name)})

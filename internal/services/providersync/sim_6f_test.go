@@ -95,3 +95,26 @@ func TestSimFindingGraphRoundsBeginAgainInASettledMailbox(t *testing.T) {
 		})
 	}
 }
+
+// TestSimIMAPLargeListingIsMetWhateverTheClassNow (6h, IMAP 79272): the
+// engine enumerates only folders its step's listing includes, and refuses a
+// UID listed past MaxMessageBytes by its size, no body read, its claim
+// counting it ("for IMAP, listed past the bound"). The folder may have
+// taken \Junk a second before the slice was served: the simulator counted
+// the message met too large only when its folder was included at that very
+// instant, and the claims then counted one more than it met.
+func TestSimIMAPLargeListingIsMetWhateverTheClassNow(t *testing.T) {
+	p := newSimProvider(contracts.MailboxIMAP, newSimSched())
+	p.imapFolderAdd("F2", "")
+	p.imapAdd(simNewMsg{n: 1, date: time.Now(), large: true}, "F2")
+	p.imapRole("F2", `\Junk`)
+	p.mu.Lock()
+	validity := p.ifold["F2"].validity
+	_, err := p.imapSlice("F2", providers.Position{UIDValidity: validity, UIDNext: 1}, 0, 10, false)
+	met := len(p.metLarge)
+	p.mu.Unlock()
+	must(t, err)
+	if met != 1 {
+		t.Errorf("a large UID listed to the engine in a folder junk since its listing: met too large %d times, want 1", met)
+	}
+}

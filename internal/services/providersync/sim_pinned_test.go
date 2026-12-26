@@ -672,6 +672,13 @@ var simPinned = []struct {
 		name: "a graph claim never told live is judged by date, a fourth", defect: "70409-retention", want: "", later: true,
 		script: generate(73537, contracts.MailboxOutlook, 30),
 	},
+	{
+		// 6h, the oracle: a large UID listed past the bound in a folder
+		// that took \Junk a second before the slice is met too large, as
+		// its claim counts.
+		name: "an imap large listing is met whatever the class a second later", defect: "6h-large-listed", want: "", later: true,
+		script: generate(79272, contracts.MailboxIMAP, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
