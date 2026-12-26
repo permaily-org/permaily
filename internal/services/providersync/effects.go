@@ -341,6 +341,9 @@ const RawTriesMax = 3
 // transient answer; a read that succeeds forgets the count.
 func (st *step) unreadable(w *work) error {
 	n := st.e.readFailed(st.id(), w.o)
+	// A read that failed counts toward RawTriesMax: a step toward the
+	// claim's end, as a link learnt is (W1).
+	st.progress()
 	if n < RawTriesMax {
 		return errWait
 	}

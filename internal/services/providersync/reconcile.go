@@ -439,7 +439,7 @@ func (st *step) walkFolders(fw providers.FolderWalker) error {
 			first := !gw.done
 			st.e.mu.Unlock()
 			if first {
-				st.ps.progressed.Store(true)
+				st.progress()
 			}
 		}
 		st.e.mu.Lock()
@@ -661,7 +661,7 @@ func (st *step) ancestry(w *work, folder string, since time.Time, strict bool) (
 			// A link learnt anew moves a place toward its end: a deep
 			// place read a link a poll is no stalled import (W1); one read
 			// again, the same, is none.
-			st.ps.progressed.Store(true)
+			st.progress()
 		}
 		keepIn(st.e, &st.e.keptLinks, st.id()+"\x00"+missing, keptPlace{value: p, at: st.e.now()})
 	}
