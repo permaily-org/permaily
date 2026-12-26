@@ -362,6 +362,11 @@ func TestSimLong(t *testing.T) {
 					gaps = append(gaps, fmt.Sprintf("%s=%d", k, v))
 				}
 				slices.Sort(gaps)
+				if b := res.stats["probe_bound_min"]; b > 0 {
+					// A slow life's probe bound, in minutes (the owner asks
+					// for its largest value over a run).
+					gaps = append(gaps, fmt.Sprintf("probe_bound_min=%d", b))
+				}
 				fmt.Printf("SIM seed=%d kind=%s decisions=%d trace=%x took=%s gaps=[%s] %s\n", seed, kind, res.steps, res.trace, time.Since(start).Round(time.Millisecond), strings.Join(gaps, ","), status)
 				for _, f := range res.findings {
 					fmt.Printf("SIM   finding seed=%d kind=%s known=%s %s\n", seed, kind, simKnown(res.slow, f), f)

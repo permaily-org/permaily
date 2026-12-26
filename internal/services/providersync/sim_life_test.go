@@ -965,6 +965,7 @@ func (r *simRun) probe() {
 	if r.script.Slow.Pace > 0 {
 		// A slow life's bound, computed from the life (slowProbe).
 		bound = r.slowProbe()
+		r.stats["probe_bound_min"] = int(bound / time.Minute)
 	}
 	held := func() bool {
 		for _, it := range r.oracle.items {
