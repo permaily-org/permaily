@@ -656,6 +656,22 @@ var simPinned = []struct {
 		name: "a graph claim never told live is judged by date at its takeover", defect: "70409-retention", want: "", later: true,
 		script: generate(70409, contracts.MailboxOutlook, 30),
 	},
+	{
+		// The same family (the fresh range on 44b62f1): the retention
+		// lowered to 7 days, a message older than that and never told live
+		// taken again (a stale takeover, a change after its copy went),
+		// refused by date.
+		name: "a graph claim never told live is judged by date, again", defect: "70409-retention", want: "", later: true,
+		script: generate(70836, contracts.MailboxOutlook, 30),
+	},
+	{
+		name: "a graph claim never told live is judged by date, a third", defect: "70409-retention", want: "", later: true,
+		script: generate(70932, contracts.MailboxOutlook, 30),
+	},
+	{
+		name: "a graph claim never told live is judged by date, a fourth", defect: "70409-retention", want: "", later: true,
+		script: generate(73537, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
