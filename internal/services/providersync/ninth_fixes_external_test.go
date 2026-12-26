@@ -584,3 +584,28 @@ func TestAGmailNoopRecordOfTwoThousandEnds(t *testing.T) {
 	}
 	t.Fatalf("new mail behind a no-op record of 2,000 not copied within %d polls", within)
 }
+
+// markFolds writes passed_over at at on the fold# of folder (a test's
+// state, as a mark an earlier refusal left).
+func markFolds(t *testing.T, w *world, a *enclave, id, folder string, at time.Time) {
+	t.Helper()
+	marked := 0
+	for k, f := range readFolds(w, a, id) {
+		if f.FolderID != folder {
+			continue
+		}
+		marked++
+		f.PassedOver = at
+		box := w.box(a, id)
+		ent, err := w.st.Memory.GetEntry(bg, inboxpkg.Partition(id), k)
+		must(t, err)
+		plain, err := providersync.MarshalFold(f)
+		must(t, err)
+		ent.Value, err = envelope.SealText(box.Box.Key, plain, envelope.AAD(providersync.PurposeFold, id, k))
+		must(t, err)
+		must(t, w.st.Memory.PutEntry(bg, ent))
+	}
+	if marked == 0 {
+		t.Fatal("setup: no fold# to mark")
+	}
+}

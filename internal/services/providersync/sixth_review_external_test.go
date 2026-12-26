@@ -9,9 +9,7 @@ import (
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
-	"github.com/permaily-org/permaily/internal/envelope"
 	"github.com/permaily-org/permaily/internal/inbox"
-	inboxpkg "github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/graph/graphtest"
 	"github.com/permaily-org/permaily/internal/providers/imap/imaptest"
@@ -388,25 +386,7 @@ func resumedUnitMoves(t *testing.T, proved bool) {
 		t.Fatalf("setup: the claim is %+v", c)
 	}
 	if proved {
-		marked := 0
-		for k, f := range readFolds(w, a, id) {
-			if f.FolderID != inbox {
-				continue
-			}
-			marked++
-			f.PassedOver = w.clock.Now().AddDate(0, 0, 30)
-			box := w.box(a, id)
-			ent, err := w.st.Memory.GetEntry(bg, inboxpkg.Partition(id), k)
-			must(t, err)
-			plain, err := providersync.MarshalFold(f)
-			must(t, err)
-			ent.Value, err = envelope.SealText(box.Box.Key, plain, envelope.AAD(providersync.PurposeFold, id, k))
-			must(t, err)
-			must(t, w.st.Memory.PutEntry(bg, ent))
-		}
-		if marked == 0 {
-			t.Fatal("setup: no inbox fold# to mark")
-		}
+		markFolds(t, w, a, id, inbox, w.clock.Now().AddDate(0, 0, 30))
 	}
 	g.Move(m, inbox)
 	for range 8 {
