@@ -4,6 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/envelope"
 	inboxpkg "github.com/permaily-org/permaily/internal/inbox"
@@ -18,10 +23,6 @@ import (
 	"github.com/permaily-org/permaily/internal/services/providersync"
 	"github.com/permaily-org/permaily/internal/services/providersync/providersynctest"
 	"github.com/permaily-org/permaily/internal/store"
-	"net/http"
-	"slices"
-	"testing"
-	"time"
 )
 
 func TestEighthReviewLegacyUnitLosesReturn(t *testing.T)            { eighthResumeUnit(t, true) }
@@ -194,12 +195,12 @@ func eighthJoint(t *testing.T, kind contracts.MailboxKind, pace, storeDelay time
 		}
 	}
 	slow(true)
-	previous := w.st.Memory.Interrupt
+	previous := w.st.Interrupt
 	delayed := func(ctx context.Context, step store.Step, p, k string) error {
 		w.clock.Advance(storeDelay)
 		return previous(ctx, step, p, k)
 	}
-	w.st.Memory.Interrupt = delayed
+	w.st.Interrupt = delayed
 	copied := false
 	for i := range polls {
 		w.poll(a, id)
@@ -209,7 +210,7 @@ func eighthJoint(t *testing.T, kind contracts.MailboxKind, pace, storeDelay time
 			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
 		}
 		// Inspect without changing the workload's clock.
-		w.st.Memory.Interrupt = previous
+		w.st.Interrupt = previous
 		copied = w.stored(a, id, arrived)
 		// The first polls may move the unit (durable progress); after
 		// them, an import taken over at every poll is none.
@@ -219,12 +220,12 @@ func eighthJoint(t *testing.T, kind contracts.MailboxKind, pace, storeDelay time
 				t.Fatalf("a poll that left its import undone ended OK: counts=%v", a.Counts())
 			}
 		}
-		w.st.Memory.Interrupt = delayed
+		w.st.Interrupt = delayed
 		if copied {
 			break
 		}
 	}
-	w.st.Memory.Interrupt = previous
+	w.st.Interrupt = previous
 	if within && !copied {
 		sc, err := a.ScheduleOf(bg, id)
 		must(t, err)
@@ -296,7 +297,7 @@ func TestEighthReviewHTTPDeadlineClassification(t *testing.T) {
 					scope.Folder = "folder"
 				}
 				_, err = src.Evidence(ctx, scope, []providers.Occurrence{{Kind: kind, ID: "abc123"}})
-				want := error(context.DeadlineExceeded)
+				want := context.DeadlineExceeded
 				if own {
 					want = providers.ErrTimeout
 				}

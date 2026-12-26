@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/permaily-org/permaily/internal/contracts"
-	"github.com/permaily-org/permaily/internal/providers"
-	"github.com/permaily-org/permaily/internal/store"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/store"
 )
 
 func TestEighthReviewCurrentUnreadSchedulesDelayDispatch(t *testing.T) {
