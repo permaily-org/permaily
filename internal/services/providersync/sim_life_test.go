@@ -1121,12 +1121,12 @@ func (r *simRun) slowProbe() time.Duration {
 	// probe in the history).
 	retries := 0
 	for _, m := range r.prov.msgs {
-		retries += min(m.unreadable, providersync.RawTriesMax)
+		retries += min(max(m.unreadable, 0), providersync.RawTriesMax)
 	}
 	for _, f := range r.prov.ifold {
 		msgs += len(f.msgs)
 		for _, m := range f.msgs {
-			retries += min(m.unreadable, providersync.RawTriesMax)
+			retries += min(max(m.unreadable, 0), providersync.RawTriesMax)
 		}
 	}
 	r.prov.mu.Unlock()
