@@ -45,8 +45,9 @@ const chosen = [
   },
   {
     name: 'Your mail provider',
-    what: 'Forwards your mail to us, if you set it to.',
-    data: 'It already holds your mail; it learns your Permaily forwarding address.',
+    // TODO LEGAL: owner's review (ADR 0042): the second half applies from the release that opens mail from providers.
+    what: 'Forwards your mail to us, if you set it to; or, once reading from a provider opens (not yet), is read by us on your instruction (Gmail, or an IMAP provider of our list).',
+    data: 'It already holds your mail; it learns your Permaily forwarding address, or, when Permaily reads from it, that Permaily reads your mailbox, when and how much, and nothing of yours from elsewhere.',
   },
   {
     name: 'Apps and agents you connect',
