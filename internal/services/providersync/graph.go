@@ -166,25 +166,9 @@ func (st *step) runGraph() (bool, error) {
 	return more || effected, nil
 }
 
-// graphReconcile is a turn of the reconciliation, and once it completes
-// the folders it retires and the debts it paid.
-func (st *step) graphReconcile() (bool, error) {
-	more, err := st.reconcile()
-	if err != nil || !st.reconciled {
-		return more, err
-	}
-	if st.list == nil {
-		// The folders it retires are judged on this step's listing.
-		if err := st.listFolders(); err != nil {
-			return false, err
-		}
-	}
-	if err := st.dropGoneFolders(); err != nil {
-		return false, err
-	}
-	st.reconciledResets(st.reconciledNonce)
-	return more, nil
-}
+// graphReconcile is a turn of the reconciliation; before it completes, the
+// folders it retires are dropped and the debts it paid cleared (payDebts).
+func (st *step) graphReconcile() (bool, error) { return st.reconcile() }
 
 // graphOld says a Graph delta item's date is older than the admission
 // rule's lower bounds (connected_at less the history and ConnectMargin,
@@ -354,6 +338,7 @@ func (st *step) markGoneFolders() error {
 	nonce := random(16)
 	running, began := st.running()
 	started := false
+	var unpaid []*foldEntry
 	for _, f := range st.cursored() {
 		fe, err := st.readFold(f.Folder)
 		if err != nil {
@@ -398,12 +383,14 @@ func (st *step) markGoneFolders() error {
 				fe.c.Role, fe.c.GoneIn = role, ""
 				fe.dirty = true
 			}
-		case !isListed && st.caps.NotFoundIsEvidence && fe.c.Role == roleGone && fe.c.GoneIn != running && st.covers(running, began, fe.c.OwedAt):
-			// A reconciliation begun after the mark (another reset's) pays
-			// it: the fold# names it.
-			fe.c.GoneIn = running
-			fe.dirty = true
-		case !isListed && st.caps.NotFoundIsEvidence && running != "" && st.begun && (fe.c.Role != roleGone || fe.c.GoneIn != running):
+		case isListed || !st.caps.NotFoundIsEvidence:
+		case fe.c.Role == roleGone:
+			// Marked already: nothing is owed when the reconciliation
+			// running pays the mark; another starts below otherwise.
+			if !st.pays(running, began, fe.c.GoneIn, fe.c.OwedAt) {
+				unpaid = append(unpaid, fe)
+			}
+		case running != "" && st.begun:
 			// A reconciliation this step began (a reset's debt) checks
 			// every claim after this read: it pays the mark, which is not
 			// started again (found by the slow lives, Outlook 458: each
@@ -412,7 +399,7 @@ func (st *step) markGoneFolders() error {
 			if err := st.writeFold(fe); err != nil {
 				return err
 			}
-		case !isListed && st.caps.NotFoundIsEvidence && (fe.c.Role != roleGone || fe.c.GoneIn != running):
+		default:
 			fe.c.Role, fe.c.GoneIn, fe.c.OwedAt = roleGone, nonce, st.e.now()
 			if err := st.writeFold(fe); err != nil {
 				return err
@@ -420,13 +407,21 @@ func (st *step) markGoneFolders() error {
 			started = true
 		}
 	}
-	if started {
+	if !started && len(unpaid) > 0 && running != "" && st.begun {
+		// Begun by this step, after these marks were read: it pays them.
+		return st.nameDebts(unpaid, running, began)
+	}
+	if started || len(unpaid) > 0 {
 		// A folder gone restarts nothing: no folder's live is cleared (G9).
+		now := st.e.now()
 		st.mu.Lock()
-		st.beginReconcile(st.e.now(), nil, false)
+		st.beginReconcile(now, nil, false)
 		st.sync.Reconcile.Nonce = nonce
 		st.mu.Unlock()
-		return st.writeSync()
+		if err := st.writeSync(); err != nil {
+			return err
+		}
+		return st.nameDebts(unpaid, nonce, now)
 	}
 	return nil
 }
@@ -434,7 +429,7 @@ func (st *step) markGoneFolders() error {
 // owedResets pays the reconciliation a Graph folder's reset owes when a cut
 // lost the write that started it (G4): a fold# naming a reset whose
 // reconciliation is not the one running, and not done, starts it again;
-// once one completes, the folders it paid are cleared (reconciledResets).
+// before one completes, the debts it pays are cleared (payDebts).
 // It reads every folder's fold#, once a poll, not once a step: at a slow
 // store a step's time would go to these reads and none to the provider
 // (the fifth review of #310, S3); a debt found a poll later is paid a poll
@@ -445,7 +440,8 @@ func (st *step) owedResets() error {
 	}
 	st.ps.debtsRead = true
 	running, began := st.running()
-	var owed, debts []string
+	var owed []string
+	var debts []*foldEntry
 	for _, f := range st.cursored() {
 		fe, err := st.readFold(f.Folder)
 		if err != nil {
@@ -462,39 +458,66 @@ func (st *step) owedResets() error {
 		if fe.c == nil || fe.c.ResetIn == "" {
 			continue
 		}
-		debts = append(debts, f.Folder)
-		if fe.c.ResetIn == running {
-			continue
+		debts = append(debts, fe)
+		if !st.pays(running, began, fe.c.ResetIn, fe.c.OwedAt) {
+			owed = append(owed, f.Folder)
 		}
-		if st.covers(running, began, fe.c.OwedAt) {
-			// A reconciliation begun after this folder's blank checks every
-			// Graph claim: it pays this debt too, and the fold# names it.
-			fe.c.ResetIn = running
-			fe.dirty = true
-			continue
-		}
-		owed = append(owed, f.Folder)
 	}
 	if len(owed) == 0 {
 		return nil
 	}
-	// Started again from its beginning, once: every debt then names the
-	// new one, so two resets never restart each other for ever.
-	nonce := random(16)
-	now := st.e.now()
-	for _, h := range debts {
-		fe, _ := st.readFold(h)
-		fe.c.ResetIn, fe.c.OwedAt = nonce, now
+	// Started again from its beginning, once, by one write: it pays every
+	// debt older than itself by its time alone, and only one as recent as
+	// ClockSkew is named to it. Every debt was named first, one write each:
+	// in a mailbox of two hundred folders at a slow store the step ended
+	// before the write that starts it, and every poll named them all again
+	// (the sixteenth review of #310, R16.1).
+	nonce, now := random(16), st.e.now()
+	st.mu.Lock()
+	st.beginReconcile(now, owed, false)
+	st.sync.Reconcile.Nonce = nonce
+	st.mu.Unlock()
+	st.e.count("reset_owed")
+	if err := st.writeSync(); err != nil {
+		return err
+	}
+	return st.nameDebts(debts, nonce, now)
+}
+
+// nameDebts writes the reconciliation nonce, begun at began after these
+// debts and marks were read, in each one its time does not show it pays.
+// The time of a debt does not move, or a restart later would never cover
+// it; only one of unknown time takes this one's. What the step has no time
+// for is older than ClockSkew at a later poll, which starts another once.
+func (st *step) nameDebts(debts []*foldEntry, nonce string, began time.Time) error {
+	for _, fe := range debts {
+		if st.covers(nonce, began, fe.c.OwedAt) {
+			continue
+		}
+		if !st.callsFit(0) { // a store write alone, no provider's call
+			st.cut.Store(true)
+			return nil
+		}
+		if fe.c.ResetIn != "" {
+			fe.c.ResetIn = nonce
+		}
+		if fe.c.Role == roleGone {
+			fe.c.GoneIn = nonce
+		}
+		if fe.c.OwedAt.IsZero() || fe.c.OwedAt.After(began.Add(mailboxes.ClockSkew)) {
+			fe.c.OwedAt = began
+		}
 		if err := st.writeFold(fe); err != nil {
 			return err
 		}
 	}
-	st.mu.Lock()
-	st.beginReconcile(st.e.now(), owed, false)
-	st.sync.Reconcile.Nonce = nonce
-	st.mu.Unlock()
-	st.e.count("reset_owed")
-	return st.writeSync()
+	return nil
+}
+
+// pays says the reconciliation running pays the debt or the mark that
+// names name, written at owed: it is the one named, or began after it.
+func (st *step) pays(running string, began time.Time, name string, owed time.Time) bool {
+	return running != "" && name == running || st.covers(running, began, owed)
 }
 
 // running is the reconciliation running and when it began.
@@ -513,16 +536,40 @@ func (st *step) covers(running string, began, owed time.Time) bool {
 	return running != "" && !owed.IsZero() && began.After(owed.Add(mailboxes.ClockSkew))
 }
 
-// reconciledResets clears the debt of the folders a completed
-// reconciliation paid (G4).
-func (st *step) reconciledResets(nonce string) {
-	for _, f := range st.cursored() {
-		fe, err := st.readFold(f.Folder)
-		if err == nil && fe.c != nil && fe.c.ResetIn == nonce {
-			fe.c.ResetIn = ""
-			fe.dirty = true
+// payDebts drops the folders gone and clears the resets' debts that a
+// reconciliation which passed its last claim pays (G4), before the write
+// that ends it: each is a write of its own, so what a step has no time for
+// is the next step's, and the reconciliation ends once none is left
+// (R16.1). It says whether none is.
+func (st *step) payDebts(nonce string, began time.Time) (bool, error) {
+	if st.list == nil {
+		// The folders it retires are judged on this step's listing.
+		if err := st.listFolders(); err != nil {
+			return false, err
 		}
 	}
+	if done, err := st.dropGoneFolders(nonce, began); err != nil || !done {
+		return false, err
+	}
+	for _, f := range st.cursored() {
+		fe, err := st.readFold(f.Folder)
+		if err != nil {
+			return false, err
+		}
+		if fe.c == nil || fe.c.ResetIn == "" || !st.pays(nonce, began, fe.c.ResetIn, fe.c.OwedAt) {
+			continue
+		}
+		if !st.callsFit(0) { // a store write alone, no provider's call
+			st.cut.Store(true)
+			return false, nil
+		}
+		fe.c.ResetIn = ""
+		if err := st.writeFold(fe); err != nil {
+			return false, err
+		}
+		st.progress()
+	}
+	return true, nil
 }
 
 // folderThere reads a Graph folder directly when the step's listing came
@@ -543,11 +590,12 @@ func (st *step) folderThere(id string) (bool, error) {
 	return true, nil
 }
 
-// dropGoneFolders deletes, once a reconciliation completed, the fold# of
-// each folder marked gone and still not listed, then its entry.
-func (st *step) dropGoneFolders() error {
+// dropGoneFolders deletes, once a reconciliation passed its last claim, the
+// fold# of each folder whose mark it pays and still not listed, then its
+// entry. It says whether none is left.
+func (st *step) dropGoneFolders(nonce string, began time.Time) (bool, error) {
 	if st.list == nil || !st.list.Complete {
-		return nil
+		return true, nil
 	}
 	listed := map[string]bool{}
 	for _, f := range st.list.Folders {
@@ -559,13 +607,16 @@ func (st *step) dropGoneFolders() error {
 		}
 		fe, err := st.readFold(f.Folder)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if fe.c == nil || fe.c.Role != roleGone {
+		if fe.c == nil || fe.c.Role != roleGone || !st.pays(nonce, began, fe.c.GoneIn, fe.c.OwedAt) {
 			continue
 		}
+		if !st.mayStart() {
+			return false, nil
+		}
 		if there, err := st.folderThere(fe.c.FolderID); err != nil {
-			return err
+			return false, err
 		} else if there {
 			// Back, or moved while a walk ran: its position stays (G1).
 			fe.c.Role, fe.c.GoneIn = "", ""
@@ -576,12 +627,13 @@ func (st *step) dropGoneFolders() error {
 			if errors.Is(err, store.ErrConflict) {
 				continue
 			}
-			return err
+			return false, err
 		}
+		st.progress()
 		delete(st.ps.foldKeys, f.Folder)
 		st.removeFolder(f.Folder)
 	}
-	return nil
+	return true, nil
 }
 
 // graphRoundsDone says every included folder with a cursor has a completed

@@ -87,7 +87,15 @@ func (st *step) reconcile() (bool, error) {
 		st.dirty = true
 	}
 	walked := !stopped && len(page) < ReconcilePage
-	if walked && st.sync.Resync == nil && st.sync.Reconcile != nil && st.sync.Reconcile.Nonce == nonce {
+	ends := walked && st.sync.Resync == nil && st.sync.Reconcile != nil && st.sync.Reconcile.Nonce == nonce
+	st.mu.Unlock()
+	if ends && st.kind == contracts.MailboxOutlook {
+		if paid, err := st.payDebts(nonce, r.StartedAt); err != nil || !paid {
+			return true, err
+		}
+	}
+	st.mu.Lock()
+	if ends {
 		// The enumeration completed and the walk passed its last claim:
 		// one write clears it (Resets, 4).
 		st.sync.Reconcile = nil
@@ -98,7 +106,6 @@ func (st *step) reconcile() (bool, error) {
 		}
 		st.dirty = true
 		st.e.count("reconciled")
-		st.reconciled, st.reconciledNonce = true, nonce
 	}
 	st.mu.Unlock()
 	return !walked && !stopped, nil
