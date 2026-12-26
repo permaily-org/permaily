@@ -103,7 +103,7 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 			last = max(last, s.At)
 		}
 		r.playFaults(r.script.Start.Add(last + time.Minute))
-		r.faultsOn = false
+		r.faultsOn, r.faultsEnd = false, time.Now()
 		if !r.oracle.stop() {
 			// Two hours in, every backoff has passed: a message arriving
 			// now on a healthy mailbox is copied within a poll (ADR 0042,

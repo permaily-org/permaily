@@ -271,6 +271,11 @@ func (o *simOracle) claimWritten(op simOp) {
 	if c.Version == v.version {
 		return
 	}
+	if c.Version < v.version {
+		// The entry made again after it expired: a new claim, owing
+		// nothing of the old one's refusal.
+		v.refused, v.stored = "", false
+	}
 	v.prevSeq, v.lastSeq, v.prevState = v.lastSeq, o.seq, v.state
 	v.state, v.deleted, v.message, v.version = c.State, c.Deleted, c.Message, c.Version
 	n := c.Counts()

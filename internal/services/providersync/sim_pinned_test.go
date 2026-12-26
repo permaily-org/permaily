@@ -406,6 +406,19 @@ var simPinned = []struct {
 		script: generate(5885, contracts.MailboxOutlook, 30),
 	},
 	{
+		// The oracle (fresh seeds): a claim made again after its entry
+		// expired owes nothing of the old claim's refusal.
+		name: "a claim made again after it expired owes no old refusal", defect: "oracle", want: "",
+		script: generate(9485, contracts.MailboxGmail, 30),
+	},
+	{
+		// The simulation (fresh seeds): a slow life's probe begins once a
+		// poll has succeeded since the faults stopped, not when the
+		// schedule merely counts no failure.
+		name: "a slow life is probed after a poll succeeds", defect: "oracle", want: "",
+		script: generate(10746, contracts.MailboxGmail, 30),
+	},
+	{
 		// D30: an enclave back after seven hours took its old walk for the
 		// listing, reset a folder and reconciled every claim again.
 		name: "an enclave back changes no folder on its outdated walk", defect: "D30", want: "",

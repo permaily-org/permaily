@@ -50,6 +50,8 @@ type simRun struct {
 	person sync.WaitGroup
 	// faultsOn: the life's faults are armed.
 	faultsOn bool
+	// faultsEnd: when the faults stopped.
+	faultsEnd time.Time
 	// next is the life's next step to play.
 	next int
 	// msgN numbers messages.
