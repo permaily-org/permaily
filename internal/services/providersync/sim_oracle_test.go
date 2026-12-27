@@ -903,16 +903,25 @@ func (o *simOracle) admissionByDate(oc *simOcc, c mailboxes.ProviderClaim, view 
 	if oc.servedLive {
 		return expMust, "told as live"
 	}
-	if oc.date.IsZero() && (oc.labelServed || oc.liveElsewhere) {
+	if oc.date.IsZero() && oc.liveElsewhere && !oc.labelServed {
+		// An undated Graph item a folder's live delta served while the
+		// folder was out: an engine whose listing was older claims it told
+		// live and copies it (6j, Outlook 100168); one that knew the
+		// folder out passes it over with no claim, and the round of the
+		// folder back only lists it, which admits nothing undated (R11.4;
+		// Outlook 109875, 109937).
+		if c.Origin == mailboxes.OriginLive {
+			return expMust, "undated_served_live_elsewhere"
+		}
+		return expEither, "undated_served_elsewhere_not_claimed"
+	}
+	if oc.date.IsZero() && oc.labelServed {
 		// No date proves nothing old: a Gmail label's change of it served
 		// after connecting is admitted (the owner's ruling on the tenth
 		// review, R10.3, b). A Graph delta's change is told live above; an
 		// undated message only ever listed is not admitted (R11.4). Before
 		// the allowances for what dates cannot prove: a served change is no
-		// unseen arrival (the twelfth review, R12.2). So is an undated
-		// Graph item a folder's live delta served while the folder was out:
-		// the engine's claim from that read is told live (6j, Outlook
-		// 100168).
+		// unseen arrival (the twelfth review, R12.2).
 		return expMust, "undated_label_change_served"
 	}
 	if oc.date.After(oc.arrived.Add(mailboxes.ClockSkew)) && !oc.listedNotAhead && !o.heldN[oc.n] && o.otherClaimed(oc) {

@@ -712,6 +712,17 @@ var simPinned = []struct {
 		name: "a claim left with no copy is ended by the claims' walk", defect: "6k-walk-owes", want: "", later: true,
 		script: generate(106833, contracts.MailboxOutlook, 30),
 	},
+	{
+		// The oracle: an undated message that reached a folder under Deleted
+		// Items, passed over with no claim, is only listed once the folder
+		// is back: not owed a copy (R11.4).
+		name: "an undated graph item passed over while its folder was out is not owed", defect: "6m-undated-elsewhere", want: "", later: true,
+		script: generate(109875, contracts.MailboxOutlook, 30),
+	},
+	{
+		name: "an undated graph item passed over while its folder was out is not owed, again", defect: "6m-undated-elsewhere", want: "", later: true,
+		script: generate(109937, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
