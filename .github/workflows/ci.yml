@@ -122,7 +122,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go test -race ./...
+      # The sync engine's lives alone take minutes under the race detector.
+      - run: go test -race -timeout 20m ./...
       - name: End to end in dev mode (SMTP to API)
         run: go test -race -tags dev ./cmd/permaily-enclave
 

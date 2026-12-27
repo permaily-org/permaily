@@ -80,8 +80,10 @@ type pollState struct {
 	ended bool
 	// list is the poll's folder discovery (IMAP's LIST once a poll, Graph's
 	// last); foldKeys the mailbox's fold# keys, read once a poll.
-	list     *providers.FolderList
-	foldKeys map[string]bool
+	// listBegan is when list began (step.listBegan).
+	list      *providers.FolderList
+	listBegan time.Time
+	foldKeys  map[string]bool
 	// settled are the folders this poll left nothing to do (F10);
 	// walkShared says the poll gave the refresh walk its share (H2);
 	// debtsRead that it read its folders' reset debts (owedResets).

@@ -116,6 +116,7 @@ func TestTwelfthIMAPLostMarkWithPrefixStoppedStillRecovers(t *testing.T) {
 }
 
 func TestTwelfthBulkMoveOutageAndRestart(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook, contracts.MailboxIMAP} {
 		t.Run(string(kind), func(t *testing.T) {
 			w := newWorld(t, kind)

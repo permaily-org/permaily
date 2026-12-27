@@ -14,6 +14,7 @@ import (
 )
 
 func TestFifteenthPollBudget(t *testing.T) {
+	t.Parallel()
 	w := realWorld(t, contracts.MailboxOutlook)
 	w.history = 0
 	for i := range 180 {

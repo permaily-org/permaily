@@ -17,6 +17,7 @@ import (
 )
 
 func TestSixteenthFolderWritesSlowerThanLease(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxOutlook} {
 		t.Run(string(kind), func(t *testing.T) {
 			w := realWorld(t, kind)

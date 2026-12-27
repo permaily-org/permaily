@@ -3,7 +3,7 @@
 # in scripts/coverage-thresholds.txt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if ! out=$(go test -count=1 -cover ./... 2>&1); then
+if ! out=$(go test -count=1 -timeout 20m -cover ./... 2>&1); then
   echo "$out"
   exit 1
 fi

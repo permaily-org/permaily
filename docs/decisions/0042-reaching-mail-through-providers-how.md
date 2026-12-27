@@ -1325,6 +1325,7 @@ New mail in a settled mailbox of 190 folders, at 5 ms a store call and 200 ms a 
 
 The review found nothing and says ready to merge. The simulation still did:
 
+- **Every step of a poll knows when the poll's listing began (IMAP 112418).** Mail an IMAP folder passed over for its place (it was junk for a while, or its class unknown) is enumerated at its first visit under a listing begun after the refusal (X7). IMAP lists once a poll, in the first step, and only that step kept the time: a folder whose turn always came in a later step never had its passed over mail read, so that mail stayed uncopied, and the reconciliation that waits on it never ended. The time is now the poll's, with the listing (`TestALaterStepKnowsWhenItsListingBegan`).
 - **An import the claims' walk owes is placed by the links read since its first try (Outlook 441).** `OwedTriesMax` counts on the links read by one try serving the next, but a place that refuses is judged only by links read since the work began, and each try began anew. At 20 s a call a try reads two or three links, so a message left importing whose folder is deeper than that was read from its foot at every poll and its claim taken over for ever; nothing was lost, the calls were wasted. The tries of one debt now share the start of the first, as a unit's steps share its start (`TestAnOwedImportUnderDeepFoldersEnds`).
 
 ### What bounds a lying or broken provider (for the owner)

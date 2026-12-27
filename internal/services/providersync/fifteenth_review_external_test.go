@@ -17,12 +17,14 @@ import (
 )
 
 func TestFifteenthWide(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxOutlook, contracts.MailboxIMAP} {
 		for _, what := range []string{"reinclude", "rename", "reset", "initial-mail", "ordinary", "slow-provider", "uneven-store", "fast-limit"} {
 			if what == "slow-provider" && kind != contracts.MailboxOutlook {
 				continue
 			}
 			t.Run(string(kind)+"/"+what, func(t *testing.T) {
+				t.Parallel()
 				w := realWorld(t, kind)
 				w.history = 0
 				graph := kind == contracts.MailboxOutlook

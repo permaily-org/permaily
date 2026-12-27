@@ -22,6 +22,7 @@ import (
 // folder's cursor lost, 150 folders deleted at once. New mail is then
 // copied, and the old copy stays. Through the real adapters.
 func TestAWideMailboxAtTheSlowRow(t *testing.T) {
+	t.Parallel()
 	const folders, polls, slowest = 190, 40, 500 * time.Millisecond
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxOutlook, contracts.MailboxIMAP} {
 		for _, what := range []string{"first import", "state lost", "cursor lost", "150 deleted"} {
@@ -119,6 +120,7 @@ func TestAWideMailboxAtTheSlowRow(t *testing.T) {
 // start was in that write, so it was due at every step after, and every
 // poll began at the same folder, told OK).
 func TestAWideMailboxKeepsTurning(t *testing.T) {
+	t.Parallel()
 	const folders, polls, slowest = 190, 90, 500 * time.Millisecond
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxOutlook, contracts.MailboxIMAP} {
 		t.Run(string(kind), func(t *testing.T) {
