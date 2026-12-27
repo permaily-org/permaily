@@ -572,7 +572,7 @@ Nothing of this is needed before Outlook's release (decision 18): every release 
 
 ### The floor and the opening checklist
 
-The floor (ADR 0042, "Launch: one barrier") is the first release that carries ADR 0042's pull request 1 (the provider fields, claims and the access table's column): the first release cut from `develop` after v0.23.1. v0.23.1 is v0.23.0 with fixes alone, without that code, so it is before the floor. Every release from it on keeps provider records whole and closes their uses. The opening release (pull request 10) is cut and deployed only when every line of this checklist is done and recorded here with its values:
+The floor (ADR 0042, "Launch: one barrier") is the first release that carries ADR 0042's pull request 1 (the provider fields, claims and the access table's column): v0.24.0, in production since 2026-12-27. v0.23.1 is v0.23.0 with fixes alone, without that code, so it is before the floor. Every release from it on keeps provider records whole and closes their uses. The opening release (pull request 10) is cut and deployed only when every line of this checklist is done and recorded here with its values:
 
 1. **The owner's determination** is recorded as a dated section of ADR 0042 ("The owner's legal gate"), and the opening release compiles its date and SHA-256 (`providers.determination`).
 2. **Save the inventory of the keys to retire, before anything is removed.** Once a release leaves `release_keys` its key leaves OpenTofu's state too, so read its identifiers first, for each pre-floor tag in `deploy/tofu/production.auto.tfvars` (today v0.19.1, v0.20.0, v0.21.0, v0.21.1, v0.22.0, v0.22.1, v0.23.0 and v0.23.1):

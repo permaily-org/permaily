@@ -218,20 +218,21 @@ Step 1, designed in ADR 0042 (2026-11-27; accepted by the owner on 2026-12-24, n
 - [x] The fixes re-reviewed (Codex, 2026-11-27, fourth review: ready after six P1 fixes) and fixed.
 - [x] Every review round answered: the fifth to the eleventh checked the fixes of the round before (each answered by number in ADR 0042's "Changed after the … design review" sections), and the owner accepted all fifty-four of its choices on 2026-12-24.
 - [ ] The owner's registrations, listed in ADR 0042, "The spike, before building": the Google Cloud project for mail (separate from sign-in's) with the Gmail API, its consent screen in testing mode with only synthetic test users, and a Web client; an IMAP test account with an app password at each listed host. No Microsoft registration now (decision 18).
-- [ ] **0. The contract and the seams.**
+- [x] **0. The contract and the seams.** ([#294](https://github.com/permaily-org/permaily/pull/294))
 - [ ] The spike against the real providers with synthetic or owner-only accounts (ADR 0042, items 1 to 8; Microsoft's items from the documentation and a simulated server only), its numbers in ADR 0042, the IMAP list cut to what it confirms. (2026-11-27: the part that needs no account is in `spikes/providers/`: items 4 and 5 as documented against a simulated Graph, item 7 against go-imap v2.0.0-beta.9, six findings marked "ADR change needed" in its notes.md; items 1, 2, 3, 6 and 8 wait on the owner's accounts, with the harness and runbook ready.)
-- [ ] **1. The floor: the record, storing and the gate** (ADR 0042's table lists its tests).
-- [ ] **2. The egress** (ADR 0042's table lists its tests).
-- [ ] **3. OAuth as a client, and the routes** (ADR 0042's table lists its tests).
-- [ ] **4. Gmail's adapter** (ADR 0042's table lists its tests).
-- [ ] **5. Graph's adapter** (ADR 0042's table lists its tests).
-- [ ] **6. IMAP's adapter** (ADR 0042's table lists its tests).
-- [ ] **7. The sync engine** (ADR 0042's table lists its tests).
-- [ ] **8. Web** (ADR 0042's table lists its tests).
+- [x] **1. The floor: the record, storing and the gate** (ADR 0042's table lists its tests; [#306](https://github.com/permaily-org/permaily/pull/306), [#302](https://github.com/permaily-org/permaily/pull/302)).
+- [x] **2. The egress** (ADR 0042's table lists its tests; [#296](https://github.com/permaily-org/permaily/pull/296)).
+- [x] **3. OAuth as a client, and the routes** (ADR 0042's table lists its tests; [#304](https://github.com/permaily-org/permaily/pull/304)).
+- [x] **4. Gmail's adapter** (ADR 0042's table lists its tests; [#304](https://github.com/permaily-org/permaily/pull/304), [#308](https://github.com/permaily-org/permaily/pull/308)).
+- [x] **5. Graph's adapter** (ADR 0042's table lists its tests; [#304](https://github.com/permaily-org/permaily/pull/304), [#308](https://github.com/permaily-org/permaily/pull/308)).
+- [x] **6. IMAP's adapter** (ADR 0042's table lists its tests; [#304](https://github.com/permaily-org/permaily/pull/304), [#307](https://github.com/permaily-org/permaily/pull/307), [#309](https://github.com/permaily-org/permaily/pull/309)).
+- [x] **7. The sync engine** (ADR 0042's table lists its tests; [#310](https://github.com/permaily-org/permaily/pull/310)).
+- [x] **8. Web** (ADR 0042's table lists its tests; [#304](https://github.com/permaily-org/permaily/pull/304)).
 - [ ] **9. Composition, documents and the dormant release**, the staging checks (ADR 0042's table lists its tests), deployed, after the seven-day staging run on production's instance with production down, production returning with this release (decision 17); the keys of every release before the floor removed (the owner).
   - [x] First half (2026-12-24): the composition in the image and dev mode (`cmd/permaily-enclave/providers.go`), dormant, with the sync engine's one place (`newProviderSync`); `/status`'s `providers` and `permaily-verify`'s checks against its pinned policy and determination; the gate over the whole service (T116's routes and MCP tools over the composed image, with a fake engine, now that the api and mcp hosts record their patterns) and T141's composed half; T45, T46, T53, T71, T106, T168, T169's and T199's composed halves; docs/threat-model.md, docs/data.md, docs/operations.md (the mail secrets, Google's test users, Microsoft's rotation, the floor and the opening checklist, the staging week), docs/verification.md, docs/acceptance.md (the IMAP release matrix, empty of evidence), docs/testing.md. The privacy page, the terms and docs/legal.md are a draft for the owner's review, apart (ADR 0042, "The owner's legal gate").
   - [x] Second half, the engine plugged in (2026-12-24, stacked on #310): providersync's engine in every open image, the pool as the one count of polling and connecting, the queue's check of a broken grant's notice, each kind's notices worded (T205); a dormant image composes no engine; T54, T68's local half and T146's composed half over the composed service in dev mode; T116 with the real engine.
-  - [ ] What is left: the staging week (T62, T68, T81, T108 to T110, T144, T163) with the owner's accounts and secrets, the DNS-over-HTTPS halves of T161, T181 and T190 in the enclave, and the dormant release deployed.
+  - [ ] What is left: the staging week (T62, T68, T81, T108 to T110, T144, T163) with the owner's accounts and secrets, and the DNS-over-HTTPS halves of T161, T181 and T190 in the enclave.
+  - [x] The dormant release deployed: v0.24.0, the floor, on 2026-12-27, before the staging week and not after it as decision 17 has it, so that production already runs the floor (docs/acceptance.md). The keys of the releases before it stay until the owner retires them.
 - [ ] The owner's legal gate (ADR 0042, "The owner's legal gate"): a recorded Limited Use determination before any provider opens to users, Gmail and IMAP together (decisions 13 and 18). TODO LEGAL: owner's review.
 - [ ] **10. The opening release** (T128, T144, T163), only after the gate and ADR 0042's "Launch: one barrier".
 - [ ] **11. Outlook's release** (T128, T200, T201), on the owner's word: the Microsoft Entra application for any tenant and personal accounts, with `openid`, `email`, `profile`, `offline_access` and `Mail.Read` delegated, and publisher verification (the owner's); Outlook's real checks; Outlook's row of the determination.
