@@ -705,6 +705,13 @@ var simPinned = []struct {
 		name: "a slow graph life settles after a walk begun after its last folder step", defect: "6k-walk-after-folders", want: "", later: true,
 		script: generate(102430, contracts.MailboxOutlook, 30),
 	},
+	{
+		// 6k, the oracle: a message that never reads, left importing by an
+		// excluded folder's unit with no copy and none due, is the claims'
+		// walk's to end; the life plays on to that bound.
+		name: "a claim left with no copy is ended by the claims' walk", defect: "6k-walk-owes", want: "", later: true,
+		script: generate(106833, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {

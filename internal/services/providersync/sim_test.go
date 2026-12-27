@@ -163,6 +163,12 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 				r.play(time.Now().Add(r.script.Settle))
 			}
 		}
+		if until := r.oracle.walkOwedUntil(); !r.oracle.stop() && until.After(time.Now()) && len(r.live()) > 0 {
+			// Claims the walk owes (no copy, none due): played on to the
+			// bound by which it ends them (6k).
+			r.stats["walk_owed_played"]++
+			r.play(until.Add(time.Minute))
+		}
 		if !r.oracle.stop() {
 			r.oracle.settled()
 			r.oracle.recording = true

@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/providersync"
 )
 
 // TestSimSettleWaitsForAWalkAfterTheLastFolderStep (6k, Outlook 102430): a
@@ -30,5 +32,33 @@ func TestSimSettleWaitsForAWalkAfterTheLastFolderStep(t *testing.T) {
 	r.script.Kind = contracts.MailboxIMAP
 	if walked, _ := r.walkedSinceFolders(); !walked {
 		t.Fatal("an IMAP life waits for a walk")
+	}
+}
+
+// TestSimClaimLeftWithNoCopyIsTheWalks (6k, Outlook 106833): a claim left
+// importing or checking that holds no copy, with none due, is ended by the
+// claims' walk, not by any unit: within a TallyEvery of age, the next walk
+// a TallyEvery later, a poll to run it, and its takeover's RawTriesMax body
+// reads; the life plays on to that bound before its end is judged. One
+// that holds a copy, or whose message must be held, is owed as before.
+func TestSimClaimLeftWithNoCopyIsTheWalks(t *testing.T) {
+	o := newSimOracle(&simRun{script: &simScript{Kind: contracts.MailboxOutlook}})
+	for _, c := range []struct {
+		state mailboxes.ClaimState
+		exp   simExpect
+		walk  bool
+	}{
+		{mailboxes.ClaimImporting, expEither, true},
+		{mailboxes.ClaimChecking, expMustNot, true},
+		{mailboxes.ClaimImporting, expMust, false},
+		{mailboxes.ClaimStored, expEither, false},
+		{mailboxes.ClaimDeleting, expMustNot, false},
+	} {
+		if got := o.walkOwes(&mailboxes.ProviderClaim{State: c.state}, c.exp); got != c.walk {
+			t.Errorf("a claim %s with no copy, expected %v: the walk's %v, want %v", c.state, c.exp, got, c.walk)
+		}
+	}
+	if simWalkOwesFor < 2*providersync.TallyEvery+providersync.PollEvery {
+		t.Errorf("the walk's bound %v is under two walks and a poll", simWalkOwesFor)
 	}
 }
