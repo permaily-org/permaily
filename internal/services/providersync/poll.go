@@ -1,6 +1,10 @@
 package providersync
 
 import (
+	"sync"
+
+	"sync/atomic"
+
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -24,28 +28,96 @@ const (
 
 // pollState is what one poll carries from step to step.
 type pollState struct {
+	// proved: the claims a step of this poll found proved under their
+	// unit's nonce, not read again by its later steps (X1).
+	proved  map[provedKey]bool
 	q       queued
 	started time.Time
 	until   time.Time // the lease's
 	outcome providers.Outcome
 	failure *providers.Failure
-	// refreshed: a 401 already made this poll refresh once.
+	// refreshed: a 401 already made this poll refresh once. A 401 breaks
+	// the grant only when the token that refresh gave failed at its first
+	// call; one that read first, or after a step that ended well, is a new
+	// 401, refreshed once again (found
+	// by the simulation, Gmail 833, Outlook 680: an access token
+	// invalidated twice in a poll asked the person to reconnect a grant
+	// whose refresh still worked).
 	refreshed bool
-	domain    string
+	// refreshes: the refreshes a 401 made this poll, at most
+	// UnauthorizedRefreshes; last401: a body's read was refused with a
+	// 401 and no body read since succeeded, so the poll ends unauthorized,
+	// never OK (D33).
+	refreshes int
+	last401   atomic.Bool // both sides of a Graph step's turns write it (X5)
+	box401    *mailboxes.ProviderBox
+	// auth: the authorisation (mailboxes.AuthOf) the poll's last step
+	// read with, what its outcome counts against (U5).
+	auth string
+	// cut counts the poll's steps that ran out of their time; progressed
+	// says a call read mail or folders, or a cursor, unit or claim moved
+	// (U1, V2).
+	cut        int
+	progressed atomic.Bool
+	// readOK: a read completed; open: the claims the poll wrote and left
+	// unfinished (V2, W1).
+	readOK atomic.Bool
+	// undone: due work the poll put off for its steps' time, or a unit an
+	// earlier poll left that it did not finish (X2).
+	undone   atomic.Bool
+	claimsMu sync.Mutex
+	open     map[string]bool
+	domain   string
 	// broke: this poll wrote the grant broken (or found it so).
 	broke bool
 	// again: the step failed in a way the next step retries (a 401 met
 	// once, refreshed by the next step).
 	again bool
 	steps int
+	// idle counts the poll's steps in a row cut before any call started.
+	idle int
 	// stopDue: the mailbox ended; its schedule and due minute go.
 	ended bool
 	// list is the poll's folder discovery (IMAP's LIST once a poll, Graph's
 	// last); foldKeys the mailbox's fold# keys, read once a poll.
 	list     *providers.FolderList
 	foldKeys map[string]bool
-	// settled are the folders this poll left nothing to do (F10).
-	settled map[string]bool
+	// settled are the folders this poll left nothing to do (F10);
+	// walkShared says the poll gave the refresh walk its share (H2);
+	// debtsRead that it read its folders' reset debts (owedResets).
+	settled    map[string]bool
+	walkShared bool
+	debtsRead  bool
+	// reconcileShared: the poll gave an owed reconciliation its turn
+	// before the folders' rotation.
+	reconcileShared bool
+	// owedTried: the poll's first step tried the claims the walk owes.
+	owedTried bool
+	// foldList is the fold# listing under way, kept across the poll's steps
+	// (V1); foldBytes what the kept fold# texts hold (FoldTextBytes).
+	foldList  *foldListing
+	foldBytes int
+	// passedOver are the Graph folders whose fold# passed over additions
+	// for place, and when (owedResets): each owes its round once a listing
+	// begun after that places it included.
+	passedOver map[string]time.Time
+	// first is the Graph folder whose import a step deferred for its
+	// time: the next step begins with it.
+	first string
+	// liveRead: the folders whose live delta this poll read during their
+	// add-only round (X4).
+	liveRead map[string]bool
+	// gmailRead: the poll read Gmail's history to its end.
+	gmailRead bool
+	// folds are the fold# entries as this poll last read or wrote them,
+	// their plain text at their version: a later step of the poll reads
+	// them here, not from the store (the lease makes the poll their one
+	// writer, and every write is at the version read, so a stale one only
+	// fails a write, after which the poll reads them again). A step that
+	// fails forgets them.
+	folds map[string]foldText
+	// keptFirst says the poll took a kept page's folder first (H7).
+	keptFirst bool
 }
 
 // poll is one poll of a mailbox under its lease (ADR 0042, "The lease",
@@ -105,9 +177,28 @@ func (e *Engine) poll(ctx context.Context, q queued) string {
 			break
 		}
 	}
+	if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.last401.Load() && !ps.progressed.Load() && (!ps.readOK.Load() || ps.claimsOpen() || ps.undone.Load()) {
+		// No call read mail or folders and nothing moved: nothing was
+		// read, whatever the provider and however its steps ended. It
+		// ends as a timeout, backed off from and shown (CheckedAt stays,
+		// the backoff is the view's), never OK for ever (the sixth review,
+		// U1: a slow IMAP server's every command at 24 seconds; the
+		// seventh, V2: a step cut by mayStart, or one that returned with
+		// nothing read, counted as progress).
+		ps.outcome = providers.OutcomeTimeout
+		e.count("poll_no_progress")
+	}
 	e.release(ctx, q, se, ps, time.Time{})
 	return ps.domain
 }
+
+// IMAPSlowestCommand is the slowest an IMAP server's every command may
+// answer with everything working: each call, its commands all, within its
+// bound (providers.CallTimeout), the largest a presence check's (EXAMINE,
+// UID SEARCH, the FETCH that confirms an absence, a LIST), and a step's
+// session and a call more within its time (the sixth review, U1). Past it
+// a call is a timeout, the poll a failure backed off from and shown.
+const IMAPSlowestCommand = 6 * time.Second
 
 // errPanicked is a step that panicked: recovered, it ends that step as
 // unavailable, so its mailbox backs off and no other mailbox is touched.
@@ -132,6 +223,7 @@ func (e *Engine) recoverStep(ps *pollState, more *bool) {
 	if p := recover(); p != nil {
 		e.panicked()
 		ps.fail(errPanicked)
+		ps.folds, ps.foldBytes = nil, 0
 		*more = false
 	}
 }
@@ -156,18 +248,36 @@ func (e *Engine) release(ctx context.Context, q queued, se *schedEntry, ps *poll
 	s := *se.s
 	s.Lease = nil
 	if ps.ended {
+		e.forget(q.mailbox)
 		_ = e.Unschedule(ctx, q.mailbox)
 		_ = e.cfg.Entries.DeleteEntryAt(ctx, &q.due)
 		e.count("ended")
 		return
 	}
 	next := ps.started.Add(PollEvery + jitter(q.mailbox))
-	if ps.outcome == s.LastOutcome {
+	if ps.last401.Load() && ps.outcome == providers.OutcomeOK {
+		// A body's read refused and none read since: the mail stopped
+		// (D33). Right after
+		// a poll that ended so, the grant is broken, at its current
+		// version (a refresh may have rotated it since), if it is still
+		// the authorisation the refused token came from: a reconnection
+		// since is not answered by its predecessor's refusals (U5).
+		ps.outcome = providers.OutcomeUnauthorized
+		if s.LastOutcome == providers.OutcomeUnauthorized && s.Auth == ps.auth && ps.box401 != nil {
+			if g, err := e.cfg.Grants.Grant(ctx, *ps.box401); err == nil && g.State == mailboxes.GrantOK && mailboxes.AuthOf(g) == ps.auth {
+				e.breakGrant(ctx, *ps.box401, g, providers.WhyUnauthorized)
+			}
+		}
+	}
+	if ps.outcome == s.LastOutcome && (ps.auth == "" || s.Auth == ps.auth) {
 		s.Streak++
 	} else {
 		s.Streak = 1
 	}
 	s.LastOutcome = ps.outcome
+	if ps.auth != "" {
+		s.Auth = ps.auth
+	}
 	switch ps.outcome {
 	case providers.OutcomeOK, providers.OutcomeReset:
 		s.Failures, s.BackoffUntil, s.LastOK = 0, time.Time{}, now
@@ -231,8 +341,9 @@ func (e *Engine) backoff(failures int, retryAfter time.Duration) (time.Duration,
 	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	f := float64(binary.BigEndian.Uint64(b[:])%10001)/10000*2 - 1 // [-1, 1]
-	return time.Duration(float64(base) * (1 + BackoffJitter*f)), false
+	// float64(x*y): never fused into the sum, on any platform (bucket.refill).
+	f := float64(float64(binary.BigEndian.Uint64(b[:])%10001)/10000*2) - 1 // [-1, 1]
+	return time.Duration(float64(base) * (1 + float64(BackoffJitter*f))), false
 }
 
 // takeAgain says once whether the poll goes on after a failed step.
@@ -278,10 +389,19 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 	}
 	e.mu.Lock()
 	e.accounts[box.Box.MailboxID] = box.Account
+	e.seen[box.Box.MailboxID] = e.now()
 	e.mu.Unlock()
 	if !e.kindReady(box.Kind) {
 		ps.outcome = providers.OutcomeOff
 		return false
+	}
+	if ctx.Err() != nil {
+		// The step's time passed in its strict reads: no store call after
+		// it (T196); the poll goes on with another step.
+		e.count("step_out_of_time")
+		ps.cut++
+		ps.again = true
+		return ps.takeAgain()
 	}
 	g, err := e.cfg.Grants.Grant(ctx, box)
 	if errors.Is(err, mailboxes.ErrNoGrant) {
@@ -299,6 +419,9 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 		return false
 	}
 	st := &step{e: e, ctx: ctx, box: box, kind: box.Kind, ps: ps}
+	// What this step meets counts against the authorisation it reads with
+	// (U5).
+	ps.auth = mailboxes.AuthOf(g)
 	cred := providers.Credential{Kind: box.Kind}
 	var domainRelease func()
 	switch box.Kind {
@@ -335,15 +458,35 @@ func (e *Engine) step(parent context.Context, ps *pollState, sched *Schedule) (m
 		return ps.takeAgain()
 	}
 	defer func() { _ = src.Close() }()
-	st.src = src
+	defer st.budget.keepPace()
+	st.src = withProgress(src, ps)
 	more, err = st.run()
 	if err != nil {
 		e.stepFailed(ctx, st, g, sched, err)
 		return ps.takeAgain()
 	}
+	if st.cut.Load() && st.budget.sent() == 0 {
+		// Cut before any call could start: the next step, given the same
+		// time, starts none either. Two in a row end the poll (found with
+		// the ninth review's X2: a Graph import that never fit its step
+		// played 400 steps a poll, each reading the store again).
+		ps.idle++
+		if ps.idle >= 2 {
+			more = false
+			// Nothing started, so nothing measured the pace anew: the next
+			// poll measures it again rather than wait KeepFor on a pace
+			// kept from a slower time (the ninth review, X1: Graph back at
+			// 5 s a call waited an hour on its pace kept at 24 s).
+			st.budget.forgetPace()
+		}
+	} else {
+		ps.idle = 0
+	}
 	if ps.outcome == providers.OutcomeOK || ps.outcome == "" {
 		ps.outcome = providers.OutcomeOK
 	}
+	// A step that ended well read with its token: a later 401 is a new one.
+	ps.refreshed = false
 	return more
 }
 
@@ -402,7 +545,10 @@ func (e *Engine) accessToken(ctx context.Context, st *step, g *mailboxes.Grant, 
 	e.mu.Lock()
 	held, ok := e.tokens[id]
 	e.mu.Unlock()
-	if ok && held.expires.Sub(now) > tokenMargin {
+	if ok && held.expires.Sub(now) > tokenMargin && held.auth == mailboxes.AuthOf(g) {
+		// One of an earlier authorisation (the person connected again
+		// since) is refreshed from the new one instead (U5).
+		st.tokenAt = held.at
 		return held.token, true
 	}
 	if e.cfg.Tokens == nil {
@@ -442,8 +588,9 @@ func (e *Engine) accessToken(ctx context.Context, st *step, g *mailboxes.Grant, 
 		*g = next
 	}
 	e.mu.Lock()
-	e.tokens[id] = heldToken{token: got.AccessToken, expires: got.ExpiresAt}
+	e.tokens[id] = heldToken{token: got.AccessToken, expires: got.ExpiresAt, at: now, auth: mailboxes.AuthOf(g)}
 	e.mu.Unlock()
+	st.tokenAt = now
 	return got.AccessToken, true
 }
 
@@ -480,16 +627,28 @@ func (e *Engine) dropToken(mailbox string) {
 // from.
 func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, sched *Schedule, err error) {
 	ps := st.ps
-	if errors.Is(err, context.DeadlineExceeded) && st.ctx != nil && st.ctx.Err() != nil {
-		// The step's own deadline cut a call: the step ran out of time, the
-		// provider did not fail; its work goes on in the next step or poll
+	if errors.Is(err, errEndWrite) && ps.progressed.Load() {
+		// The step moved something durable and lost its end write: not
+		// the provider's failure; the next step writes it again (V2).
+		e.count("end_write_lost")
+		ps.again = true
+		return
+	}
+	if st.ctx != nil && st.ctx.Err() != nil && !errors.Is(err, errPanicked) && !errors.Is(err, providers.ErrTimeout) {
+		// The step's own deadline passed while a call was under way (an
+		// adapter may answer it as its own cancellation): the step ran out
+		// of time, the provider did not fail; its work goes on in the next step or poll.
+		// A call's own bound that came first is the provider's timeout (U1)
 		// (claims it left are taken over once stale), with no backoff.
 		e.count("step_out_of_time")
+		ps.cut++
 		ps.again = true
 		return
 	}
 	ps.fail(err)
-	in := func(o providers.Outcome) bool { return sched.LastOutcome == o }
+	// A streak counts against one authorisation: a reconnection begins
+	// again (U5).
+	in := func(o providers.Outcome) bool { return sched.LastOutcome == o && sched.Auth == mailboxes.AuthOf(g) }
 	switch {
 	case errors.Is(err, providers.ErrInvalidGrant), errors.Is(err, providers.ErrScopeRefused),
 		errors.Is(err, providers.ErrIdentityMismatch), errors.Is(err, providers.ErrLoginDisabled):
@@ -498,12 +657,20 @@ func (e *Engine) stepFailed(ctx context.Context, st *step, g *mailboxes.Grant, s
 		e.breakGrant(ctx, st.box, g, f.Why)
 	case errors.Is(err, providers.ErrUnauthorized):
 		e.dropToken(st.box.Box.MailboxID)
-		if ps.refreshed {
-			e.breakGrant(ctx, st.box, g, providers.WhyUnauthorized)
+		ps.box401 = &st.box
+		if ps.refreshed && st.budget != nil && st.budget.made() < 2 || ps.refreshes >= UnauthorizedRefreshes {
+			// A fresh token refused at its first call, or a 401 past this
+			// poll's refreshes: the poll ends unauthorized, never OK; right
+			// after a poll that ended so, the grant is broken, whatever
+			// call was refused (D33).
+			if in(providers.OutcomeUnauthorized) {
+				e.breakGrant(ctx, st.box, g, providers.WhyUnauthorized)
+			}
 			return
 		}
-		// Refresh once: the next step refreshes and tries again.
+		// Refresh: the next step refreshes and tries again.
 		ps.refreshed = true
+		ps.refreshes++
 		ps.outcome, ps.failure = providers.OutcomeOK, nil
 		ps.again = true
 	case errors.Is(err, providers.ErrIdentity) && in(providers.OutcomeIdentity) && sched.Streak+1 >= 3:
@@ -575,4 +742,12 @@ func ReauthNotice(account, mailbox string, kind contracts.MailboxKind, breakID, 
 		Key:   notices.ReauthKey(account, mailbox, breakID),
 		Facts: notices.Facts{Provider: kind, Mailbox: mailbox, Break: breakID, Reason: reason},
 	}
+}
+
+// prove keeps that k was found proved, for the poll's later steps.
+func (ps *pollState) prove(k provedKey) {
+	if ps.proved == nil {
+		ps.proved = map[provedKey]bool{}
+	}
+	ps.proved[k] = true
 }

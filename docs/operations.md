@@ -572,13 +572,13 @@ Nothing of this is needed before Outlook's release (decision 18): every release 
 
 ### The floor and the opening checklist
 
-The floor (ADR 0042, "Launch: one barrier") is the first release that carries ADR 0042's pull request 1 (the provider fields, claims and the access table's column): the release after v0.23.0. Every release from it on keeps provider records whole and closes their uses. The opening release (pull request 10) is cut and deployed only when every line of this checklist is done and recorded here with its values:
+The floor (ADR 0042, "Launch: one barrier") is the first release that carries ADR 0042's pull request 1 (the provider fields, claims and the access table's column): the first release cut from `develop` after v0.23.1. v0.23.1 is v0.23.0 with fixes alone, without that code, so it is before the floor. Every release from it on keeps provider records whole and closes their uses. The opening release (pull request 10) is cut and deployed only when every line of this checklist is done and recorded here with its values:
 
 1. **The owner's determination** is recorded as a dated section of ADR 0042 ("The owner's legal gate"), and the opening release compiles its date and SHA-256 (`providers.determination`).
-2. **Save the inventory of the keys to retire, before anything is removed.** Once a release leaves `release_keys` its key leaves OpenTofu's state too, so read its identifiers first, for each pre-floor tag in `deploy/tofu/production.auto.tfvars` (today v0.19.1, v0.20.0, v0.21.0, v0.21.1, v0.22.0, v0.22.1 and v0.23.0):
+2. **Save the inventory of the keys to retire, before anything is removed.** Once a release leaves `release_keys` its key leaves OpenTofu's state too, so read its identifiers first, for each pre-floor tag in `deploy/tofu/production.auto.tfvars` (today v0.19.1, v0.20.0, v0.21.0, v0.21.1, v0.22.0, v0.22.1, v0.23.0 and v0.23.1):
 
    ```sh
-   for tag in v0.19.1 v0.20.0 v0.21.0 v0.21.1 v0.22.0 v0.22.1 v0.23.0; do
+   for tag in v0.19.1 v0.20.0 v0.21.0 v0.21.1 v0.22.0 v0.22.1 v0.23.0 v0.23.1; do
      pcr0=$(grep -o "\"$tag\" *= *\"[0-9a-f]*\"" deploy/tofu/production.auto.tfvars | grep -o '[0-9a-f]\{96\}')
      tofu -chdir=deploy/tofu state show -no-color "aws_kms_key.release[\"$tag\"]" |
        awk -v tag=$tag -v pcr0=$pcr0 '$1 == "arn" { arn = $3 } $1 == "key_id" { id = $3 } END { gsub(/"/, "", arn); gsub(/"/, "", id); print tag, pcr0, id, arn }'

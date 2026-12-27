@@ -1060,7 +1060,7 @@ func (s *source) Evidence(ctx context.Context, sc providers.Scope, occs []provid
 			case !ok || fl.gone:
 				e.Fact, e.Proof = providers.FactNotFound, providers.ProofNonexistent
 			case fl.validity > o.UIDValidity:
-				e.Fact, e.Proof = providers.FactNotFound, providers.ProofGreaterValidity
+				e.Fact, e.Proof, e.UIDValidity = providers.FactNotFound, providers.ProofGreaterValidity, fl.validity
 			case fl.validity < o.UIDValidity:
 				e.Proof = providers.ReasonValidityDecreased
 			case fl.msgs[o.UID] == nil:

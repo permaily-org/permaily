@@ -127,3 +127,11 @@ func stopImport(w *world, e *enclave, id, why string) {
 	s.Import.StoppedWhy = why
 	writeSync(w, e, id, s)
 }
+
+// mailboxCounts are a mailbox's counts as sync keeps them: the running
+// estimate, or the walk's result (the counts' ruling).
+func mailboxCounts(w *world, e *enclave, id string) mailboxes.ClaimCounts {
+	w.t.Helper()
+	s := readSync(w, e, id)
+	return mailboxes.ClaimCounts{Stored: s.Import.Stored, Bytes: s.Import.Bytes, TooLarge: s.TooLarge, TooComplex: s.TooComplex}
+}

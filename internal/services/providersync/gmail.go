@@ -2,6 +2,7 @@ package providersync
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -53,10 +54,19 @@ func (e *Engine) gmailLimit(mailbox string) int {
 	return providers.GmailHistoryMax
 }
 
-func (e *Engine) setLimit(mailbox string, n int) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.limits[mailbox] = n
+// setLimit keeps the page size to ask of a scope (key) after a page past
+// its bound; the whole size, full, is what an absent key means, so it is
+// not kept (the fourteenth review, R14.3: one stayed for each folder that
+// ever met such a page, deleted since). A folder deleted before it recovers
+// leaves its own, within memoMax in all.
+func (e *Engine) setLimit(key string, n, full int) {
+	if n >= full {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		delete(e.limits, key)
+		return
+	}
+	keepIn(e, &e.limits, key, n)
 }
 
 // gmailLive follows Gmail's history from the cursor (ADR 0042, "Gmail,
@@ -66,6 +76,13 @@ func (e *Engine) setLimit(mailbox string, n int) {
 // the last page. It answers whether the step ends here (stop), and
 // whether the poll goes on after it (more).
 func (st *step) gmailLive() (more, stop bool, err error) {
+	if st.ps.gmailRead {
+		// Read to its end in this poll: a later step's calls go to the
+		// listing and the reconciliation (the fifth review of #310, the
+		// slow lives: at 14 to 24 seconds a call, a step has room for one
+		// or two).
+		return false, false, nil
+	}
 	scope := providers.Scope{Kind: contracts.MailboxGmail}
 	st.mu.Lock()
 	cursor := st.sync.GmailHistory
@@ -74,21 +91,44 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 	token := ""
 	passed := 0
 	for {
-		if err := st.alive(); err != nil {
-			return false, false, err
+		if !st.mayStart() {
+			// No call fits: the step ends, the poll goes on.
+			st.setCursor(cursor)
+			return true, true, st.alive()
 		}
-		page, err := st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: cursor, PageToken: token}, Limit: limit})
+		// A history page this enclave read from this very position, a
+		// unit of it still pending, is not read again within KeepFor (H7):
+		// at a slow pace a step had room for the page or for a body, never
+		// both, and read the page again for every message (found by the
+		// slow lives on fresh seeds, Gmail 15222). Its records only
+		// propose: each effect is decided on its own reads.
+		pk := st.id() + "\x00gmail-history"
+		var page providers.Page
+		var err error
+		if kp, ok := st.e.keptPageOf(pk); ok && !kp.round && kp.link == historyLink(cursor, token) {
+			page = kp.page
+			st.e.count("page_kept")
+		} else {
+			page, err = st.src.Live(st.ctx, providers.LiveRequest{Scope: scope, From: providers.Position{HistoryID: cursor, PageToken: token}, Limit: limit})
+		}
+		keep := func() {
+			// Kept from where the next step reads it, the units before
+			// skipped (rec <= cursor).
+			if n := len(page.Units); n > 0 {
+				st.e.keepPage(pk, keptPage{link: historyLink(cursor, token), page: page, at: st.e.now()})
+			}
+		}
 		switch {
 		case errors.Is(err, providers.ErrReset):
 			return true, true, st.resetGmail()
 		case errors.Is(err, providers.ErrPageTooLarge):
 			if limit <= 1 {
 				// No smaller request reads it: a reset of the scope.
-				st.e.setLimit(st.id(), providers.GmailHistoryMax)
+				st.e.setLimit(st.id(), providers.GmailHistoryMax, providers.GmailHistoryMax)
 				return true, true, st.resetGmail()
 			}
 			limit = max(1, limit/2)
-			st.e.setLimit(st.id(), limit)
+			st.e.setLimit(st.id(), limit, providers.GmailHistoryMax)
 			continue
 		case errors.Is(err, providers.ErrInvalid) && token != "":
 			// A page token that no longer works restarts that listing
@@ -115,7 +155,16 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 				// another worker's younger claim ends this poll, one cut by
 				// the step's time goes on in the next step.
 				st.setCursor(cursor)
-				return !res.waiting, true, nil
+				if res.waiting && !st.cut.Load() {
+					st.e.dropPage(pk)
+					return false, true, nil
+				}
+				// Cut by the step's time (an effect with no call left is
+				// no other worker's): the poll's next step goes on from the
+				// kept page; it ended the poll, one message a poll at a
+				// slow pace (Gmail 15222).
+				keep()
+				return true, true, nil
 			}
 			cursor = rec
 			st.setCursor(cursor)
@@ -123,6 +172,7 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 			st.sync.Unit = nil
 			st.mu.Unlock()
 			if res.effects {
+				keep()
 				return true, true, nil
 			}
 			if passed++; passed%CursorEveryRecords == 0 {
@@ -136,10 +186,18 @@ func (st *step) gmailLive() (more, stop bool, err error) {
 				cursor = page.Head.HistoryID
 				st.setCursor(cursor)
 			}
+			st.ps.gmailRead = true
+			st.e.dropPage(pk)
 			return false, false, nil
 		}
+		st.e.dropPage(pk)
 		token = page.Next.PageToken
 	}
+}
+
+// historyLink is the position a kept Gmail history page is read from.
+func historyLink(cursor uint64, token string) string {
+	return strconv.FormatUint(cursor, 10) + "\x00" + token
 }
 
 // setCursor moves Gmail's live position.
@@ -160,18 +218,31 @@ func (st *step) setCursor(cursor uint64) {
 // needs nothing.
 func (st *step) gmailUnit(u providers.Unit) (unitResult, error) {
 	return st.runUnit(unitRun{
-		scope: "live",
-		u:     u,
-		start: st.sync.Unit,
-		write: st.writeSyncUnit,
+		scope:       "live",
+		u:           u,
+		start:       st.sync.Unit,
+		write:       st.writeSyncUnit,
+		placeMarked: true,
 		items: func(ch providers.Change, c *mailboxes.ProviderClaim, _ bool) *work {
 			held := c != nil && c.State != mailboxes.ClaimExcluded && c.State != mailboxes.ClaimGone
 			removedOrOut := ch.Kind == providers.ChangeRemoved || ch.Class == providers.ClassExcluded
 			switch {
+			case tooLarge(c):
+				// A Gmail message's bytes never change: one too large stays
+				// so, and a label change downloads nothing again (D2).
+				return nil
 			case !held && removedOrOut:
 				return nil
 			case !held:
-				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: ch.Kind == providers.ChangeAdded}, size: ch.Size}
+				// messageAdded is new mail, admitted always; a label's
+				// change of a message no claim holds is judged by the date
+				// its body says, as a listed import is (the eighth round's
+				// 49293 ruling: Gmail's changes too).
+				// A claim that remembers a live origin keeps it, whatever the
+				// date (R10.3, a: taken over from excluded or gone, the claim
+				// is written with the origin the work says).
+				added := ch.Kind == providers.ChangeAdded
+				return &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{live: added, labelled: !added}, ch, c), size: ch.Size}
 			case c.State == mailboxes.ClaimStored:
 				if removedOrOut || ch.Class != providers.ClassIncluded {
 					return &work{o: ch.Occurrence, op: opCheck}
@@ -180,7 +251,7 @@ func (st *step) gmailUnit(u providers.Unit) (unitResult, error) {
 			case removedOrOut:
 				return &work{o: ch.Occurrence, op: opCheck}
 			}
-			return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{live: ch.Kind == providers.ChangeAdded}, size: ch.Size}
+			return &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{live: ch.Kind == providers.ChangeAdded}, ch, c), size: ch.Size}
 		},
 	})
 }
@@ -231,19 +302,52 @@ func (st *step) gmailList(resync bool) (bool, error) {
 		from, after = st.sync.Backfill.Page, st.sync.Backfill.After
 	}
 	st.mu.Unlock()
-	if !resync && !st.historyOpen() {
-		st.mu.Lock()
-		st.sync.Backfill.Done = true
-		st.dirty = true
-		st.mu.Unlock()
-		return false, nil
+	// A bound stopped the history: the page under way is read once more,
+	// so the claims an earlier attempt of its unit opened end through a
+	// refusal rather than staying importing; nothing else is claimed, and
+	// the backfill is done (D6).
+	closed := !resync && !st.historyOpen()
+	// The page this enclave read from the same position, its units still
+	// pending, is not read again within KeepFor: at a slow pace a step had
+	// room for the listing or for a body, never both, and read the listing
+	// again every step (the fifth review of #310, the slow lives). Its ids
+	// only propose: each is admitted on its body's read.
+	pk := st.id() + "\x00gmail-" + scopeName
+	// The listing it belongs to: a resync's start, the backfill's bound;
+	// a new listing from its first page is never answered by an older
+	// one's kept page.
+	pos := from.PageToken
+	st.mu.Lock()
+	if resync {
+		pos += fmt.Sprintf("\x00%d\x00%s", st.sync.Resync.Baseline.HistoryID, st.sync.Resync.StartedAt)
+	} else {
+		pos += "\x00" + st.sync.Backfill.After.String()
 	}
-	if !st.mayStart() {
-		return false, nil
+	st.mu.Unlock()
+	var page providers.Page
+	var err error
+	if kp, ok := st.e.keptPageOf(pk); ok && kp.round == resync && kp.link == pos {
+		page = kp.page
+		st.e.count("page_kept")
+	} else {
+		if !st.mayStart() {
+			return false, nil
+		}
+		st.budget.importMode(true)
+		page, err = st.src.Enumerate(st.ctx, providers.EnumerateRequest{Scope: providers.Scope{Kind: contracts.MailboxGmail}, From: from, After: after, Limit: ClaimPage})
+		st.budget.importMode(false)
+		if err == nil {
+			n := 0
+			for _, u := range page.Units {
+				n += len(u.Changes)
+			}
+			if n > 0 && n <= keptPageChanges {
+				st.e.keepPage(pk, keptPage{round: resync, link: pos, page: page, at: st.e.now()})
+			} else {
+				st.e.dropPage(pk)
+			}
+		}
 	}
-	st.budget.importMode(true)
-	page, err := st.src.Enumerate(st.ctx, providers.EnumerateRequest{Scope: providers.Scope{Kind: contracts.MailboxGmail}, From: from, After: after, Limit: ClaimPage})
-	st.budget.importMode(false)
 	if errors.Is(err, providers.ErrInvalid) && from.PageToken != "" {
 		// A token that no longer works restarts the enumeration.
 		st.setListPage(resync, providers.Position{})
@@ -255,21 +359,21 @@ func (st *step) gmailList(resync bool) (bool, error) {
 	effected := false
 	for _, u := range page.Units {
 		u.ID = scopeName + ":" + u.ID
-		// A unit taken again was examined by the step that began it.
-		if start := st.sync.Unit; start == nil || start.ID != st.unitID(scopeName, u) || start.Digest != st.unitDigest(u) {
-			st.note(func(s *SyncState) { s.Import.Examined += len(u.Changes) })
-		}
 		res, err := st.runUnit(unitRun{
-			scope: scopeName, u: u, start: st.sync.Unit, write: st.writeSyncUnit,
+			scope: scopeName, u: u, start: st.sync.Unit, write: st.writeSyncUnit, placeMarked: true,
 			items: func(ch providers.Change, c *mailboxes.ProviderClaim, _ bool) *work {
 				// Only a stored claim is passed over: excluded and gone
 				// ones are taken over by the import, and an unfinished one
 				// (importing, checking, deleting) is finished, or waited
 				// for while young, before the page moves on.
-				if c != nil && c.State == mailboxes.ClaimStored {
+				// Nor is one excluded too large (D2), nor, by the backfill,
+				// one excluded too complex: the backfill is no later change
+				// of the message, whose bytes never change, and taking it
+				// over only to leave it to the live stream would erase why.
+				if c != nil && c.State == mailboxes.ClaimStored || closed && !claimHeld(c) || tooLarge(c) || !resync && excludedAs(c, mailboxes.ExcludedTooComplex) {
 					return nil
 				}
-				return &work{o: ch.Occurrence, op: opImport, adm: admitInfo{listed: true, gmailBackfill: !resync}, size: ch.Size}
+				return &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{listed: true, gmailBackfill: !resync}, ch, c), size: ch.Size}
 			},
 		})
 		if err != nil {
@@ -280,11 +384,12 @@ func (st *step) gmailList(resync bool) (bool, error) {
 		}
 		effected = effected || res.effects
 	}
+	st.e.dropPage(pk)
 	st.mu.Lock()
 	st.sync.Unit = nil
 	st.dirty = true
 	st.mu.Unlock()
-	if page.Done {
+	if page.Done || closed {
 		st.mu.Lock()
 		if resync {
 			// The enumeration completed; the reconciliation may end it.
@@ -309,4 +414,12 @@ func (st *step) setListPage(resync bool, p providers.Position) {
 		st.sync.Backfill.Page = p
 	}
 	st.dirty = true
+}
+
+// tooLarge says a claim ended its message excluded as too large.
+func tooLarge(c *mailboxes.ProviderClaim) bool { return excludedAs(c, mailboxes.ExcludedTooLarge) }
+
+// excludedAs says a claim ended its message excluded for why.
+func excludedAs(c *mailboxes.ProviderClaim, why string) bool {
+	return c != nil && !c.Deleted && c.State == mailboxes.ClaimExcluded && c.ExcludedWhy == why
 }

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -837,5 +838,155 @@ func TestA20AnOldAlarmSentLateDoesNotShowALaterStaleEpisode(t *testing.T) {
 	}
 	if st := a.Status(ctx).Canary; st.State != attestation.CanaryStale {
 		t.Fatalf("the later episode's alarm is in the record: %+v", st)
+	}
+}
+
+// The read of the canary's state is the enclave's: a caller who leaves
+// meanwhile does not change what /status says to the others.
+func TestACallerWhoLeavesDoesNotMakeTheCanaryUnreadable(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+	e := w.keyed()
+	answersAsMeasured(e, nil)
+	if err := e.RunCanary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.advance(canaryFresh)
+	gone, leave := context.WithCancel(ctx)
+	leave()
+	e.canaryStatus(gone)
+	if st := e.Status(ctx).Canary; st.State != attestation.CanarySame {
+		t.Fatalf("after a caller who left: %+v", st)
+	}
+}
+
+// hangCanary makes every read of the canary's state wait for release, and
+// tells started when one begins; reads counts them.
+func (e *enclave) hangCanary() (started chan struct{}, release func(), reads func() int) {
+	started, hold := make(chan struct{}, 1000), make(chan struct{})
+	name := e.canaryName()
+	var n atomic.Int32
+	e.records.mu.Lock()
+	e.records.get = func(asked string, _ int) (bool, *store.Record, store.Mark, error) {
+		if asked == name {
+			n.Add(1)
+			started <- struct{}{}
+			<-hold
+		}
+		return false, nil, store.Mark{}, nil
+	}
+	e.records.mu.Unlock()
+	return started, sync.OnceFunc(func() { close(hold) }), func() int { return int(n.Load()) }
+}
+
+// One read of the canary's state runs at a time, however many ask, and one who
+// asks meanwhile is told what was last read.
+func TestTheCanaryIsReadOnceAtATimeWhileStorageHangs(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+	e := w.keyed()
+	answersAsMeasured(e, nil)
+	if err := e.RunCanary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.advance(canaryFresh)
+	started, release, reads := e.hangCanary()
+	defer release()
+	asking, leave := context.WithCancel(ctx)
+	var first, others sync.WaitGroup
+	first.Go(func() { e.canaryStatus(asking) })
+	<-started
+	for range 300 {
+		others.Go(func() { e.canaryStatus(asking) })
+	}
+	leave()
+	left := make(chan struct{})
+	go func() { others.Wait(); close(left) }()
+	select {
+	case <-left:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("clients who left are kept: %d reads run", reads())
+	}
+	if st := e.canaryStatus(ctx); st.State != attestation.CanarySame {
+		t.Fatalf("while a read runs: %+v", st)
+	}
+	if n := reads(); n != 1 {
+		t.Fatalf("%d reads at once", n)
+	}
+	release()
+	first.Wait()
+	// The next one reads again once this reading is old.
+	w.advance(canaryFresh)
+	if st := e.canaryStatus(ctx); st.State != attestation.CanarySame || reads() != 2 {
+		t.Fatalf("after it: %+v, %d reads", st, reads())
+	}
+}
+
+// Before this enclave ever read the state, callers wait for the one read that
+// runs and get what it finds, a failure included: "none" would say that no
+// check was made. One who leaves meanwhile waits no longer.
+func TestTheFirstCallersWaitForTheCanarysFirstRead(t *testing.T) {
+	ctx := context.Background()
+	for name, want := range map[string]string{"read": attestation.CanarySame, "failed": attestation.CanaryUnreadable, "not made": attestation.CanaryNone} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			if name != "not made" {
+				made := w.keyed()
+				answersAsMeasured(made, nil)
+				if err := made.RunCanary(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e := w.keyed()
+			started, release, reads := e.hangCanary()
+			defer release()
+			if name == "failed" {
+				hang := e.records.get
+				e.records.mu.Lock()
+				e.records.get = func(asked string, n int) (bool, *store.Record, store.Mark, error) {
+					if handled, r, at, err := hang(asked, n); handled || asked != e.canaryName() {
+						return handled, r, at, err
+					}
+					return true, nil, store.Mark{}, errors.New("storage")
+				}
+				e.records.mu.Unlock()
+			}
+			states := make(chan string, 20)
+			var all sync.WaitGroup
+			ask := func() { states <- e.canaryStatus(ctx).State }
+			all.Go(ask)
+			<-started
+			for range 19 {
+				all.Go(ask)
+			}
+			gone, leave := context.WithCancel(ctx)
+			leave()
+			told := make(chan string, 1)
+			all.Go(func() { told <- e.canaryStatus(gone).State })
+			select {
+			case st := <-told:
+				if st != attestation.CanaryUnreadable {
+					t.Errorf("one who left before anything was read is told %q", st)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("one who left is kept")
+			}
+			select {
+			case st := <-states:
+				t.Errorf("answered %q before the read ended", st)
+			case <-time.After(50 * time.Millisecond):
+			}
+			release()
+			all.Wait()
+			close(states)
+			for st := range states {
+				if st != want {
+					t.Errorf("a first caller got %q, want %q", st, want)
+				}
+			}
+			if n := reads(); n != 1 {
+				t.Errorf("%d reads", n)
+			}
+		})
 	}
 }

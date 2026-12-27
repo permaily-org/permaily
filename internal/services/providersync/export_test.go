@@ -3,6 +3,7 @@ package providersync
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -161,4 +162,43 @@ func (e *Engine) PollQueued(ctx context.Context, mailbox string) {
 func (e *Engine) HistoryOpen(s *SyncState) bool {
 	st := &step{e: e, sync: s}
 	return st.historyOpen()
+}
+
+// Remembered says whether this enclave keeps anything of a mailbox in its
+// memory: its account, token, page sizes, walks, buckets or memos (tests
+// only, G10).
+func (e *Engine) Remembered(mailbox string) bool {
+	e.mu.Lock()
+	_, a := e.accounts[mailbox]
+	_, tk := e.tokens[mailbox]
+	_, wk := e.walks[mailbox]
+	_, sn := e.seen[mailbox]
+	l := false
+	for k := range e.limits {
+		l = l || strings.HasPrefix(k, mailbox)
+	}
+	e.mu.Unlock()
+	e.budgets.mu.Lock()
+	_, b := e.budgets.mailbox[mailbox]
+	_, i := e.budgets.imports[mailbox]
+	e.budgets.mu.Unlock()
+	return a || tk || wk || sn || l || b || i
+}
+
+// Prune forgets the mailboxes this enclave has not polled for ForgetAfter
+// (tests only).
+func (e *Engine) Prune() { e.pruneIdle(e.now()) }
+
+// KeepParent puts a message's parent in the enclave's memory as an earlier
+// step's read before its body would (H7; tests only).
+func (e *Engine) KeepParent(mailbox, id, parent string) {
+	keepIn(e, &e.keptParents, mailbox+"\x00"+id, keptPlace{value: parent, at: e.now()})
+}
+
+// SetTallyPage sets the walk's page size (tests only): the simulation's
+// lives hold few claims, and walk them a claim a page.
+func SetTallyPage(n int) (restore func()) {
+	old := tallyPage
+	tallyPage = n
+	return func() { tallyPage = old }
 }

@@ -33,7 +33,11 @@ var errCostPastCap = errors.New("providersync: a call costs more than its bucket
 
 func (b *bucket) refill(now time.Time) {
 	if now.After(b.last) {
-		b.tokens = min(b.cap, b.tokens+b.rate*now.Sub(b.last).Seconds())
+		// float64(x*y): the Go spec forbids fusing a product into the sum
+		// across an explicit conversion, so arm64 (which fuses x*y+z) and
+		// amd64 round alike and a seed plays one life on both (the ninth
+		// review: Outlook 53661 woke 1 ns apart on the two).
+		b.tokens = min(b.cap, b.tokens+float64(b.rate*now.Sub(b.last).Seconds()))
 		b.last = now
 	}
 }
@@ -130,6 +134,15 @@ func (b *budgets) mailboxBucket(id string, kind contracts.MailboxKind) *bucket {
 	return mb
 }
 
+// forget drops a mailbox's buckets (G10): one made again starts full, as
+// one idle that long would be.
+func (b *budgets) forget(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.mailbox, id)
+	delete(b.imports, id)
+}
+
 func (b *budgets) importBucket(id string) *bucket {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -201,18 +214,62 @@ type stepBudget struct {
 	calls int
 	cost  int
 	first time.Time
+	// waited is the time later charges spent waiting for the buckets:
+	// the pace is the provider's, not this engine's own rationing.
+	waited time.Duration
 }
 
 // perCall is the time a call of this step has taken on average, from its
 // first charge to now (its latency and the step's own work between): zero
 // before two calls.
+// sent is how many calls the step charged.
+func (b *stepBudget) sent() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls
+}
+
 func (b *stepBudget) perCall() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.calls < 2 {
+		// Not measured in this step yet: the pace an earlier step of this
+		// mailbox measured, within KeepFor (H7).
+		b.e.mu.Lock()
+		defer b.e.mu.Unlock()
+		if kp, ok := b.e.keptParents[b.id+"\x00pace"]; ok && b.e.now().Sub(kp.at) < KeepFor {
+			return time.Duration(kp.class)
+		}
 		return 0
 	}
-	return b.e.now().Sub(b.first) / time.Duration(b.calls-1)
+	return max(0, b.e.now().Sub(b.first)-b.waited) / time.Duration(b.calls-1)
+}
+
+// made is how many calls this step has charged.
+func (b *stepBudget) made() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls
+}
+
+// keepPace keeps the pace this step measured for the next (H7).
+func (b *stepBudget) keepPace() {
+	b.mu.Lock()
+	n, first, waited := b.calls, b.first, b.waited
+	b.mu.Unlock()
+	if n < 2 {
+		return
+	}
+	// At the step's end every call charged has ended: n calls' time.
+	per := max(0, b.e.now().Sub(first)-waited) / time.Duration(n)
+	keepIn(b.e, &b.e.keptParents, b.id+"\x00pace", keptPlace{class: providers.Class(per), at: b.e.now()})
+}
+
+// forgetPace forgets the pace kept for the mailbox: its next step measures.
+func (b *stepBudget) forgetPace() {
+	b.e.mu.Lock()
+	defer b.e.mu.Unlock()
+	delete(b.e.keptParents, b.id+"\x00pace")
 }
 
 // importMode charges the calls that follow to the import bucket too.
@@ -240,12 +297,15 @@ func (b *stepBudget) Charge(ctx context.Context, cost int) error {
 	case contracts.MailboxOutlook:
 		bs = append(bs, b.e.budgets.mailboxBucket(b.id, b.kind))
 	}
+	began := b.e.now()
 	if err := charge(ctx, b.e.clock, float64(cost), bs...); err != nil {
 		return err
 	}
 	b.mu.Lock()
 	if b.calls == 0 {
 		b.first = b.e.now()
+	} else {
+		b.waited += b.e.now().Sub(began)
 	}
 	b.calls++
 	b.cost += cost

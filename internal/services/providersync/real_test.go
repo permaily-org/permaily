@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -43,6 +44,9 @@ type played struct {
 	gm      *gmailtest.Server
 	gr      *graphtest.Server
 	im      *imaptest.Server
+	// imapDial is the IMAP adapter's dial, to build it again with another
+	// bound (withIMAPBound).
+	imapDial pimap.Dial
 	// down makes the proxy refuse every tunnel: the provider unreachable
 	// (setDown closes the transport's idle connections, so none is reused).
 	down      atomic.Bool
@@ -120,6 +124,7 @@ func realWorld(t *testing.T, kind contracts.MailboxKind) *world {
 	case contracts.MailboxIMAP:
 		d := policy.IMAP(cfg)
 		p.closeIdle = func() {}
+		p.imapDial = d.Dial
 		p.adapter = pimap.New(pimap.Config{Dial: d.Dial, Hosts: []pimap.Host{p.im.Host()}, Timeout: 10 * time.Second})
 	}
 	t.Cleanup(func() {
@@ -395,7 +400,7 @@ func (w *world) holds(id string) []int {
 }
 
 var numbers = func() []int {
-	out := make([]int, 64)
+	out := make([]int, 200)
 	for i := range out {
 		out[i] = i + 1
 	}
@@ -621,4 +626,178 @@ func TestF11WideAndDeepGraphMailboxesCopy(t *testing.T) {
 			t.Logf("copied in %d polls, %d requests", polls, w.real.gr.Requests())
 		})
 	}
+}
+
+// G3: a Graph answering each request in 14 seconds: a step sends four,
+// so the first walk of the folders (its listings and its nine lookups)
+// spans steps, each cut by its deadline; what each read is kept, the walk
+// completes, and the steps after it classify and claim the inbox's mail.
+// (Copying it takes a fifth request in one step at that pace: the page,
+// the body, the parent and its place; see the record.)
+func TestG3ASlowWalkKeepsItsProgress(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	w.real.gr.OnRequest(func(graphtest.Request) { w.clock.Advance(14 * time.Second) })
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	o := w.real.gr.Deliver("inbox", w.clock.Now(), providerstest.Message(1))
+	polls := 0
+	for ; polls < 10 && w.claim(a, id, providers.Occurrence{Kind: contracts.MailboxOutlook, ID: o}) == nil; polls++ {
+		w.poll(a, id)
+		if sc, err := a.ScheduleOf(bg, id); err == nil && sc.NextDue.After(w.clock.Now()) {
+			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+		}
+	}
+	if a.Counts()["folders_walked"] == 0 || w.claim(a, id, providers.Occurrence{Kind: contracts.MailboxOutlook, ID: o}) == nil {
+		t.Fatalf("after %d polls at 14 seconds a request: counts %v", polls, a.Counts())
+	}
+	t.Logf("walked and claimed in %d polls", polls)
+}
+
+// G1: a walk that spans steps while a folder moves: F moves from A, whose
+// children the refresh walk has not listed yet, to B, already read as
+// having none; the walk ends without F. F is not retired for that: its
+// place is read directly, it is there, and its position is kept, so a
+// backdated message added to it later still comes through its delta (a
+// new round would refuse it by its date).
+func TestG1AFolderMovedDuringAWalkKeepsItsPosition(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	fb := g.CreateFolder("msgfolderroot", "B")
+	fa := g.CreateFolder("msgfolderroot", "A")
+	ff := g.CreateFolder(fa, "F")
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	for range 6 {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	hasCursor := func() bool {
+		for _, c := range readFolds(w, a, id) {
+			if c.FolderID == ff {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasCursor() {
+		t.Fatal("F has no cursor")
+	}
+	var armed atomic.Bool
+	armed.Store(true)
+	g.OnRequest(func(r graphtest.Request) {
+		if r.Op == graphtest.OpChildFolders && r.Folder == fa && armed.CompareAndSwap(true, false) {
+			if err := g.MoveFolder(ff, fb); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	for polls := 0; polls < 24 && hasCursor(); polls++ {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	if armed.Load() {
+		t.Fatal("no walk listed A's children")
+	}
+	// New mail in it comes through its kept delta (a backdated one added
+	// later is judged by its date since the eighth round's 49293 ruling,
+	// as a round's would be).
+	g.Deliver(ff, w.clock.Now(), providerstest.Message(1))
+	for range 12 {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	if got := w.holds(id); len(got) != 1 || !hasCursor() {
+		t.Fatalf("new mail in the moved folder: the person holds %v, F's cursor kept %v", got, hasCursor())
+	}
+}
+
+func TestReviewH2WideMailboxDiscoversNewFolders(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	g := w.real.gr
+	for i := 0; i < 55; i++ {
+		g.CreateFolder("msgfolderroot", fmt.Sprintf("C%d", i))
+	}
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	for i := 0; i < 12; i++ {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	f := g.CreateFolder("msgfolderroot", "New")
+	g.Deliver(f, w.clock.Now(), providerstest.Message(1))
+	polls := 0
+	for ; polls < 24 && len(w.holds(id)) == 0; polls++ {
+		w.poll(a, id)
+		w.clock.Advance(providersync.PollEvery)
+	}
+	if len(w.holds(id)) != 1 {
+		t.Fatalf("new folder never discovered: counts %v", a.Counts())
+	}
+	t.Logf("a new folder's mail copied in %d polls", polls)
+}
+
+func TestReviewH7SlowGraphMustCopyItsLiveMessage(t *testing.T) {
+	w := realWorld(t, contracts.MailboxOutlook)
+	w.history = 0
+	w.real.gr.OnRequest(func(graphtest.Request) { w.clock.Advance(14 * time.Second) })
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.real.gr.Deliver("inbox", w.clock.Now(), providerstest.Message(1))
+	for i := 0; i < 12; i++ {
+		w.poll(a, id)
+		if sc, err := a.ScheduleOf(bg, id); err == nil && sc.NextDue.After(w.clock.Now()) {
+			w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+		}
+	}
+	if len(w.holds(id)) != 1 {
+		t.Fatalf("valid 14-second responses never copy mail: counts %v", a.Counts())
+	}
+}
+
+// H7: whatever Graph's latency up to a call's own timeout, a mailbox makes
+// progress: at 14 and at 24 seconds a request (25 is providers.CallTimeout: R3), a message in the first
+// round and a live one are both copied, and how many polls it took is said.
+func TestH7SlowGraphCopiesRoundAndLiveMail(t *testing.T) {
+	for _, latency := range []time.Duration{14 * time.Second, 24 * time.Second} {
+		t.Run(latency.String(), func(t *testing.T) {
+			w := realWorld(t, contracts.MailboxOutlook)
+			w.history = 0
+			w.real.gr.OnRequest(func(graphtest.Request) { w.clock.Advance(latency) })
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.real.gr.Deliver("inbox", w.clock.Now(), providerstest.Message(1))
+			until := func(n int) int {
+				polls := 0
+				for ; polls < 48 && len(w.holds(id)) < n; polls++ {
+					w.poll(a, id)
+					if sc, err := a.ScheduleOf(bg, id); err == nil && sc.NextDue.After(w.clock.Now()) {
+						w.clock.Advance(sc.NextDue.Sub(w.clock.Now()))
+					}
+				}
+				if len(w.holds(id)) < n {
+					t.Fatalf("at %v a request, %d copied after %d polls: counts %v", latency, len(w.holds(id)), polls, a.Counts())
+				}
+				return polls
+			}
+			first := until(1)
+			w.real.gr.Deliver("inbox", w.clock.Now(), providerstest.Message(2))
+			live := until(2)
+			t.Logf("at %v a request: the round's message in %d polls, a live one in %d more", latency, first, live)
+		})
+	}
+}
+
+// withIMAPBound builds the world's IMAP adapter again with bound as its
+// call timeout (providers.CallTimeout in production), before an enclave
+// is made.
+func (w *world) withIMAPBound(bound time.Duration) {
+	w.real.adapter = pimap.New(pimap.Config{Dial: w.real.imapDial, Hosts: []pimap.Host{w.real.im.Host()}, Timeout: bound})
 }

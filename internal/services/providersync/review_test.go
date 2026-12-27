@@ -329,12 +329,15 @@ func without(o providers.Occurrence, p providers.Page) providers.Page {
 	return p
 }
 
-// F5: a live Graph message whose import a cut left importing, then finished
-// by a reconciliation (no listing gives it a date), is still stored as
-// live: its origin is rebuilt from the message's own date.
+// F5 and G8: a live Graph message whose import a cut left importing, then
+// finished by a reconciliation (no listing gives it a date), is still
+// stored as live: its origin is the one its claim stored when the live
+// stream made it, whatever the sender's Date header says.
 func TestF5AReconciliationKeepsALiveOrigin(t *testing.T) {
 	w, a, _, id := graphWorld(t)
-	raw := append([]byte("Date: "+w.clock.Now().Format(time.RFC1123Z)+"\r\n"), providerstest.Message(1)...)
+	// A sender's Date header a year old: what a sender writes is no
+	// origin (G8); the claim's stored one is.
+	raw := append([]byte("Date: "+w.clock.Now().AddDate(-1, 0, 0).Format(time.RFC1123Z)+"\r\n"), providerstest.Message(1)...)
 	o := w.fake.Add(t, raw, w.clock.Now())
 	cut := w.st.Cut(providersynctest.Match{Step: store.StepRaw})
 	done := pollIn(a, id)
@@ -504,7 +507,10 @@ func TestF13ABreakAfterARotation(t *testing.T) {
 	refused := func(rotated string) providerstest.TokenAnswer {
 		return providerstest.TokenAnswer{Refreshed: providers.Refreshed{AccessToken: providers.NewSecret("refused-token"), RefreshToken: providers.NewSecret(rotated), ExpiresAt: start.AddDate(1, 0, 0)}}
 	}
-	w.tokens.answer(refused("M.rotated-1"), refused("M.rotated-2"))
+	w.tokens.answer(refused("M.rotated-1"), refused("M.rotated-2"), refused("M.rotated-3"), refused("M.rotated-4"))
+	// Refused at its first call in two polls in a row (D33).
+	w.poll(a, id)
+	w.clock.Advance(providersync.PollEvery + providersync.PollJitter)
 	w.poll(a, id)
 	g := w.grantOf(a, id)
 	if g.State != mailboxes.GrantBroken || g.BrokenWhy != providers.WhyUnauthorized || len(w.queue.all()) != 1 {
@@ -581,7 +587,7 @@ func TestF6ACountSurvivesALostSyncWrite(t *testing.T) {
 		marked := func() bool { return w.stored(a, id, o) }
 		cutAt(t, w, a, id, mailboxes.KeySync, marked)
 		w.settle(a, id, 4)
-		if s := readSync(w, a, id); s.Import.Stored != 1 || s.Import.Examined != 1 || s.Import.Bytes != int64(len(providerstest.Message(1))) {
+		if s := readSync(w, a, id); s.Import.Stored != 1 || s.Import.Bytes != int64(len(providerstest.Message(1))) {
 			t.Fatalf("history counted %+v", s.Import)
 		}
 	})
@@ -686,5 +692,717 @@ func TestF8AFolderPassKeepsAnOwedFinish(t *testing.T) {
 	w.presence(a, id)
 	if n := len(w.messages(id)); n != 0 {
 		t.Fatalf("%d copies: the owed finish was dropped", n)
+	}
+}
+
+// The interleaving of TestT155T174TheReviewsTakeover made its own (the
+// flake's): a stale takeover reads TRASH and finishes the deletion, and the
+// step is cut, or not, between the claim's gone and the unit's end write;
+// then the message is restored. Both endings: nothing held while it is in
+// the trash, the restore copied again; and the replay after the cut asks
+// the provider nothing more for the message it already decided.
+func TestACutBetweenADeletionAndItsUnitsEnd(t *testing.T) {
+	for _, cut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cut %v", cut), func(t *testing.T) {
+			w, a, b, id := gmailWorld(t)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+			// A publishes the copy and stops before its mark, for good.
+			mark := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2})
+			done := pollIn(a, id)
+			mark.Wait(t)
+			w.fake.Relabel(o, "TRASH")
+			w.clock.Advance(mailboxes.ClaimStale + time.Second)
+			raws := 0
+			w.fake.Before = func(c providerstest.Call) error {
+				if c.Method == "raw" {
+					raws++
+				}
+				return nil
+			}
+			if cut {
+				gone := func() bool { c := w.claim(b, id, o); return c != nil && c.State == mailboxes.ClaimGone }
+				cutAt(t, w, b, id, mailboxes.KeySync, gone)
+			}
+			w.settle(b, id, 3)
+			if c := w.claim(b, id, o); len(w.messages(id)) != 0 || c.State != mailboxes.ClaimGone && c.State != mailboxes.ClaimExcluded {
+				t.Fatalf("in the trash: %d copies, claim %s", len(w.messages(id)), c.State)
+			}
+			if raws != 1 {
+				t.Errorf("the body was read %d times", raws)
+			}
+			mark.Release()
+			<-done
+			w.fake.Relabel(o, "INBOX")
+			w.settle(b, id, 3)
+			if !w.stored(b, id, o) || len(w.messages(id)) != 1 {
+				t.Fatalf("the restore: stored %v, %d copies", w.stored(b, id, o), len(w.messages(id)))
+			}
+		})
+	}
+}
+
+// G5: a person's delete whose answer is lost, landing while the engine
+// reads a held copy's evidence: the check's write is refused, the claim
+// is read again and found Deleted, and the person's delete is finished
+// before the unit moves on; never a unit that ends with the copy readable.
+func TestG5APersonsDeleteDuringACheckIsFinished(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	box, err := a.mb.Open(bg, caller(), id, mailboxes.AccessDeleteMessages)
+	must(t, err)
+	reader := inbox.NewReaderAt(w.st, w.clock.Now)
+	msg := w.claim(a, id, o).Message
+	// A change of unknown labels: the held copy is checked.
+	w.hooks.set(func(h *hooks) {
+		h.live = func(src providers.Source, ctx context.Context, r providers.LiveRequest) (providers.Page, error) {
+			p, err := src.Live(ctx, r)
+			for i := range p.Units {
+				for j := range p.Units[i].Changes {
+					p.Units[i].Changes[j].Class, p.Units[i].Changes[j].Labels = providers.ClassUnknown, nil
+				}
+			}
+			return p, err
+		}
+	})
+	w.fake.Relabel(o, "INBOX", "STARRED")
+	deleted := false
+	w.fake.Before = func(c providerstest.Call) error {
+		if c.Method == "evidence" && !deleted {
+			deleted = true
+			cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider})
+			go func() { cut.Wait(t); cut.Ambiguous(providersynctest.ErrCut) }()
+			if _, err := reader.Delete(bg, box, []string{msg}); err == nil {
+				t.Error("the delete's lost answer was not an error")
+			}
+		}
+		return nil
+	}
+	w.poll(a, id)
+	if !deleted {
+		t.Fatal("no check")
+	}
+	if n := len(w.messages(id)); n != 0 {
+		t.Fatalf("%d copies readable after the unit that met the person's delete", n)
+	}
+}
+
+// G2: a UIDVALIDITY change never takes away the only copy of a message
+// the new epoch's enumeration would refuse. Live mail appended with an
+// old INTERNALDATE is copied (above the baseline, always admitted); the
+// folder's UIDVALIDITY changes: its old copy stays, kept (checked by nothing
+// more), and no second one is made. A message the enumeration admits is
+// copied again once its enumeration has finished, and its old copy goes.
+func TestG2AResetKeepsWhatItsEnumerationRefuses(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	old := w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, -10))
+	fresh := w.fake.Add(t, providerstest.Message(2), w.clock.Now())
+	w.settle(a, id, 2)
+	if !w.stored(a, id, old) || !w.stored(a, id, fresh) {
+		t.Fatal("live mail not copied")
+	}
+	w.fake.Revalidate("INBOX")
+	w.settle(a, id, 6)
+	w.presence(a, id)
+	w.settle(a, id, 4)
+	c := w.claim(a, id, old)
+	if c == nil || !c.Kept || len(w.messages(id)) != 2 {
+		t.Fatalf("%d copies, the old copy's claim %+v", len(w.messages(id)), c)
+	}
+	if w.stored(a, id, fresh) {
+		t.Fatal("the admitted message's old copy stayed")
+	}
+	// A later reconciliation asks nothing about the kept copy.
+	asked := w.askedAbout(old)
+	w.fake.Revalidate("INBOX")
+	w.settle(a, id, 6)
+	if w.askedAbout(old) != asked || !w.claim(a, id, old).Kept {
+		t.Fatalf("the kept copy was checked again: %d → %d", asked, w.askedAbout(old))
+	}
+}
+
+// liveOf says whether a Graph folder's entry in sync says live.
+func liveOf(w *world, a *enclave, id, folder string) bool {
+	h := ""
+	for k, c := range readFolds(w, a, id) {
+		if c.FolderID == folder {
+			h = strings.TrimPrefix(k, mailboxes.KeyFold)
+		}
+	}
+	for _, f := range readSync(w, a, id).Folders {
+		if f.Folder == h {
+			return f.Live
+		}
+	}
+	return false
+}
+
+// G9: a reset of one Graph folder clears that folder's live only: another
+// included folder keeps it, and a message moved into it is no copy kept
+// away (no hourly check for ever).
+func TestG9AResetClearsOnlyItsFolder(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	x := w.fake.AddFolder("", "")
+	f := w.fake.AddFolder("", "")
+	w.settle(a, id, 4)
+	if !liveOf(w, a, id, f) {
+		t.Fatal("F is not live")
+	}
+	w.fake.ExpireFolder(x)
+	w.settle(a, id, 6)
+	if !liveOf(w, a, id, f) {
+		t.Fatal("a reset of X cleared F's live")
+	}
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	w.fake.Move(o, f)
+	w.settle(a, id, 3)
+	if !w.stored(a, id, o) || len(w.away(id)) != 0 {
+		t.Fatalf("a move into a live folder kept away: %d entries", len(w.away(id)))
+	}
+}
+
+// G4: a Graph folder's reset owes its reconciliation from the write that
+// blanks its fold#: cut before the sync write that starts it, the next
+// step starts it, and a message deleted for good while the position was
+// lost is mirrored.
+func TestG4AGraphResetOwesItsReconciliation(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	x := w.fake.AddFolder("", "")
+	w.settle(a, id, 3)
+	o := w.fake.AddTo(x, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 3)
+	if !w.stored(a, id, o) {
+		t.Fatal("not stored")
+	}
+	w.fake.ExpireFolder(x)
+	w.fake.Delete(t, o)
+	blank := func() bool {
+		for _, c := range readFolds(w, a, id) {
+			if c.FolderID == x && c.Delta == "" && readSync(w, a, id).Reconcile == nil {
+				return true
+			}
+		}
+		return false
+	}
+	cutAt(t, w, a, id, mailboxes.KeySync, blank)
+	w.settle(a, id, 8)
+	if w.stored(a, id, o) {
+		t.Fatalf("a message deleted while X's position was lost kept its copy: %+v", readSync(w, a, id).Reconcile)
+	}
+}
+
+// G6: Graph and IMAP count where their unit lives. An IMAP backfill stores
+// history; the step's fold# write moves the folder's cursor past the unit,
+// and the sync write after it fails: the count is not lost, nor taken
+// twice.
+func TestG6AFolderUnitsCountSurvivesALostSyncWrite(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxIMAP, contracts.MailboxOutlook} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().Add(-48*time.Hour))
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			stored := func() bool { return w.stored(a, id, o) }
+			cutAt(t, w, a, id, mailboxes.KeySync, stored)
+			w.settle(a, id, 6)
+			if !w.stored(a, id, o) {
+				t.Fatal("not stored")
+			}
+			_, view, err := a.SyncView(bg, w.box(a, id).Box, kind)
+			must(t, err)
+			if view.Imported.Stored != 1 {
+				t.Fatalf("history counted %d times", view.Imported.Stored)
+			}
+		})
+	}
+}
+
+// G7: a unit's counted bits live with its unit, so no number of other
+// units counted meanwhile makes a lost count pass for an evicted one: ten
+// IMAP folders import their history, the tenth's fold# write is lost after
+// its claim's mark, and every message is counted once.
+func TestG7ACountIsNeverTakenForAnEvictedOne(t *testing.T) {
+	w := newWorld(t, contracts.MailboxIMAP)
+	var last providers.Occurrence
+	for i := range 10 {
+		name := fmt.Sprintf("F%d", i)
+		w.fake.AddFolder(name, "")
+		last = w.fake.AddTo(name, providerstest.Message(i+1), w.clock.Now().Add(-48*time.Hour))
+	}
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	stored := func() bool { return w.stored(a, id, last) }
+	cutAt(t, w, a, id, mailboxes.KeyFold, stored)
+	w.settle(a, id, 8)
+	if c := mailboxCounts(w, a, id); c.Stored != 10 || len(w.messages(id)) != 10 {
+		t.Fatalf("%d copies, counted %+v", len(w.messages(id)), c)
+	}
+}
+
+// G10: what an enclave keeps of a mailbox in its memory is forgotten when
+// the enclave has not polled it for ForgetAfter (another enclave polls it,
+// say), and when a poll finds the mailbox ended; both counted.
+func TestG10EndedAndIdleMailboxesAreForgotten(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook, contracts.MailboxIMAP} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			w.history = 0
+			a := w.enclave()
+			w.fill()
+			id := w.connect(a)
+			w.settle(a, id, 2)
+			if !a.Remembered(id) {
+				t.Fatal("nothing remembered")
+			}
+			w.clock.Advance(providersync.ForgetAfter)
+			a.Prune()
+			if a.Remembered(id) {
+				t.Fatal("an idle mailbox is still remembered")
+			}
+			w.settle(a, id, 2)
+			if !a.Remembered(id) {
+				t.Fatal("nothing remembered again")
+			}
+			must(t, a.mb.Disconnect(bg, caller(), id))
+			w.poll(a, id)
+			if a.Remembered(id) || a.Counts()["mailbox_forgotten"] != 2 {
+				t.Fatalf("an ended mailbox is still remembered: counts %v", a.Counts())
+			}
+		})
+	}
+}
+
+// G6: a folder retired keeps its counts: they move to sync's own, so the
+// person's view still says what was copied from it.
+func TestG6ARetiredFolderKeepsItsCounts(t *testing.T) {
+	w := newWorld(t, contracts.MailboxIMAP)
+	w.fake.AddFolder("Old", "")
+	o := w.fake.AddTo("Old", providerstest.Message(1), w.clock.Now().Add(-48*time.Hour))
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	if !w.stored(a, id, o) || mailboxCounts(w, a, id).Stored != 1 {
+		t.Fatalf("counted %+v", mailboxCounts(w, a, id))
+	}
+	w.fake.DeleteFolder("Old")
+	for range 3 {
+		w.presence(a, id)
+		w.clock.Advance(providersync.MissingFor)
+	}
+	for _, c := range readFolds(w, a, id) {
+		if c.Name == "Old" {
+			t.Fatal("the folder was not retired")
+		}
+	}
+	if c := mailboxCounts(w, a, id); c.Stored != 1 {
+		t.Fatalf("a retired folder's counts: %+v", c)
+	}
+	_, view, err := a.SyncView(bg, w.box(a, id).Box, contracts.MailboxIMAP)
+	must(t, err)
+	if view.Imported.Stored != 1 {
+		t.Fatalf("the view says %d copied", view.Imported.Stored)
+	}
+}
+
+func TestReviewH4AnIMAPResetKeepsCumulativeCounts(t *testing.T) {
+	w := newWorld(t, contracts.MailboxIMAP)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().Add(-48*time.Hour))
+	a := w.enclave()
+	w.fill()
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	if n := mailboxCounts(w, a, id).Stored; n != 1 {
+		t.Fatalf("initial count %d", n)
+	}
+	w.fake.Delete(t, o)
+	w.fake.Revalidate("INBOX")
+	w.settle(a, id, 6)
+	if n := mailboxCounts(w, a, id).Stored; n != 1 {
+		t.Fatalf("reset erased cumulative count: got %d", n)
+	}
+}
+
+func TestReviewH6FailedTerminalWriteDoesNotCountTwice(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.hooks.set(func(h *hooks) {
+		h.raw = func(providers.Source, context.Context, providers.Occurrence, []byte) (providers.Fetched, error) {
+			return providers.Fetched{}, providers.ErrTooLarge
+		}
+	})
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2})
+	done := pollIn(a, id)
+	cut.Wait(t)
+	cut.Fail(providersynctest.ErrCut)
+	<-done
+	w.clock.Advance(mailboxes.ClaimStale + time.Second)
+	w.settle(a, id, 4)
+	if n := readSync(w, a, id).TooLarge; n != 1 {
+		t.Fatalf("one oversized message counted %d times", n)
+	}
+}
+
+func TestReviewH1AResetDuringPresenceKeepsTheOnlyCopy(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	reset := false
+	w.hooks.set(func(h *hooks) {
+		h.evidence = func(src providers.Source, ctx context.Context, sc providers.Scope, os []providers.Occurrence) ([]providers.Evidence, error) {
+			if !reset {
+				reset = true
+				w.fake.Revalidate("INBOX")
+			}
+			return src.Evidence(ctx, sc, os)
+		}
+		h.enumerate = func(src providers.Source, ctx context.Context, r providers.EnumerateRequest) (providers.Page, error) {
+			if reset {
+				return providers.Page{}, providers.ErrUnavailable
+			}
+			return src.Enumerate(ctx, r)
+		}
+	})
+	w.presence(a, id)
+	if !reset {
+		t.Fatal("presence did not run")
+	}
+	if !w.stored(a, id, o) || len(w.messages(id)) != 1 {
+		t.Fatal("only copy removed before new enumeration")
+	}
+}
+
+func TestReviewH9PresenceFinishesARacedPersonsDelete(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 2)
+	box, err := a.mb.Open(bg, caller(), id, mailboxes.AccessDeleteMessages)
+	must(t, err)
+	r := inbox.NewReaderAt(w.st, w.clock.Now)
+	msg := w.claim(a, id, o).Message
+	w.fake.Delete(t, o)
+	deleted := false
+	w.fake.Before = func(c providerstest.Call) error {
+		if c.Method == "evidence" && !deleted {
+			deleted = true
+			cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider})
+			go func() { cut.Wait(t); cut.Ambiguous(providersynctest.ErrCut) }()
+			if _, err := r.Delete(bg, box, []string{msg}); err == nil {
+				t.Error("delete should return lost answer")
+			}
+		}
+		return nil
+	}
+	w.presence(a, id)
+	if n := len(w.messages(id)); !deleted || n != 0 {
+		t.Fatalf("presence advanced past person's delete, leaving %d readable copies", n)
+	}
+}
+
+// The counts' ruling: a count a step moved and its end write did not keep
+// is walked again from the claims. On another enclave, by the replay of
+// the unit over a claim an earlier step of it made terminal; on the same
+// enclave, whose cut step's unit moved in its fold# while sync's write
+// failed (no replay), by what that enclave remembers.
+func TestCountsLostWithAnEndWriteAreWalkedAgain(t *testing.T) {
+	tooLarge := func(w *world) {
+		w.hooks.set(func(h *hooks) {
+			h.raw = func(providers.Source, context.Context, providers.Occurrence, []byte) (providers.Fetched, error) {
+				return providers.Fetched{}, providers.ErrTooLarge
+			}
+		})
+	}
+	t.Run("replayed by another enclave", func(t *testing.T) {
+		w, a, b, id := gmailWorld(t)
+		o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+		tooLarge(w)
+		cutAt(t, w, a, id, mailboxes.KeySync, func() bool {
+			c := w.claim(a, id, o)
+			return c != nil && c.State == mailboxes.ClaimExcluded
+		})
+		w.settle(b, id, 3)
+		if n := readSync(w, b, id).TooLarge; n != 1 {
+			t.Fatalf("too large counted %d times", n)
+		}
+	})
+	t.Run("a folder's unit moved", func(t *testing.T) {
+		w, a, _, id := imapWorld(t)
+		big := make([]byte, providers.MaxMessageBytes+1)
+		copy(big, providerstest.Message(1))
+		o := w.fake.Add(t, big, w.clock.Now())
+		cutAt(t, w, a, id, mailboxes.KeySync, func() bool {
+			c := w.claim(a, id, o)
+			return c != nil && c.State == mailboxes.ClaimExcluded
+		})
+		w.settle(a, id, 3)
+		if n := readSync(w, a, id).TooLarge; n != 1 {
+			t.Fatalf("too large counted %d times", n)
+		}
+	})
+}
+
+// D4 (the simulation, P1): a live IMAP message with no date, published by
+// a writer that stopped before its mark, then its folder's UIDVALIDITY
+// changed. The stale import's takeover reads the old UID's body and the
+// server answers it not found, which is no evidence about a published
+// copy: the evidence is read, a greater UIDVALIDITY, and G2's rule keeps
+// the copy the new epoch would not admit.
+func TestD4AStaleImportAfterAResetKeepsItsPublishedCopy(t *testing.T) {
+	w, a, b, id := imapWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), time.Time{})
+	cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2})
+	done := pollIn(a, id)
+	cut.Wait(t)
+	cut.Fail(providersynctest.ErrCut)
+	<-done
+	if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimImporting || len(w.messages(id)) != 1 {
+		t.Fatalf("the writer did not stop between its copy and its mark: %+v, %d copies", c, len(w.messages(id)))
+	}
+	w.fake.Revalidate("INBOX")
+	w.clock.Advance(mailboxes.ClaimStale + time.Second)
+	w.settle(b, id, 6)
+	c := w.claim(b, id, o)
+	if len(w.messages(id)) != 1 || c == nil || c.State != mailboxes.ClaimStored || !c.Kept {
+		t.Fatalf("the only copy: %d left, claim %+v", len(w.messages(id)), c)
+	}
+}
+
+// D5 (the simulation, P2): after a reset, the folder becomes excluded
+// before its new epoch's enumeration finished. No enumeration will read it
+// again, so its old epoch's copy is kept at once, and the reconciliation
+// that owed it ends.
+func TestD5AnOldEpochInAFolderNoLongerReadIsKept(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	w.fake.AddFolder("Work", "")
+	o := w.fake.AddTo("Work", providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 4)
+	if !w.stored(a, id, o) {
+		t.Fatal("not copied")
+	}
+	w.fake.Revalidate("Work")
+	excluded := false
+	w.hooks.set(func(h *hooks) {
+		h.enumerate = func(src providers.Source, ctx context.Context, r providers.EnumerateRequest) (providers.Page, error) {
+			if r.Scope.Folder == "Work" {
+				return providers.Page{}, providers.ErrUnavailable
+			}
+			return src.Enumerate(ctx, r)
+		}
+		h.folders = func(src providers.Source, ctx context.Context) (providers.FolderList, error) {
+			l, err := src.Folders(ctx)
+			for i := range l.Folders {
+				if excluded && l.Folders[i].ID == "Work" {
+					l.Folders[i].Roles, l.Folders[i].Class = []string{`\Trash`}, providers.ClassExcluded
+				}
+			}
+			return l, err
+		}
+	})
+	w.settle(a, id, 2)
+	excluded = true
+	w.settle(a, id, 8)
+	c := w.claim(a, id, o)
+	if s := readSync(w, a, id); c == nil || c.State != mailboxes.ClaimStored || !c.Kept || s.Reconcile != nil || len(w.messages(id)) != 1 {
+		t.Fatalf("claim %+v, reconcile %+v, phase %s, %d copies", c, s.Reconcile, s.Phase, len(w.messages(id)))
+	}
+}
+
+// D6 (the simulation, P3): the history's time bound ends the backfill
+// while a claim of its unit is open (its writer stopped between its copy
+// and its mark): the page is read once more and the claim ends through a
+// refusal, never left importing.
+func TestD6AHistoryStoppedEndsItsOpenClaims(t *testing.T) {
+	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxIMAP} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newWorld(t, kind)
+			w.history = 30
+			a := w.enclave()
+			w.fill()
+			o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, -2))
+			id := w.connect(a)
+			cut := w.st.Cut(providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2})
+			done := pollIn(a, id)
+			cut.Wait(t)
+			cut.Fail(providersynctest.ErrCut)
+			<-done
+			if c := w.claim(a, id, o); c == nil || c.State != mailboxes.ClaimImporting {
+				t.Fatalf("no claim left open: %+v", c)
+			}
+			w.clock.Advance(providersync.HistoryTimeMax)
+			w.settle(a, id, 6)
+			c := w.claim(a, id, o)
+			if s := readSync(w, a, id); c == nil || !c.Terminal() || s.Import.StoppedWhy != providersync.StoppedTime {
+				t.Fatalf("claim %+v, stop %q", c, s.Import.StoppedWhy)
+			}
+		})
+	}
+}
+
+// D1 (the simulation, P2): a Graph round's first page copied a message,
+// and the step's end write was lost; the message is deleted for good;
+// the round is read again from its first page, a new snapshot whose delta
+// begins after the deletion. The round's end owes a reconciliation, which
+// finds the message gone and deletes its copy.
+func TestD1AGraphRoundStartedAgainOwesAReconciliation(t *testing.T) {
+	w := newWorld(t, contracts.MailboxOutlook)
+	w.history = 30
+	a, b := w.enclave(), w.enclave()
+	w.fill()
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, -1))
+	id := w.connect(a)
+	cutAt(t, w, a, id, mailboxes.KeyFold, func() bool { return w.stored(a, id, o) })
+	if !w.stored(a, id, o) {
+		t.Fatal("not copied before the cut")
+	}
+	w.fake.Delete(t, o)
+	w.settle(b, id, 8)
+	if n := len(w.messages(id)); n != 0 {
+		t.Fatalf("a copy of a message deleted for good stays: %d, claim %+v", n, w.claim(b, id, o))
+	}
+}
+
+// D2 (the simulation, P3): a Gmail message too large is read once: a label
+// change and a reset's enumeration pass over its claim, and it is counted
+// once, by its claim.
+func TestD2AGmailMessageTooLargeIsReadOnce(t *testing.T) {
+	w, a, _, id := gmailWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	raws := 0
+	w.hooks.set(func(h *hooks) {
+		h.raw = func(providers.Source, context.Context, providers.Occurrence, []byte) (providers.Fetched, error) {
+			raws++
+			return providers.Fetched{}, providers.ErrTooLarge
+		}
+	})
+	w.settle(a, id, 3)
+	w.fake.Relabel(o, "INBOX", "IMPORTANT")
+	w.settle(a, id, 3)
+	w.fake.LosePosition(t)
+	w.settle(a, id, 6)
+	if c := mailboxCounts(w, a, id); raws != 1 || c.TooLarge != 1 {
+		t.Fatalf("%d reads, %d counted", raws, c.TooLarge)
+	}
+}
+
+// The counts' ruling: the import's result is frozen when it ends. A
+// message the import found too large is still shown once its claim
+// expired (SeenFor) and a walk no longer counts it.
+func TestTheImportsResultOutlivesItsClaims(t *testing.T) {
+	w := newWorld(t, contracts.MailboxGmail)
+	w.history = 30
+	a := w.enclave()
+	w.fill()
+	w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, -1))
+	w.hooks.set(func(h *hooks) {
+		h.raw = func(providers.Source, context.Context, providers.Occurrence, []byte) (providers.Fetched, error) {
+			return providers.Fetched{}, providers.ErrTooLarge
+		}
+	})
+	id := w.connect(a)
+	w.settle(a, id, 4)
+	if r := readSync(w, a, id).Import.Result; r == nil || r.TooLarge != 1 {
+		t.Fatalf("the import's result: %+v", r)
+	}
+	w.clock.Advance(mailboxes.SeenFor + time.Hour)
+	w.settle(a, id, 3)
+	m, err := a.mb.Get(bg, caller(), id)
+	must(t, err)
+	if s := readSync(w, a, id); s.TooLarge != 0 || m.Sync.TooLarge != 1 {
+		t.Fatalf("estimate %d, shown %d", s.TooLarge, m.Sync.TooLarge)
+	}
+}
+
+// G2, found by the simulation: an old epoch's copy its reset kept is
+// checked by nothing more, the hourly presence pass of its folder (now
+// excluded, its fold# still at the old epoch) included.
+func TestAKeptOldEpochIsNotCheckedByThePresencePass(t *testing.T) {
+	w, a, _, id := imapWorld(t)
+	w.fake.AddFolder("Work", "")
+	o := w.fake.AddTo("Work", providerstest.Message(1), w.clock.Now())
+	w.settle(a, id, 4)
+	w.fake.Revalidate("Work")
+	excluded := false
+	w.hooks.set(func(h *hooks) {
+		h.enumerate = func(src providers.Source, ctx context.Context, r providers.EnumerateRequest) (providers.Page, error) {
+			if r.Scope.Folder == "Work" {
+				return providers.Page{}, providers.ErrUnavailable
+			}
+			return src.Enumerate(ctx, r)
+		}
+		h.folders = func(src providers.Source, ctx context.Context) (providers.FolderList, error) {
+			l, err := src.Folders(ctx)
+			for i := range l.Folders {
+				if excluded && l.Folders[i].ID == "Work" {
+					l.Folders[i].Roles, l.Folders[i].Class = []string{`\Trash`}, providers.ClassExcluded
+				}
+			}
+			return l, err
+		}
+	})
+	w.settle(a, id, 2)
+	excluded = true
+	w.settle(a, id, 8)
+	c := w.claim(a, id, o)
+	if c == nil || !c.Kept {
+		t.Fatalf("not kept: %+v", c)
+	}
+	for range 3 {
+		w.presence(a, id)
+	}
+	if again := w.claim(a, id, o); again.Version != c.Version {
+		t.Fatalf("a kept copy was written again by the presence pass: version %d, then %d", c.Version, again.Version)
+	}
+}
+
+// Found by the simulation: Gmail's backfill passes over a claim the live
+// stream excluded too complex; a message's bytes never change, and taking
+// it over read its body again only to leave it to the live stream.
+func TestTheBackfillPassesOverAMessageTooComplex(t *testing.T) {
+	w := newWorld(t, contracts.MailboxGmail)
+	w.history = 30
+	a := w.enclave()
+	w.fill()
+	for i := range 3 {
+		w.fake.Add(t, providerstest.Message(10+i), w.clock.Now().AddDate(0, 0, -1-i))
+	}
+	id := w.connect(a)
+	var b strings.Builder
+	b.WriteString("From: a@example.org\r\nTo: b@example.org\r\nSubject: wide\r\n")
+	field := "X-Pad: " + strings.Repeat("a", 15000) + "\r\n"
+	for b.Len() < inbox.MaxHeaderBytes+len(field) {
+		b.WriteString(field)
+	}
+	b.WriteString("\r\nbody\r\n")
+	o := w.fake.Add(t, []byte(b.String()), w.clock.Now())
+	reads := 0
+	w.hooks.set(func(h *hooks) {
+		h.raw = func(src providers.Source, ctx context.Context, x providers.Occurrence, buf []byte) (providers.Fetched, error) {
+			if x == o {
+				reads++
+			}
+			return src.Raw(ctx, x, buf)
+		}
+	})
+	w.settle(a, id, 6)
+	if c := w.claim(a, id, o); reads != 1 || c == nil || c.ExcludedWhy != mailboxes.ExcludedTooComplex {
+		t.Fatalf("%d reads, claim %+v", reads, c)
+	}
+}
+
+// A parent kept between steps (H7) only spares a read: one that places the
+// message anywhere but included is read again in the step, since only
+// fresh evidence decides an exclusion (and, for a stale takeover, a
+// deletion). Here a kept parent says junk while the message is in the
+// inbox: the step reads it afresh and copies the message.
+func TestAKeptParentIsNeverEvidence(t *testing.T) {
+	w, a, _, id := graphWorld(t)
+	o := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
+	a.KeepParent(id, o.ID, providerstest.GraphJunk)
+	w.settle(a, id, 3)
+	if !w.stored(a, id, o) {
+		t.Fatalf("a kept parent decided an exclusion: claim %+v", w.claim(a, id, o))
 	}
 }

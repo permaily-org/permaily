@@ -214,6 +214,9 @@ type hookRecords struct {
 }
 
 func (h *hookRecords) GetRecordAt(ctx context.Context, name string) (*store.Record, store.Mark, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, store.Mark{}, err // as a request to the storage ends with its context
+	}
 	h.mu.Lock()
 	if h.gets == nil {
 		h.gets = map[string]int{}

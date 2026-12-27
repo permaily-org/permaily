@@ -21,7 +21,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/emersion/go-message"
-	_ "github.com/emersion/go-message/charset" // decode non-UTF-8 charsets
 	"github.com/emersion/go-message/mail"
 	"github.com/emersion/go-message/textproto"
 
@@ -341,8 +340,12 @@ func (l *headerLimit) Read(p []byte) (int, error) {
 }
 
 // boundHeader returns raw, or, when its header block is longer than
-// MaxHeaderBytes, the complete header lines within it and no body.
+// MaxHeaderBytes or costs more than MaxHeaderCost, the complete header lines
+// within them and no body.
 func boundHeader(raw []byte) ([]byte, bool) {
+	if n, over := affordableHeader(raw[:min(len(raw), MaxHeaderBytes)]); over {
+		return append(bytes.Clone(raw[:n]), "\r\n"...), true
+	}
 	end := bytes.Index(raw, []byte("\r\n\r\n"))
 	if alt := bytes.Index(raw, []byte("\n\n")); end < 0 || (alt >= 0 && alt < end) {
 		end = alt
@@ -356,6 +359,27 @@ func boundHeader(raw []byte) ([]byte, bool) {
 	}
 	out := append(bytes.Clone(head), "\r\n"...)
 	return out, true
+}
+
+// affordableHeader is how many bytes of raw are header lines within
+// MaxHeaderCost, and whether its header block has more.
+func affordableHeader(raw []byte) (n int, over bool) {
+	var cost headerCost
+	for n < len(raw) {
+		line := raw[n:]
+		if i := bytes.IndexByte(line, '\n'); i >= 0 {
+			line = line[:i+1]
+		}
+		content := trimLineEnd(line)
+		if len(content) == 0 {
+			break
+		}
+		if !cost.add(content) {
+			return n, true
+		}
+		n += len(line)
+	}
+	return n, false
 }
 
 // cut shortens s to at most n bytes, on a character's boundary, and says so.

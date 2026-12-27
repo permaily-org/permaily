@@ -337,6 +337,9 @@ func (noImporter) OpenProvider(context.Context, string) (mailboxes.ProviderBox, 
 
 type noGrants struct{ mailboxes.GrantStore }
 
+// The history's bounds are decided at a step's start and written at once,
+// before any refusal they cause (D7): a step that cannot write its stop
+// ends; within a step, history stays as the state read says.
 func TestTheHistoryBounds(t *testing.T) {
 	clock := &manualClock{now: time.Unix(1_800_000_000, 0)}
 	e := &Engine{clock: clock, counts: map[string]int64{}}
@@ -346,8 +349,14 @@ func TestTheHistoryBounds(t *testing.T) {
 		StoppedTime:     {Phase: PhaseImporting, Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}},
 	} {
 		st := &step{e: e, sync: &s}
-		if st.historyOpen() || s.Import.StoppedWhy != want || st.historyOpen() {
-			t.Fatalf("%s: %+v", want, s.Import)
+		if !st.historyOpen() {
+			t.Fatalf("%s: stopped before its step's start", want)
+		}
+		if err := st.stopHistory(); !errors.Is(err, errSyncLost) || s.Import.StoppedWhy != want || st.historyOpen() {
+			t.Fatalf("%s: %v %+v", want, err, s.Import)
+		}
+		if err := st.stopHistory(); err != nil {
+			t.Fatalf("%s: a stop decided twice: %v", want, err)
 		}
 	}
 	// The time bound is the import's: once it ended (or during a resync
@@ -357,12 +366,12 @@ func TestTheHistoryBounds(t *testing.T) {
 		{Phase: PhaseResyncing, PhaseBefore: PhaseSyncing, Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}},
 	} {
 		st := &step{e: e, sync: &s}
-		if !st.historyOpen() || s.Import.StoppedWhy != "" {
-			t.Fatalf("%s: %+v", s.Phase, s.Import)
+		if err := st.stopHistory(); err != nil || !st.historyOpen() || s.Import.StoppedWhy != "" {
+			t.Fatalf("%s: %v %+v", s.Phase, err, s.Import)
 		}
 	}
 	s := SyncState{Phase: PhaseResyncing, PhaseBefore: PhaseImporting, Import: ImportCounts{StartedAt: clock.Now().Add(-HistoryTimeMax)}}
-	if st := (&step{e: e, sync: &s}); st.historyOpen() {
+	if st := (&step{e: e, sync: &s}); st.stopHistory() == nil || st.historyOpen() {
 		t.Fatal("a resync during the import stops the time bound")
 	}
 }
@@ -406,6 +415,9 @@ func (s *stubImporter) List(context.Context, mailboxes.ProviderBox, string, stri
 }
 
 func (s *stubImporter) Read(context.Context, mailboxes.ProviderBox, providers.Occurrence) (*mailboxes.ProviderClaim, error) {
+	if s.read == nil {
+		return nil, store.ErrNotFound
+	}
 	return s.read()
 }
 
@@ -417,17 +429,25 @@ func (s *stubImporter) Claim(context.Context, mailboxes.ProviderBox, providers.O
 	return f()
 }
 
+func (s *stubImporter) ClaimAs(ctx context.Context, b mailboxes.ProviderBox, o providers.Occurrence, _ string, _ time.Time) (*mailboxes.ProviderClaim, error) {
+	return s.Claim(ctx, b, o)
+}
+
 func (s *stubImporter) Transit(_ context.Context, _ mailboxes.ProviderBox, c *mailboxes.ProviderClaim, w mailboxes.ClaimWrite) error {
 	if s.transit != nil {
 		return s.transit
 	}
-	c.State = w.To
+	c.State, c.ExcludedWhy = w.To, w.ExcludedWhy
 	return nil
 }
 
 func (s *stubImporter) Finish(context.Context, mailboxes.ProviderBox, *mailboxes.ProviderClaim) error {
 	s.finished++
 	return s.finish
+}
+
+func (s *stubImporter) FinishIn(ctx context.Context, b mailboxes.ProviderBox, c *mailboxes.ProviderClaim, _, _ string) error {
+	return s.Finish(ctx, b, c)
 }
 
 // stepOf is a step of a Gmail mailbox over imp, its deadline a minute away.
@@ -655,22 +675,6 @@ func must(t *testing.T, err error) {
 	}
 }
 
-// headerDate reads a message's Date header, zero without one or when it
-// does not parse (F5).
-func TestHeaderDate(t *testing.T) {
-	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-	for raw, want := range map[string]time.Time{
-		"Date: " + at.Format(time.RFC1123Z) + "\r\nSubject: x\r\n\r\nbody": at,
-		"Subject: x\r\n\r\nbody":                    {},
-		"Date: yesterday\r\nSubject: x\r\n\r\nbody": {},
-		"not a message":                             {},
-	} {
-		if got := headerDate([]byte(raw)); !got.Equal(want) {
-			t.Errorf("%q: %v", raw, got)
-		}
-	}
-}
-
 // F7: the away pass cleans an entry only when it names the very copy whose
 // claim ended: an excluded claim (its copy ended) meets an entry a restore
 // just wrote for a new copy, which stays.
@@ -745,35 +749,6 @@ func TestF16TheMemoriesAreBounded(t *testing.T) {
 	}
 	if len(e.unreadable) > memoMax || len(e.personDone) > memoMax || e.counts["memo_forgotten"] == 0 {
 		t.Fatalf("%d and %d remembered, counts %v", len(e.unreadable), len(e.personDone), e.counts)
-	}
-}
-
-// F6: the counted bits of the last CountedUnits units; a change past
-// CountedChanges, or of a unit evicted, is taken as counted.
-func TestF6CountedBits(t *testing.T) {
-	s := &SyncState{}
-	n := func(i int) string { return fmt.Sprintf("%032x", i) }
-	markCounted(s, n(0), 9)
-	if !counted(s, n(0), 9) || counted(s, n(0), 8) || counted(s, n(0), 100) || counted(s, n(1), 0) {
-		t.Fatalf("bits %+v", s.Counted)
-	}
-	if !counted(s, n(0), CountedChanges) || !counted(s, n(0), -1) {
-		t.Fatal("past the bound")
-	}
-	markCounted(s, n(0), CountedChanges)
-	for i := 1; i <= CountedUnits; i++ {
-		markCounted(s, n(i), 0)
-	}
-	if len(s.Counted) != CountedUnits || !counted(s, n(0), 3) {
-		t.Fatalf("eviction: %d units", len(s.Counted))
-	}
-	s.V, s.Kind, s.Phase = 1, contracts.MailboxGmail, PhaseSyncing
-	if err := s.Check(); err != nil {
-		t.Fatal(err)
-	}
-	s.Counted[0].Bits = "zz"
-	if s.Check() == nil {
-		t.Fatal("bits outside their shape")
 	}
 }
 
@@ -901,25 +876,44 @@ func TestPlaceOf(t *testing.T) {
 	src := &walkerSource{parents: parents}
 	st := stepOf(t, &stubImporter{})
 	st.src, st.list, st.places = src, list, map[string]providers.Class{}
+	now := st.e.now()
 	for folder, want := range map[string]providers.Class{
 		"inbox": providers.ClassIncluded, "b": providers.ClassIncluded, "rules": providers.ClassExcluded, "junk": providers.ClassExcluded,
 		"root": providers.ClassUnknown, "gone": providers.ClassUnknown, "loop": providers.ClassUnknown,
 	} {
-		if got, err := st.placeOf(nil, folder); err != nil || got != want {
-			t.Errorf("%s: %d %v, want %d", folder, got, err, want)
+		if got, settled, err := st.placeOf(nil, folder, now); err != nil || !settled || got != want {
+			t.Errorf("%s: %d %v %v, want %d", folder, got, settled, err, want)
 		}
 	}
 	asked := src.asked
-	if got, _ := st.placeOf(nil, "b"); got != providers.ClassIncluded || src.asked != asked {
+	if got, _, _ := st.placeOf(nil, "b", now); got != providers.ClassIncluded || src.asked != asked {
 		t.Fatal("a folder placed twice in one step")
 	}
 	src.err = providers.ErrThrottled
-	if _, err := st.placeOf(nil, "c"); !errors.Is(err, providers.ErrThrottled) {
+	if _, _, err := st.placeOf(nil, "c", now); !errors.Is(err, providers.ErrThrottled) {
 		t.Fatalf("a failed read: %v", err)
 	}
+	src.err = nil
 	st.list = &providers.FolderList{}
-	if got, _ := st.placeOf(nil, "d"); got != providers.ClassUnknown {
+	if got, _, _ := st.placeOf(nil, "d", now); got != providers.ClassUnknown {
 		t.Fatal("no root, but placed")
+	}
+	st.list = list
+	// S2: a kept link admits within KeepFor; refusing, or a removal, needs
+	// links read at or after when the unit began, and reads them again.
+	_ = st.e.clock.(*manualClock).Sleep(context.Background(), 30*time.Second)
+	later := st.e.now()
+	asked = src.asked
+	if got, settled, _ := st.placeOf(nil, "b", later); got != providers.ClassIncluded || !settled || src.asked != asked {
+		t.Fatalf("a kept link did not admit: %d %v", got, settled)
+	}
+	asked = src.asked
+	if got, settled, _ := st.readPlace(nil, "b", later); got != providers.ClassIncluded || !settled || src.asked != asked+3 {
+		t.Fatalf("a removal on kept links: %d %v, %d reads", got, settled, src.asked-asked)
+	}
+	asked = src.asked
+	if got, settled, _ := st.placeOf(nil, "rules", later); got != providers.ClassExcluded || !settled || src.asked != asked+1 {
+		t.Fatalf("a refusal on a kept link: %d %v, %d reads", got, settled, src.asked-asked)
 	}
 	// A turn's source without Parent.
 	ts := &turnSource{Source: stubSource{}, t: newTurns(true, true), side: sidePass}
@@ -928,54 +922,305 @@ func TestPlaceOf(t *testing.T) {
 	}
 }
 
-// reader answers History and Get as a test sets them.
-type reader struct {
-	inbox.Reader
-	history bool
-	herr    error
-	gerr    error
-	size    int
-}
-
-func (r *reader) History(context.Context, inbox.Box, string) (bool, error) { return r.history, r.herr }
-func (r *reader) Get(context.Context, inbox.Box, string) (*contracts.Message, error) {
-	if r.gerr != nil {
-		return nil, r.gerr
+// The counts' ruling: the estimate moves by what each claim write this step
+// made changed, never below zero; a walk under way gains a change only
+// behind its position; the walk's sum replaces the estimate until the
+// import's result is counted, and only raises it after.
+func TestTheCountsAreTheClaims(t *testing.T) {
+	history := mailboxes.ProviderClaim{Key: "seen#p5", Origin: mailboxes.OriginHistory, Size: 7, State: mailboxes.ClaimStored}
+	large := mailboxes.ProviderClaim{Key: "seen#p6", State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}
+	for _, c := range []struct {
+		name  string
+		claim mailboxes.ProviderClaim
+		want  mailboxes.ClaimCounts
+	}{
+		{"history stored", history, mailboxes.ClaimCounts{Stored: 1, Bytes: 7}},
+		{"history gone keeps its copy's count", mailboxes.ProviderClaim{Origin: mailboxes.OriginHistory, Size: 7, State: mailboxes.ClaimGone}, mailboxes.ClaimCounts{Stored: 1, Bytes: 7}},
+		{"live", mailboxes.ProviderClaim{Origin: mailboxes.OriginLive, Size: 7, State: mailboxes.ClaimStored}, mailboxes.ClaimCounts{}},
+		{"kept, its size unknown", mailboxes.ProviderClaim{Origin: mailboxes.OriginHistory, State: mailboxes.ClaimStored}, mailboxes.ClaimCounts{}},
+		{"too large", large, mailboxes.ClaimCounts{TooLarge: 1}},
+		{"too complex", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooComplex}, mailboxes.ClaimCounts{TooComplex: 1}},
+		{"excluded by its place", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedPlace}, mailboxes.ClaimCounts{}},
+	} {
+		if got := c.claim.Counts(); got != c.want {
+			t.Errorf("%s: %+v", c.name, got)
+		}
 	}
-	return &contracts.Message{Size: r.size}, nil
+
+	st := stepOf(t, &stubImporter{})
+	st.sync = &SyncState{Phase: PhaseImporting, Tally: &Tally{After: "seen#p5", StartedAt: time.Unix(1, 0)}}
+	st.tally(history.Key, history.Counts())
+	st.tally("seen#p9", large.Counts())
+	st.tally("seen#p1", mailboxes.ClaimCounts{TooComplex: -1})
+	if s := st.sync; s.Import.Stored != 1 || s.Import.Bytes != 7 || s.TooLarge != 1 || s.TooComplex != 0 {
+		t.Fatalf("estimate %+v, %d, %d", s.Import, s.TooLarge, s.TooComplex)
+	}
+	if got := st.sync.Tally.counts(); got != (mailboxes.ClaimCounts{Stored: 1, Bytes: 7}) {
+		t.Fatalf("the walk gained %+v", got)
+	}
+	st.sync = nil
+	st.tally("seen#p1", history.Counts())
+
+	// A walk: the claims' sum replaces the estimate, and the first after
+	// the import has ended is its result, frozen.
+	claims := []mailboxes.ProviderClaim{history, large}
+	st = stepOf(t, &stubImporter{list: func() ([]mailboxes.ProviderClaim, error) { return claims, nil }})
+	st.sync = &SyncState{Phase: PhaseSyncing, Import: ImportCounts{Stored: 5, Bytes: 50}, TooComplex: 2}
+	if err := st.walkTally(); err != nil {
+		t.Fatal(err)
+	}
+	want := ImportResult{Stored: 1, Bytes: 7, TooLarge: 1, At: st.e.now()}
+	if s := st.sync; s.Tally != nil || s.Import.Result == nil || *s.Import.Result != want || s.Import.Stored != 1 || s.Import.Bytes != 7 || s.TooLarge != 1 || s.TooComplex != 0 {
+		t.Fatalf("after the import's walk: %+v, tally %+v", s.Import, s.Tally)
+	}
+	// After it, a walk replaces the estimate, above or below, and, within
+	// ResultFor of the import's end, the result too (R5).
+	claims = []mailboxes.ProviderClaim{history}
+	st.sync.Import.Stored, st.sync.TooLarge = 0, 4
+	st.sync.Tally = &Tally{StartedAt: time.Unix(1, 0)}
+	if err := st.walkTally(); err != nil {
+		t.Fatal(err)
+	}
+	want.TooLarge = 0
+	if s := st.sync; s.Import.Stored != 1 || s.TooLarge != 0 || *s.Import.Result != want || !s.TalliedAt.Equal(st.e.now()) {
+		t.Fatalf("after a later walk: %+v, too large %d", s.Import, s.TooLarge)
+	}
+	// The next begins TallyEvery after the last ended, not before.
+	clock := st.e.clock.(*manualClock)
+	clock.now = clock.now.Add(TallyEvery - time.Second)
+	if err := st.walkTally(); err != nil || !st.sync.TalliedAt.Before(st.e.now().Add(-time.Minute)) {
+		t.Fatalf("walked again before TallyEvery: %v", err)
+	}
+	clock.now = clock.now.Add(time.Second)
+	ctx, cancel := withDeadline(context.Background(), clock, clock.Now().Add(time.Minute))
+	defer cancel()
+	st.ctx = ctx
+	if err := st.walkTally(); err != nil || !st.sync.TalliedAt.Equal(st.e.now()) {
+		t.Fatalf("no walk TallyEvery after the last: %v", err)
+	}
+	// Nothing to walk while importing; a failed page is the step's error.
+	sentinel := errors.New("the store failed")
+	st = stepOf(t, &stubImporter{list: func() ([]mailboxes.ProviderClaim, error) { return nil, sentinel }})
+	st.sync = &SyncState{Phase: PhaseImporting}
+	if err := st.walkTally(); err != nil || st.sync.Tally != nil {
+		t.Fatalf("a walk while importing: %v", err)
+	}
+	// A failed page fails nothing: the walk rests a poll (S3).
+	st.sync.Phase = PhaseSyncing
+	if err := st.walkTally(); err != nil || st.e.counts["tally_rested"] != 1 {
+		t.Fatalf("a failed page: %v, counts %v", err, st.e.counts)
+	}
+	if err := st.walkTally(); err != nil || st.e.counts["tally_rested"] != 1 {
+		t.Fatalf("read again while resting: %v, counts %v", err, st.e.counts)
+	}
+	st.sync = nil
+	if err := st.walkTally(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A takeover from gone or excluded takes away what the claim it wrote
+	// over counted; any other acquisition writes nothing that counts.
+	fresh := mailboxes.ProviderClaim{Key: "seen#p7", State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredFresh, Replaced: mailboxes.ClaimCounts{TooLarge: 1}}
+	held := history
+	held.Acquired = mailboxes.HeldStored
+	imp := &stubImporter{claim: []func() (*mailboxes.ProviderClaim, error){
+		func() (*mailboxes.ProviderClaim, error) { c := fresh; return &c, nil },
+		func() (*mailboxes.ProviderClaim, error) { c := held; return &c, nil },
+	}}
+	st = stepOf(t, imp)
+	st.sync = &SyncState{TooLarge: 3}
+	for range 2 {
+		if _, err := st.imp().Claim(context.Background(), st.box, providers.Occurrence{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := st.sync; s.TooLarge != 2 || s.Import.Stored != 0 {
+		t.Fatalf("after the takeovers: %+v, too large %d", s.Import, s.TooLarge)
+	}
 }
 
-// F6's recount: what a replayed change's claim says, counted once.
-func TestRecount(t *testing.T) {
-	nonce := "00112233445566778899aabbccddeeff"
+// H9's reread: a claim gone meanwhile is nothing to finish; a read that
+// fails holds the pass.
+func TestTheRereadOfARacedClaim(t *testing.T) {
 	sentinel := errors.New("the store failed")
 	for _, c := range []struct {
-		name    string
-		claim   mailboxes.ProviderClaim
-		r       *reader
-		want    SyncState
-		counted bool
+		err  error
+		want error
+	}{{store.ErrNotFound, nil}, {sentinel, sentinel}} {
+		st := stepOf(t, &stubImporter{read: func() (*mailboxes.ProviderClaim, error) { return nil, c.err }})
+		if err := st.rereadPersons(providers.Occurrence{}); !errors.Is(err, c.want) {
+			t.Errorf("%v: %v", c.err, err)
+		}
+	}
+}
+
+// G10: the kept walks stay within WalkBytes: past it, the walks of the
+// mailboxes polled longest ago are forgotten, counted; a mailbox's own walks
+// alone are kept. The walks are inside the providers' memory.
+func TestTheKeptWalksAreBounded(t *testing.T) {
+	if MemoryBytes() > ProviderBytes {
+		t.Fatalf("%d bytes of providers' memory, past %d", MemoryBytes(), ProviderBytes)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	e := &Engine{counts: map[string]int64{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{}}
+	big := WalkBytes/walkFolderBytes/3 - 1
+	for i, m := range []string{"old", "mid", "new"} {
+		e.seen[m] = now.Add(time.Duration(i) * time.Hour)
+		e.walks[m] = &graphWalks{}
+		before := walkBytesOf(e.walks[m])
+		e.walks[m].last = &providers.FolderWalk{Folders: big}
+		e.keptWalk(m, before)
+	}
+	if len(e.walks) != 3 || e.counts["walk_forgotten"] != 0 {
+		t.Fatalf("%d walks within the bound", len(e.walks))
+	}
+	before := walkBytesOf(e.walks["new"])
+	e.walks["new"].cur = &providers.FolderWalk{Folders: big}
+	e.keptWalk("new", before)
+	if _, ok := e.walks["old"]; ok || e.counts["walk_forgotten"] != 1 || e.walkBytes > WalkBytes {
+		t.Fatalf("walks %d, bytes %d, counts %v", len(e.walks), e.walkBytes, e.counts)
+	}
+	// One mailbox's own walks past the bound: kept.
+	e2 := &Engine{counts: map[string]int64{}, walks: map[string]*graphWalks{"m": {}}, seen: map[string]time.Time{}}
+	e2.walks["m"].last = &providers.FolderWalk{Folders: 2 * WalkBytes / walkFolderBytes}
+	e2.keptWalk("m", 0)
+	if len(e2.walks) != 1 {
+		t.Fatal("a mailbox's own walks forgotten")
+	}
+	e2.keptWalk("gone", 0)
+}
+
+// G10's forget drops every memory of one mailbox and nothing of another.
+func TestForgetDropsOneMailbox(t *testing.T) {
+	clock := &manualClock{now: time.Unix(1_800_000_000, 0)}
+	e := &Engine{
+		counts: map[string]int64{}, accounts: map[string]string{"m": "a", "n": "b"}, tokens: map[string]heldToken{"m": {}},
+		limits: map[string]int{"m": 1, "m\x00fold#1": 2, "n": 3}, unreadable: map[string]int{"m\x00x": 1, "n\x00x": 1},
+		personDone: map[string]bool{"m\x00k": true, "n\x00k": true}, walks: map[string]*graphWalks{"m": {last: &providers.FolderWalk{Folders: 3}}},
+		seen: map[string]time.Time{"m": clock.Now(), "n": clock.Now()}, budgets: newBudgets(clock, clock.Now()),
+		ready: &admission{domainOf: map[string]string{"m": "d", "n": "d"}},
+	}
+	e.walkBytes = walkBytesOf(e.walks["m"])
+	e.budgets.mailboxBucket("m", contracts.MailboxGmail)
+	e.budgets.importBucket("m")
+	e.forget("m")
+	if len(e.accounts) != 1 || len(e.tokens) != 0 || len(e.limits) != 1 || len(e.unreadable) != 1 || len(e.personDone) != 1 ||
+		len(e.walks) != 0 || e.walkBytes != 0 || len(e.seen) != 1 || len(e.budgets.mailbox) != 0 || len(e.budgets.imports) != 0 || len(e.ready.domainOf) != 1 {
+		t.Fatalf("after forgetting m: %+v", e)
+	}
+}
+
+// G2's oldEpoch: kept without a stored date or one the rule refuses;
+// waiting while the new epoch's enumeration runs; deleted once it ended.
+func TestOldEpoch(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxIMAP)
+	now := st.e.now()
+	st.box.ConnectedAt, st.box.HistoryDays, st.box.RetentionDays = now.AddDate(0, 0, -1), 30, 90
+	h := st.folderHMAC("INBOX")
+	fe := &foldEntry{key: foldKey(h), c: &FolderCursor{V: 1, Name: "INBOX", UIDValidity: 9, BaselineUIDNext: 5, UIDNext: 5, Reset: true}}
+	must(t, st.writeFold(fe))
+	st.folds = nil
+	old := func(date time.Time) *mailboxes.ProviderClaim {
+		return &mailboxes.ProviderClaim{Occurrence: providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: "INBOX", UIDValidity: 3, UID: 1}, Date: date}
+	}
+	for name, c := range map[string]struct {
+		claim *mailboxes.ProviderClaim
+		fate  int
 	}{
-		{"too large", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}, &reader{}, SyncState{TooLarge: 1}, true},
-		{"too complex", mailboxes.ProviderClaim{State: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooComplex}, &reader{}, SyncState{TooComplex: 1}, true},
-		{"history", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{history: true, size: 7}, SyncState{Import: ImportCounts{Stored: 1, Bytes: 7}}, true},
-		{"live", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{}, SyncState{}, true},
-		{"its origin unread", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{herr: sentinel}, SyncState{}, false},
-		{"its size unread", mailboxes.ProviderClaim{State: mailboxes.ClaimStored}, &reader{history: true, gerr: sentinel}, SyncState{}, false},
-		{"gone", mailboxes.ProviderClaim{State: mailboxes.ClaimGone}, &reader{}, SyncState{}, true},
+		"no date":         {old(time.Time{}), fateKeep},
+		"refused by date": {old(now.AddDate(0, 0, -60)), fateKeep},
+		"admitted":        {old(now.AddDate(0, 0, -2)), fateWait},
 	} {
-		st := stepOf(t, &stubImporter{})
-		st.e.cfg.Reader = c.r
-		st.sync = &SyncState{}
-		st.recount(nonce, 3, &c.claim)
-		if st.sync.TooLarge != c.want.TooLarge || st.sync.TooComplex != c.want.TooComplex || st.sync.Import != c.want.Import || counted(st.sync, nonce, 3) != c.counted {
-			t.Errorf("%s: %+v", c.name, st.sync)
+		if fate, err := st.oldEpoch(c.claim, 9); err != nil || fate != c.fate {
+			t.Errorf("%s: %d %v", name, fate, err)
 		}
-		// Once only.
-		before := *st.sync
-		st.recount(nonce, 3, &c.claim)
-		if c.counted && (st.sync.TooLarge != before.TooLarge || st.sync.Import != before.Import) {
-			t.Errorf("%s: counted twice", c.name)
+	}
+	cached, err := st.readFold(h)
+	must(t, err)
+	cached.c.BackfillDone, cached.c.EnumBegan = true, now
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateDelete {
+		t.Errorf("enumeration done: %d", fate)
+	}
+	// X7: an enumeration that refused additions for the folder's own
+	// place, not yet judged by a later listing, is not done for this.
+	cached.c.PassedOver = now
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateWait {
+		t.Errorf("enumeration passed over for place: %d", fate)
+	}
+	st.sync.Folders = []FolderState{{Folder: h, Included: true, Cursor: true}}
+	if !st.oldEpochWaits(old(now.AddDate(0, 0, -2))) {
+		t.Error("a reconciliation does not wait on an enumeration passed over for place")
+	}
+	cached.c.PassedOver = time.Time{}
+	if st.oldEpochWaits(old(now.AddDate(0, 0, -2))) {
+		t.Error("a reconciliation waits on an enumeration done")
+	}
+	st.sync.Folders = nil
+	// S1 of the fifth review: judged by when the enumeration began, less
+	// ClockSkew, not when it ended; a cursor that does not say keeps.
+	cached.c.EnumBegan = now.AddDate(0, 0, -3)
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateKeep {
+		t.Errorf("dated after its enumeration began: %d", fate)
+	}
+	cached.c.EnumBegan = now
+	if fate, _ := st.oldEpoch(old(now.Add(-clockSkew/2)), 9); fate != fateKeep {
+		t.Errorf("dated within the skew of its start: %d", fate)
+	}
+	cached.c.EnumBegan = time.Time{}
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateKeep {
+		t.Errorf("enumeration start unknown: %d", fate)
+	}
+	// The retention is judged at its strictest: shorter then, or shorter now.
+	cached.c.EnumBegan, cached.c.EnumRetention = now, 1
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateKeep {
+		t.Errorf("past the retention when it began: %d", fate)
+	}
+	cached.c.EnumRetention, st.box.RetentionDays = 0, 1
+	if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), 9); fate != fateKeep {
+		t.Errorf("past the retention now: %d", fate)
+	}
+	st.box.RetentionDays = 90
+	cached.c.EnumRetention = 90
+	// R1: the epoch the evidence observed must be the one enumerated: none
+	// observed, or the server moved again during the check, waits.
+	for _, observed := range []uint32{0, 11} {
+		if fate, _ := st.oldEpoch(old(now.AddDate(0, 0, -2)), observed); fate != fateWait {
+			t.Errorf("observed %d, epoch 9 enumerated: %d", observed, fate)
 		}
+	}
+}
+
+func TestReviewH1OldEpochNeedsItsNewEnumeration(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprint(missing), func(t *testing.T) {
+			st, _ := boxStep(t, contracts.MailboxIMAP)
+			now := st.e.now()
+			st.box.ConnectedAt, st.box.RetentionDays = now.Add(-time.Hour), 90
+			c := &mailboxes.ProviderClaim{Occurrence: providers.Occurrence{Kind: contracts.MailboxIMAP, Folder: "INBOX", UIDValidity: 3, UID: 1}, Date: now}
+			if !missing {
+				h := st.folderHMAC("INBOX")
+				must(t, st.writeFold(&foldEntry{key: foldKey(h), c: &FolderCursor{V: 1, Name: "INBOX", UIDValidity: 3, BaselineUIDNext: 2, UIDNext: 2, BackfillDone: true}}))
+			}
+			fate, err := st.oldEpoch(c, 4)
+			must(t, err)
+			if fate != fateWait {
+				t.Fatalf("no completed new epoch exists, got fate %d (delete=%d)", fate, fateDelete)
+			}
+		})
+	}
+}
+
+func TestReviewH3ResetCannotAdoptAnOlderPass(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxOutlook)
+	h := st.folderHMAC("F")
+	old, newer := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	st.sync.Reconcile = &Reconcile{Nonce: old, StartedAt: st.e.now().Add(-time.Hour), After: "seen#pzz"}
+	st.sync.Folders = []FolderState{{Folder: h, Cursor: true, Included: true}}
+	fe := &foldEntry{key: foldKey(h), c: &FolderCursor{V: 1, FolderID: "F", ResetIn: newer}}
+	must(t, st.writeFold(fe))
+	must(t, st.owedResets())
+	cached, _ := st.readFold(h)
+	if cached.c.ResetIn == old && st.sync.Reconcile.After != "" {
+		t.Fatal("new reset adopted an older reconciliation past its claims")
 	}
 }

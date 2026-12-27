@@ -26,8 +26,9 @@ func goodSync() *SyncState {
 		Reconcile:  &Reconcile{StartedAt: at, Nonce: h('d', 16), After: "seen#p" + h('e', 32)},
 		Away:       &AwayPass{StartedAt: at},
 		Folders:    []FolderState{{Folder: h('1', FolderHMACBytes), Included: true, Cursor: true, Live: true}, {Folder: h('2', FolderHMACBytes)}},
-		NextFolder: 1, Import: ImportCounts{Examined: 3, Stored: 2, Skipped: 1, Bytes: 100, StartedAt: at, StoppedWhy: StoppedTime},
+		NextFolder: 1, Import: ImportCounts{Stored: 2, Bytes: 100, StartedAt: at, StoppedWhy: StoppedTime, Result: &ImportResult{Stored: 2, Bytes: 100, TooLarge: 1, TooComplex: 1}},
 		TooLarge: 1, TooComplex: 1, PartialFolders: true, CaughtUp: true,
+		Tally: &Tally{After: "seen#p" + h('f', 32), StartedAt: at, Stored: 3, Bytes: 30, TooLarge: 1, TooComplex: 1}, TalliedAt: at,
 	}
 }
 
@@ -75,6 +76,10 @@ func TestTheSyncStatesCodec(t *testing.T) {
 		"a negative count":           func(s *SyncState) { s.Import.Stored = -1 },
 		"an unknown stop":            func(s *SyncState) { s.Import.StoppedWhy = "tired" },
 		"negative too large":         func(s *SyncState) { s.TooLarge = -1 },
+		"a walk never begun":         func(s *SyncState) { s.Tally.StartedAt = time.Time{} },
+		"a walk's key outside":       func(s *SyncState) { s.Tally.After = "a b" },
+		"a walk's negative count":    func(s *SyncState) { s.Tally.Bytes = -1 },
+		"a negative result":          func(s *SyncState) { s.Import.Result.TooLarge = -1 },
 		"past 16 KiB": func(s *SyncState) {
 			s.Reconcile.After = strings.Repeat("<", MaxSyncBytes/6+1)
 		},
@@ -168,14 +173,17 @@ func TestTheFolderCursorsCodec(t *testing.T) {
 			t.Errorf("imap, %s: %v", name, err)
 		}
 	}
-	// Each field within its bound, the whole past 8 KiB: JSON writes a
-	// quote as two bytes.
+	// Each field within its bound, every byte of its links one JSON writes
+	// as two: still within MaxFoldBytes, which is derived from the fields'
+	// bounds (the eighth review, W3: a round's three valid links passed
+	// the old 8 KiB).
 	angled := "https://graph.microsoft.com/v1.0/me/mailFolders('AQMkInbox')/messages/delta?$deltatoken="
 	angled += strings.Repeat(`"`, providers.MaxLinkBytes-len(angled))
-	past := graphCursor()
-	past.Delta, past.Backfill = angled, angled
-	if _, err := MarshalFold(past); !errors.Is(err, ErrCodec) {
-		t.Errorf("past 8 KiB: %v", err)
+	worst := graphCursor()
+	worst.Delta, worst.Backfill = angled, angled
+	worst.Unit = &UnitStart{ID: strings.Repeat("a", 64), Digest: strings.Repeat("b", 64), Nonce: strings.Repeat("c", 32), StartedAt: time.Unix(1_800_000_000, 0), After: angled, AfterDone: true}
+	if _, err := MarshalFold(worst); err != nil {
+		t.Errorf("three worst links within their bounds: %v", err)
 	}
 	if c, err := UnmarshalFold([]byte(strings.Repeat(" ", MaxFoldBytes+1))); err == nil {
 		t.Errorf("read past its bound: %+v", c)
@@ -272,7 +280,7 @@ func TestThePollersShape(t *testing.T) {
 	if RawImportBytes*RawImports+PageBytes*PageReservations+IMAPSessionBytes*IMAPSessions+ConnectionBytes*Connections+ConnectBytes*ConnectRequests > ProviderBytes {
 		t.Error("the classes do not fit the pool")
 	}
-	if StepCutoff >= 60*time.Second || PollBudget >= LeaseFor || DeepMinutesMax != 4320 || ScanEntriesMax != 2048 {
+	if StepCutoff >= 60*time.Second || PollBudget >= LeaseFor || DeepScanFor != passEvery || ScanEntriesMax != 2048 {
 		t.Error("the poller's times")
 	}
 	if GmailMailboxCap != 15*GmailMailboxPerSecond || GmailImportCap != 15*GmailImportPerSecond || GmailProjectCap != 15*GmailProjectPerSecond {

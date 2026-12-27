@@ -21,12 +21,13 @@ const indexPage = 1000
 // remakes a missing schedule entry, or a due minute of now for a schedule
 // whose next_due has passed and whose due minute is not there, only for a
 // mailbox that passes both, deletes the schedule entry of one that has
-// ended, and queues a broken grant's notice not yet queued.
+// ended, and queues a broken grant's notice not yet queued. It dispatches as
+// it goes, and makes the ordinary passes that fall due during its walk.
 func (e *Engine) Repair(ctx context.Context) {
 	if e.cfg.Index == nil {
 		return
 	}
-	after := ""
+	after, passed := "", e.now()
 	for ctx.Err() == nil {
 		ids, err := e.cfg.Index(ctx, after, indexPage)
 		if err != nil {
@@ -34,8 +35,23 @@ func (e *Engine) Repair(ctx context.Context) {
 			return
 		}
 		for _, id := range ids {
+			if ctx.Err() != nil {
+				return
+			}
 			e.repairOne(ctx, id)
 			after = id
+			// What it held ready runs now, not once the whole index is
+			// walked; and a walk longer than passEvery gives way to the
+			// ordinary pass that Run would make meanwhile, for the mail due
+			// since and the leases that ended (the twelfth review, R12.1:
+			// 2,000 overdue mailboxes at 500 ms a read, first poll after 34
+			// minutes), a deep pass left unfinished going on in them as in
+			// Run's (the thirteenth, R13.2).
+			e.dispatch(ctx)
+			if e.now().Sub(passed) >= passEvery {
+				e.Pass(ctx, e.deepPending())
+				passed = e.now()
+			}
 		}
 		if len(ids) < indexPage {
 			return
@@ -73,10 +89,26 @@ func (e *Engine) repairOne(parent context.Context, id string) {
 			e.count("repair_scheduled")
 		}
 	case se != nil && !se.s.NextDue.After(e.now()):
-		if _, err := e.cfg.Entries.GetEntry(ctx, DuePartition(se.s.NextDue), id); errors.Is(err, store.ErrNotFound) {
-			if e.putDue(ctx, id, e.now()) == nil {
+		// Overdue: its due entry, or a due minute of now written for it,
+		// is weighed at once as a pass's scan would (R11.3: the repair
+		// reads every schedule hourly and at start, so a mailbox whose due
+		// minute no scan reaches, or which has none, waits at most this
+		// pass, and its lease, not a walk of the due index).
+		now := e.now()
+		ent, err := e.cfg.Entries.GetEntry(ctx, DuePartition(se.s.NextDue), id)
+		if errors.Is(err, store.ErrNotFound) {
+			if e.putDue(ctx, id, now) == nil {
 				e.count("repair_due")
+				ent, err = e.cfg.Entries.GetEntry(ctx, DuePartition(now), id)
 			}
+		}
+		if err == nil && ent != nil {
+			// Its account, read here, so the admission counts it before
+			// the mailbox's first poll in this enclave (R13.3).
+			e.mu.Lock()
+			e.accounts[id], e.seen[id] = box.Account, now
+			e.mu.Unlock()
+			e.weigh(ctx, *ent, se)
 		}
 	}
 	if g, err := e.cfg.Grants.Grant(ctx, box); err == nil && g.State == mailboxes.GrantBroken && !g.Noticed {
@@ -137,8 +169,15 @@ func (e *Engine) SyncView(ctx context.Context, b inbox.Box, kind contracts.Mailb
 				state = map[Phase]contracts.MailboxState{
 					PhaseImporting: contracts.MailboxImporting, PhaseSyncing: contracts.MailboxSyncing, PhaseResyncing: contracts.MailboxResyncing,
 				}[s.Phase]
+				// The running estimate; once the import ended, its result,
+				// frozen, and never fewer messages not copied than it
+				// counted (ImportCounts).
 				out.Imported = contracts.MailboxImported{Stored: s.Import.Stored, Bounded: s.Import.StoppedWhy != ""}
 				out.TooLarge, out.TooComplex, out.PartialFolders, out.CaughtUp = s.TooLarge, s.TooComplex, s.PartialFolders, s.CaughtUp
+				if r := s.Import.Result; r != nil {
+					out.Imported.Stored = r.Stored
+					out.TooLarge, out.TooComplex = max(out.TooLarge, r.TooLarge), max(out.TooComplex, r.TooComplex)
+				}
 			}
 		}
 	}

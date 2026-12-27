@@ -197,3 +197,69 @@ func (r *racing) PutEntry(ctx context.Context, e *store.Entry) error {
 	_ = r.Memory.PutEntry(ctx, &other)
 	return r.Memory.PutEntry(ctx, e)
 }
+
+// endsAfter is a memory whose context ends right after a call of step
+// succeeds.
+type endsAfter struct {
+	*store.Memory
+	step   store.Step
+	cancel func()
+	calls  []store.Step
+}
+
+func (e *endsAfter) after(step store.Step) {
+	e.calls = append(e.calls, step)
+	if step == e.step {
+		e.cancel()
+	}
+}
+
+func (e *endsAfter) PutRaw(ctx context.Context, m *store.Message, raw []byte) error {
+	err := e.Memory.PutRaw(ctx, m, raw)
+	e.after(store.StepRaw)
+	return err
+}
+
+func (e *endsAfter) PutItem(ctx context.Context, m *store.Message) error {
+	err := e.Memory.PutItem(ctx, m)
+	e.after(store.StepItem)
+	return err
+}
+
+func (e *endsAfter) PutEntry(ctx context.Context, en *store.Entry) error {
+	err := e.Memory.PutEntry(ctx, en)
+	e.after(store.StepEntry)
+	return err
+}
+
+func (e *endsAfter) GetEntry(ctx context.Context, partition, key string) (*store.Entry, error) {
+	en, err := e.Memory.GetEntry(ctx, partition, key)
+	e.after(store.StepRead)
+	return en, err
+}
+
+// Store makes no store call under a context that ended after an earlier
+// one (ADR 0042, T196): ended after the raw object, after the search entry
+// or after the item, it answers the context's end and calls nothing more.
+func TestStoreStopsAtItsContextsEnd(t *testing.T) {
+	for _, after := range []store.Step{store.StepRaw, store.StepEntry, store.StepItem} {
+		mem := store.NewMemory()
+		c := &clock{t: time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)}
+		claimer := writer(mem, c)
+		claim, err := claimer.Claim(context.Background(), box, "seen-ctx", 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		e := &endsAfter{Memory: mem, step: after, cancel: cancel}
+		w := &inbox.Writer{Entries: e, Parts: e, Now: c.now, SeenFor: 7 * 24 * time.Hour, ClaimStale: 2 * time.Minute, Deleter: inbox.NewReaderAt(mem, c.now)}
+		p := inbox.Parse(context.Background(), []byte("Subject: x\r\n\r\nbody\r\n"))
+		err = w.Store(ctx, box, claim, &p, []byte("Subject: x\r\n\r\nbody\r\n"), nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ended after %s: %v", after, err)
+		}
+		if e.calls[len(e.calls)-1] != after {
+			t.Fatalf("ended after %s, then called %v", after, e.calls)
+		}
+	}
+}

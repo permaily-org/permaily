@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from 'vitest'
 import * as api from '../../src/lib/api.ts'
 import { ok, refused, server } from '../helpers/server.ts'

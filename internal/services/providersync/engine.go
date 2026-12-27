@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -104,18 +106,79 @@ type Engine struct {
 	// logged).
 	limits     map[string]int
 	unreadable map[string]int
+	// refused: when a mailbox's last body read was refused with a 401
+	// (D33).
+	refused map[string]time.Time
+	// owedFinish: deletions this enclave committed and could not end, by
+	// mailbox (finishOwed).
+	owedFinish map[string]map[providers.Occurrence]int
 	// personDone are the claims the person deleted whose copy this
 	// enclave found gone (or deleted): looked at once.
 	personDone map[string]bool
 	// walks are the Graph mailboxes' walks of their folders (F11).
 	walks map[string]*graphWalks
-	work  sync.WaitGroup
+	// seen is when this enclave last polled each mailbox: one it has not
+	// polled for ForgetAfter is forgotten (G10).
+	seen map[string]time.Time
+	// walkBytes is what the kept walks are estimated to hold, at most
+	// WalkBytes (G10).
+	walkBytes int64
+	// kept are what a slow Graph's steps keep for the next (the third
+	// review, H7): a pending page per folder, a folder's parent (a link of
+	// its ancestry, the fifth review of #310, S2), a message's parent read
+	// before its body; each for KeepFor, bounded by memoMax.
+	keptPages map[string]keptPage
+	// keptPageBytes is what keptPages hold, within KeptPageBytes.
+	keptPageBytes int64
+	keptLinks     map[string]keptPlace
+	keptParents   map[string]keptPlace
+	// tallyOwed are the mailboxes a step of which moved a count it could
+	// not write (its end write of sync failed): the next step walks the
+	// claims (walkTally).
+	tallyOwed map[string]bool
+	// tallyRest is when a mailbox's walk last failed or outran its share:
+	// it waits a poll before it reads again (S3).
+	tallyRest map[string]time.Time
+	// scheduleRetry are the due entries whose schedule a pass could not
+	// read: the next pass considers them first (U4).
+	scheduleRetry map[string]store.Entry
+	// retryFrom is where the next pass's retries begin (V4).
+	retryFrom string
+	// leaseWait are due mailboxes met under another holder's lease, at
+	// most ReadyMax (weigh, retryLeases).
+	leaseWait map[string]leaseWaiter
+	// writePace is how long the last conditional write of an entry took
+	// (wrote).
+	writePace atomic.Int64
+	// since is when each mailbox this enclave holds ready, or polls, began
+	// to be so (stuck, the 6f defence).
+	since map[string]time.Time
+	// overrun says a poll of the mailbox was counted past its bound.
+	overrun map[string]bool
+	// resetsOwed are the IMAP folders whose reset a step found and had no
+	// time to baseline, with the UIDVALIDITY of the cursor that met it: the
+	// next step baselines them first, without the read that found it, if
+	// the cursor is still that epoch.
+	resetsOwed map[string]uint32
+	// historyTurns are the IMAP folders whose next visit goes to their
+	// backfill before their live: a folder with history to read gives it
+	// every other visit, across polls.
+	historyTurns map[string]bool
+	// rewound is the IMAP folder each mailbox's rotation began again with
+	// last, a visit of it cut (rewind).
+	rewound map[string]string
+	work    sync.WaitGroup
 }
 
 // heldToken is an access token held in memory, never written anywhere.
 type heldToken struct {
 	token   providers.Secret
 	expires time.Time
+	// at: when it was refreshed; auth: the authorisation it came from
+	// (mailboxes.AuthOf: kept by a refresh's rotation, replaced by a
+	// reconnection; V3).
+	at   time.Time
+	auth string
 }
 
 var (
@@ -141,7 +204,8 @@ func New(cfg Config) (*Engine, error) {
 	return &Engine{
 		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
 		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
-		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{},
+		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, refused: map[string]time.Time{}, owedFinish: map[string]map[providers.Occurrence]int{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{},
+		keptPages: map[string]keptPage{}, keptLinks: map[string]keptPlace{}, keptParents: map[string]keptPlace{},
 	}, nil
 }
 
@@ -246,11 +310,18 @@ func (e *Engine) putSchedule(ctx context.Context, mailbox string, s *Schedule, v
 		return nil, err
 	}
 	ent := &store.Entry{Partition: p, Key: mailbox, Value: sealed, Version: version, UpdatedAt: e.now()}
+	began := e.now()
 	if err := e.cfg.Entries.PutEntry(ctx, ent); err != nil {
 		return nil, err
 	}
+	e.wrote(began)
 	return ent, nil
 }
+
+// wrote notes how long a conditional write of an entry, begun at began,
+// took: what the next step sets aside for its own (reserveWrites). A
+// poll's lease is one, so a new enclave knows before its first step.
+func (e *Engine) wrote(began time.Time) { e.writePace.Store(int64(e.now().Sub(began))) }
 
 func dueAAD(partition, key string) []byte { return envelope.AAD(purposeDue, partition, key) }
 
@@ -357,10 +428,20 @@ func (e *Engine) Run(ctx context.Context) {
 		if deep {
 			lastDeep = now
 		}
-		e.Pass(ctx, deep)
+		if !e.Pass(ctx, deep) {
+			// A deep pass that ended on an error: the next pass again.
+			lastDeep = time.Time{}
+		}
 		if now.Sub(lastRepair) >= RepairEvery {
 			lastRepair = now
+			pending := e.deepPending()
 			e.Repair(ctx)
+			if pending && !e.deepPending() {
+				// The repair's own passes ended the deep pass: the next in
+				// an hour, not now again.
+				lastDeep = e.now()
+			}
+			e.pruneIdle(now)
 			e.logCounts()
 		}
 		if e.clock.Sleep(ctx, passEvery) != nil {
@@ -414,12 +495,375 @@ func (e *Engine) rememberPerson(k string) {
 	e.personDone[k] = true
 }
 
+// oweFinish remembers a deletion committed whose finish failed.
+func (e *Engine) oweFinish(mailbox string, o providers.Occurrence) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.owedFinish == nil {
+		e.owedFinish = map[string]map[providers.Occurrence]int{}
+	}
+	m := e.owedFinish[mailbox]
+	if m == nil {
+		if len(e.owedFinish) >= memoMax {
+			e.owedFinish = map[string]map[providers.Occurrence]int{}
+			e.counts["memo_forgotten"]++
+		}
+		m = map[providers.Occurrence]int{}
+		e.owedFinish[mailbox] = m
+	}
+	if _, ok := m[o]; !ok && len(m) < memoMax {
+		m[o] = 0
+	}
+}
+
+// triedFinish counts a try of an owed finish that waited, and forgets it
+// past OwedTriesMax (the next walk names it again).
+func (e *Engine) triedFinish(mailbox string, o providers.Occurrence) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m := e.owedFinish[mailbox]
+	if _, ok := m[o]; !ok {
+		return
+	}
+	m[o]++
+	if m[o] >= OwedTriesMax {
+		delete(m, o)
+		e.counts["owed_given_up"]++
+	}
+}
+
+// OwedTriesMax bounds the tries, one a poll, of a claim the walk owes a
+// takeover whose tries wait for time or place: the deepest place
+// (MaxFolderDepth links), the Evidence before it and a body and the parent
+// after it are twelve calls; a try is a poll's first step, two calls at the
+// slowest pace allowed at least, so six polls, half of KeepFor, settle one
+// that can end, its links kept between; twice that, then the next walk.
+const OwedTriesMax = 12
+
+// owedFinishes are a mailbox's deletions owed their finish.
+func (e *Engine) owedFinishes(mailbox string) []providers.Occurrence {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []providers.Occurrence
+	for o := range e.owedFinish[mailbox] {
+		out = append(out, o)
+	}
+	return out
+}
+
+// finished forgets a deletion owed its finish.
+func (e *Engine) finished(mailbox string, o providers.Occurrence) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.owedFinish[mailbox], o)
+}
+
+// bodyRefused notes a body's read refused with a 401 now, and answers the
+// one before it when it was lately (within two polls): a token refreshed
+// since then and refused again is no invalidated token (D33).
+func (e *Engine) bodyRefused(mailbox string, now time.Time) (time.Time, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.refused == nil {
+		e.refused = map[string]time.Time{}
+	}
+	prev, ok := e.refused[mailbox]
+	e.refused[mailbox] = now
+	return prev, ok && now.Sub(prev) <= 2*PollEvery+PollJitter
+}
+
 // readOK forgets the failed reads of o.
 func (e *Engine) readOK(mailbox string, o providers.Occurrence) {
 	k := mailbox + "\x00" + string(o.Kind) + "\x00" + o.Scope() + "\x00" + o.Identifier()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.unreadable, k)
+}
+
+// KeepFor is how long a slow Graph's step keeps for the next what need
+// not be read again in it (H7): a folder's page, the place of a folder (the
+// first half of a message's ancestry), a message's parent read before its
+// body. What authorises an effect is read again in its step: the parent
+// after the body, and every claim. keptPageChanges bounds a kept page.
+const (
+	KeepFor = time.Hour
+	// UnauthorizedRefreshes bounds the refreshes 401s make in one poll
+	// (D33): past them the poll ends unauthorized.
+	UnauthorizedRefreshes = 3
+	keptPageChanges       = 128
+	keptChangeBytes       = 512
+)
+
+type keptPage struct {
+	round bool
+	link  string
+	page  providers.Page
+	at    time.Time
+	// unit is the nonce of the unit begun from this very page, so its
+	// replay is known for the same read (R8); bytes its estimate (R9).
+	unit  string
+	bytes int64
+}
+
+// pageBytes estimates what a kept page holds: every string it holds (its
+// two positions' links and tokens, its units' ids, its
+// changes' kinds, identifiers, folders, parents and labels), keptChangeBytes
+// of fixed size a change, and keptChangeBytes more (the fifth review of
+// #310, S5).
+func pageBytes(p providers.Page) int64 {
+	n := int64(keptChangeBytes)
+	for _, pos := range []providers.Position{p.Next, p.Head} {
+		n += int64(len(pos.Link) + len(pos.PageToken))
+	}
+	for _, u := range p.Units {
+		n += int64(len(u.ID))
+		for _, ch := range u.Changes {
+			n += keptChangeBytes + int64(len(ch.Occurrence.Kind)+len(ch.Occurrence.ID)+len(ch.Occurrence.Folder)+len(ch.Parent))
+			for _, l := range ch.Labels {
+				n += int64(len(l))
+			}
+		}
+	}
+	return n
+}
+
+// keepPage keeps a page, inside KeptPageBytes for every mailbox: the pages
+// kept longest ago go first (R9).
+func (e *Engine) keepPage(k string, p keptPage) {
+	// The page, and what keeps it: its map key, the request's link and
+	// the unit's nonce (the sixth review, U9).
+	p.bytes = pageBytes(p.page) + int64(len(k)+len(p.link)+len(p.unit))
+	if p.bytes > KeptPageBytes {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.keptPages == nil {
+		e.keptPages = map[string]keptPage{}
+	}
+	if old, ok := e.keptPages[k]; ok {
+		e.keptPageBytes -= old.bytes
+		delete(e.keptPages, k)
+	}
+	e.keptPages[k] = p
+	e.keptPageBytes += p.bytes
+	e.evictPagesLocked(k)
+}
+
+// keptPageOf is a page kept for k within KeepFor; one expired is dropped.
+func (e *Engine) keptPageOf(k string) (keptPage, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, ok := e.keptPages[k]
+	if ok && e.now().Sub(p.at) >= KeepFor {
+		e.keptPageBytes -= p.bytes
+		delete(e.keptPages, k)
+		ok = false
+	}
+	return p, ok
+}
+
+// dropPage forgets a kept page, used up or replaced.
+func (e *Engine) dropPage(k string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if p, ok := e.keptPages[k]; ok {
+		e.keptPageBytes -= p.bytes
+		delete(e.keptPages, k)
+	}
+}
+
+// notePageUnit records the unit begun from a kept page.
+func (e *Engine) notePageUnit(k, nonce string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if p, ok := e.keptPages[k]; ok && p.unit == "" {
+		// Counted with the page (U9), and the bound kept: the pages kept
+		// longest ago, this one aside, go first (V6).
+		p.unit = nonce
+		p.bytes += int64(len(nonce))
+		e.keptPageBytes += int64(len(nonce))
+		e.keptPages[k] = p
+		e.evictPagesLocked(k)
+	}
+}
+
+// evictPagesLocked forgets the pages kept longest ago, but keep's, until
+// the kept pages are within KeptPageBytes; the caller holds e.mu.
+func (e *Engine) evictPagesLocked(keep string) {
+	for e.keptPageBytes > KeptPageBytes {
+		oldest := ""
+		for k, q := range e.keptPages {
+			if k != keep && (oldest == "" || q.at.Before(e.keptPages[oldest].at)) {
+				oldest = k
+			}
+		}
+		if oldest == "" {
+			// It alone is over the bound (a page at the cap and its
+			// nonce): it goes too (the eighth review, W7).
+			oldest = keep
+			if _, ok := e.keptPages[oldest]; !ok {
+				return
+			}
+		}
+		e.keptPageBytes -= e.keptPages[oldest].bytes
+		delete(e.keptPages, oldest)
+		e.counts["page_forgotten"]++
+	}
+}
+
+type keptPlace struct {
+	value string
+	class providers.Class
+	at    time.Time
+}
+
+// keep keeps v at k in m, bounded by memoMax and counted when forgotten.
+func keepIn[V any](e *Engine, m *map[string]V, k string, v V) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if *m == nil {
+		*m = map[string]V{}
+	}
+	if _, ok := (*m)[k]; !ok && len(*m) >= memoMax {
+		clear(*m)
+		e.counts["memo_forgotten"]++
+	}
+	(*m)[k] = v
+}
+
+// ForgetAfter is how long an enclave keeps what it holds of a mailbox it
+// does not poll (G10): its account, access token, page sizes, walks of its
+// folders, buckets and memos of single messages.
+const ForgetAfter = 24 * time.Hour
+
+// forget drops everything this enclave holds of a mailbox (G10).
+func (e *Engine) forget(mailbox string) {
+	e.mu.Lock()
+	delete(e.accounts, mailbox)
+	delete(e.ready.domainOf, mailbox) // R14.4
+	delete(e.tokens, mailbox)
+	delete(e.refused, mailbox)
+	delete(e.owedFinish, mailbox)
+	delete(e.seen, mailbox)
+	if gw := e.walks[mailbox]; gw != nil {
+		e.walkBytes -= walkBytesOf(gw)
+		delete(e.walks, mailbox)
+	}
+	for k := range e.limits {
+		if strings.HasPrefix(k, mailbox) {
+			delete(e.limits, k)
+		}
+	}
+	for k := range e.unreadable {
+		if strings.HasPrefix(k, mailbox+"\x00") {
+			delete(e.unreadable, k)
+		}
+	}
+	for k := range e.personDone {
+		if strings.HasPrefix(k, mailbox+"\x00") {
+			delete(e.personDone, k)
+		}
+	}
+	delete(e.rewound, mailbox)
+	delete(e.scheduleRetry, mailbox)
+	for k := range e.resetsOwed {
+		if strings.HasPrefix(k, mailbox+"\x00") {
+			delete(e.resetsOwed, k)
+		}
+	}
+	for k := range e.historyTurns {
+		if strings.HasPrefix(k, mailbox+"\x00") {
+			delete(e.historyTurns, k)
+		}
+	}
+	for _, m := range []map[string]keptPlace{e.keptLinks, e.keptParents} {
+		for k := range m {
+			if strings.HasPrefix(k, mailbox+"\x00") {
+				delete(m, k)
+			}
+		}
+	}
+	for k, p := range e.keptPages {
+		if strings.HasPrefix(k, mailbox+"\x00") {
+			e.keptPageBytes -= p.bytes
+			delete(e.keptPages, k)
+		}
+	}
+	delete(e.tallyOwed, mailbox)
+	delete(e.tallyRest, mailbox)
+	e.counts["mailbox_forgotten"]++
+	e.mu.Unlock()
+	e.budgets.forget(mailbox)
+}
+
+// WalkBytes bounds the walks of Graph folders an enclave keeps, inside its
+// providers' memory beside the pool's classes (MemoryBytes, G10); a walk is
+// estimated at walkFolderBytes a folder found. KeptPageBytes bounds the
+// delta pages kept between steps (H7, R9).
+const (
+	WalkBytes       = 4 << 20
+	walkFolderBytes = 1 << 10
+	KeptPageBytes   = 4 << 20
+)
+
+// MemoryBytes is the providers' memory an enclave accounts for: the pool's
+// classes, the kept walks and the kept pages; inside ProviderBytes.
+func MemoryBytes() int64 { return PoolBytes() + WalkBytes + KeptPageBytes }
+
+func walkBytesOf(gw *graphWalks) int64 {
+	n := int64(0)
+	for _, w := range []*providers.FolderWalk{gw.cur, gw.last} {
+		if w != nil {
+			n += int64(w.Folders+1) * walkFolderBytes
+		}
+	}
+	return n
+}
+
+// keptWalk accounts a mailbox's walks after they changed, before (its
+// estimate then): past WalkBytes, the walks of the mailboxes polled
+// longest ago are forgotten, counted, and walked again when needed.
+func (e *Engine) keptWalk(mailbox string, before int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	gw := e.walks[mailbox]
+	if gw == nil {
+		return
+	}
+	e.walkBytes += walkBytesOf(gw) - before
+	for e.walkBytes > WalkBytes {
+		oldest, at := "", time.Time{}
+		for m := range e.walks {
+			if m != mailbox && (oldest == "" || e.seen[m].Before(at)) {
+				oldest, at = m, e.seen[m]
+			}
+		}
+		if oldest == "" {
+			// Its own walks alone past the bound: kept, since a walk is at
+			// most MaxFolders folders.
+			return
+		}
+		e.walkBytes -= walkBytesOf(e.walks[oldest])
+		delete(e.walks, oldest)
+		e.counts["walk_forgotten"]++
+	}
+}
+
+// pruneIdle forgets every mailbox this enclave has not polled for
+// ForgetAfter (hourly, with the repair).
+func (e *Engine) pruneIdle(now time.Time) {
+	e.mu.Lock()
+	var idle []string
+	for m, at := range e.seen {
+		if now.Sub(at) >= ForgetAfter {
+			idle = append(idle, m)
+		}
+	}
+	e.mu.Unlock()
+	for _, m := range idle {
+		e.forget(m)
+	}
 }
 
 // Wait waits for every poll this engine started.

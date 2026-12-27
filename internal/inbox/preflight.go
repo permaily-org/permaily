@@ -3,19 +3,95 @@ package inbox
 import (
 	"bytes"
 	"errors"
+	"hash/maphash"
 	"strings"
 )
 
-// The provider ingress's own preflight (ADR 0042, "Too complex", H7 and
-// choice 43): msgauth.Preflight bounds the top header block and the body's
-// blank runs; this bounds the MIME entities walkParts would read, before it
-// reads them, because go-message's multipart reader builds a part's header
-// whole before walkParts can check its size or count it.
+// The preflight of every MIME walk: a delivery's, a read's (boundMIME) and a
+// provider import's (ADR 0026, "What a message may hold"; ADR 0042, "Too
+// complex", H7 and choice 43). msgauth.Preflight bounds the top header block
+// and the body's blank runs; this bounds the MIME entities walkParts would
+// read, before it reads them, because go-message's multipart reader builds a
+// part's header whole before walkParts can check its size or count it.
+
+// MaxHeaderCost bounds what the header blocks of all the entities of a
+// message, its own included, cost the parser in memory (headerCost), as
+// MaxHeaderBytes bounds each of them. It is about 7,000 fields of an ordinary
+// length: MaxMIMEParts parts of a dozen fields each.
+const MaxHeaderCost = 4 << 20
+
+// headerFieldCost is what a field counts in the budget whatever its length,
+// rounded up from what keeping it takes.
+const headerFieldCost = 512
+
+// What a parameter of a Content-Type or a Content-Disposition counts in the
+// budget, and one in RFC 2231 form (a "*" in its name) besides, rounded up
+// from what reading it takes.
+const (
+	headerParamCost    = 192
+	headerExtParamCost = 512 // besides headerParamCost
+)
+
+// headerCost adds up what the parser keeps of the header lines of a message:
+// for each field headerFieldCost, for each line three times its bytes (the
+// field as written, in a buffer that doubles, and its value again), and for
+// each ";" of a field whose parameters are parsed what one parameter costs
+// (one inside a quoted value counts too: it only overcounts). A folded line
+// belongs to the field before it.
+type headerCost struct {
+	total int
+	// params says the field being read has its parameters parsed, and ext
+	// that the parameter being read already counted as an RFC 2231 one.
+	params, ext bool
+}
+
+// add counts a header line, without its line end, and says whether the
+// message is still within MaxHeaderCost.
+func (c *headerCost) add(content []byte) bool {
+	if len(content) > 0 && !plainSpace(content[0]) {
+		c.total += headerFieldCost
+		c.params, c.ext = parameterised(content), false
+	}
+	c.total += 3 * len(content)
+	if c.params {
+		for _, b := range content {
+			switch {
+			case b == ';':
+				c.total += headerParamCost
+				c.ext = false
+			case b == '*' && !c.ext:
+				c.total += headerExtParamCost
+				c.ext = true
+			}
+		}
+	}
+	return c.total <= MaxHeaderCost
+}
+
+// fieldNamed says whether the line that starts a field gives it this name,
+// in lower case, as go-message reads a name.
+func fieldNamed(content, name []byte) bool {
+	colon := bytes.IndexByte(content, ':')
+	return colon >= 0 && bytes.EqualFold(bytes.Trim(content[:colon], " \t"), name)
+}
+
+var (
+	contentTypeName        = []byte("content-type")
+	contentDispositionName = []byte("content-disposition")
+)
+
+// parameterised says whether the parameters of the field that starts with
+// this line are parsed.
+func parameterised(content []byte) bool {
+	return fieldNamed(content, contentTypeName) || fieldNamed(content, contentDispositionName)
+}
 
 // ErrMIMETooComplex says a message has more entities than MaxMIMEParts, a
-// part whose header block passes MaxHeaderBytes, or a Content-Type field
-// this preflight cannot read plainly. A provider import counts it as
-// too_complex and does not copy it.
+// part whose header block passes MaxHeaderBytes, header blocks that pass
+// MaxHeaderCost together, or a Content-Type field this preflight cannot read
+// plainly. A provider import counts it as
+// too_complex and does not copy it; a forwarded message is stored whole and
+// read up to that entity (boundMIME).
 var ErrMIMETooComplex = errors.New("inbox: message too complex for its MIME bounds")
 
 // PreflightMIME scans raw in place, allocating nothing, for what walkParts
@@ -29,7 +105,8 @@ var ErrMIMETooComplex = errors.New("inbox: message too complex for its MIME boun
 // is an opening delimiter of one of them ("--", the boundary, then only
 // spaces and tabs) counts one entity besides the message itself; and the
 // header block after each counts each line's bytes and three more, never
-// less than walkParts' headerSize. It overcounts (every boundary is taken to
+// less than walkParts' headerSize. Every header line, the message's own
+// included, also counts in the message's MaxHeaderCost. It overcounts (every boundary is taken to
 // be in force everywhere) and never undercounts, so a message it passes is
 // within MaxMIMEParts entities whose header blocks are within MaxHeaderBytes.
 //
@@ -43,17 +120,35 @@ var ErrMIMETooComplex = errors.New("inbox: message too complex for its MIME boun
 // refuses the message, because
 // the parser may read in it a boundary this scan would not. Every other
 // parameter may hold anything the parser reads (RFC 2231, encoded words,
-// backslashes, any byte). The top header block's size is msgauth.Preflight's.
-func PreflightMIME(raw []byte) error { return preflightMIME(raw, nil) }
+// backslashes, any byte). The top header block's size in bytes is
+// msgauth.Preflight's.
+func PreflightMIME(raw []byte) error {
+	_, err := preflightMIME(raw, nil)
+	return err
+}
 
-// preflightMIME is PreflightMIME, telling seen each boundary it collects.
-func preflightMIME(raw []byte, seen func(boundary []byte)) error {
-	var boundaries [MaxMIMEParts][]byte
-	declared, parts, headerBytes := 0, 1, 0
+// boundMIME returns raw, or, when PreflightMIME refuses it, what comes before
+// the entity it refuses (nothing when that is the message itself), and says
+// so: what a walk may read without building a header past its limits.
+func boundMIME(raw []byte) ([]byte, bool) {
+	at, err := preflightMIME(raw, nil)
+	if err != nil {
+		return raw[:at], true
+	}
+	return raw, false
+}
+
+// preflightMIME is PreflightMIME, telling seen each boundary it collects, and
+// with an error where the entity it refuses starts: its delimiter's line, or
+// 0 for the message itself.
+func preflightMIME(raw []byte, seen func(boundary []byte)) (int, error) {
+	bs := boundaries{seed: maphash.MakeSeed()}
+	entity, parts, headerBytes := 0, 1, 0
 	inHeader, top := true, true
+	var cost headerCost
 	var p params
 	for off := 0; off < len(raw); {
-		line := raw[off:]
+		start, line := off, raw[off:]
 		if i := bytes.IndexByte(line, '\n'); i >= 0 {
 			line = line[:i+1]
 		}
@@ -64,36 +159,38 @@ func preflightMIME(raw []byte, seen func(boundary []byte)) error {
 				inHeader, top, p = false, false, params{}
 				continue
 			}
+			if !cost.add(content) {
+				return entity, ErrMIMETooComplex
+			}
 			if !top {
 				if headerBytes += len(content) + 3; headerBytes > MaxHeaderBytes {
-					return ErrMIMETooComplex
+					return entity, ErrMIMETooComplex
 				}
 			}
 			value := content
 			if content[0] != ' ' && content[0] != '\t' {
 				p = params{}
-				colon := bytes.IndexByte(content, ':')
-				if colon < 0 || !bytes.EqualFold(bytes.Trim(content[:colon], " \t"), []byte("content-type")) {
+				if !fieldNamed(content, contentTypeName) {
 					continue
 				}
-				p.on, value = true, content[colon+1:]
+				p.on, value = true, content[bytes.IndexByte(content, ':')+1:]
 			} else if !p.on {
 				continue
 			}
-			var err error
-			if declared, err = p.read(value, &boundaries, declared, seen); err != nil {
-				return err
+			if err := p.read(value, &bs, seen); err != nil {
+				return entity, err
 			}
 			continue
 		}
-		if delimiter(content, boundaries[:declared]) {
+		if bs.delimiter(content) {
+			entity = start
 			if parts++; parts > MaxMIMEParts {
-				return ErrMIMETooComplex
+				return entity, ErrMIMETooComplex
 			}
 			inHeader, headerBytes, p = true, 0, params{}
 		}
 	}
-	return nil
+	return 0, nil
 }
 
 // trimLineEnd is line without its LF and a CR before it.
@@ -130,8 +227,8 @@ func plainSpace(c byte) bool { return c == ' ' || c == '\t' }
 func oddSpace(c byte) bool { return c == '\v' || c == '\f' || c == '\r' || c >= 0x80 }
 
 // read scans one line of a Content-Type field's value, adding to bs every
-// boundary parameter's value, and gives back how many bs holds.
-func (p *params) read(line []byte, bs *[MaxMIMEParts][]byte, n int, seen func([]byte)) (int, error) {
+// boundary parameter's value.
+func (p *params) read(line []byte, bs *boundaries, seen func([]byte)) error {
 	const name = "boundary"
 	for i := 0; i < len(line); {
 		c := line[i]
@@ -149,7 +246,7 @@ func (p *params) read(line []byte, bs *[MaxMIMEParts][]byte, n int, seen func([]
 				p.odd, i = true, i+1
 			case len(line)-i >= len(name) && bytes.EqualFold(line[i:i+len(name)], []byte(name)):
 				if p.odd {
-					return n, ErrMIMETooComplex // white space mime may trim before a boundary
+					return ErrMIMETooComplex // white space mime may trim before a boundary
 				}
 				p.state, i = paramName, i+len(name)
 			default:
@@ -180,7 +277,7 @@ func (p *params) read(line []byte, bs *[MaxMIMEParts][]byte, n int, seen func([]
 			case c == '=':
 				p.state, i = paramValue, i+1
 			case c == '*' || oddSpace(c):
-				return n, ErrMIMETooComplex // RFC 2231, or white space mime may trim
+				return ErrMIMETooComplex // RFC 2231, or white space mime may trim
 			default:
 				p.state = paramOther // another parameter's name, or no "=": no boundary to the parser
 			}
@@ -193,11 +290,11 @@ func (p *params) read(line []byte, bs *[MaxMIMEParts][]byte, n int, seen func([]
 			if c == '"' {
 				k := bytes.IndexByte(line[i+1:], '"')
 				if k < 0 {
-					return n, ErrMIMETooComplex // a quoted boundary a fold breaks
+					return ErrMIMETooComplex // a quoted boundary a fold breaks
 				}
 				value, i = line[i+1:i+1+k], i+2+k
 				if bytes.IndexByte(value, '\\') >= 0 || bytes.Contains(value, []byte("=?")) {
-					return n, ErrMIMETooComplex
+					return ErrMIMETooComplex
 				}
 			} else {
 				k := i
@@ -206,7 +303,7 @@ func (p *params) read(line []byte, bs *[MaxMIMEParts][]byte, n int, seen func([]
 				}
 				switch {
 				case k == i && oddSpace(c):
-					return n, ErrMIMETooComplex // white space mime may trim
+					return ErrMIMETooComplex // white space mime may trim
 				case k == i:
 					p.state = paramOther // no value: no boundary to the parser
 					continue
@@ -214,17 +311,15 @@ func (p *params) read(line []byte, bs *[MaxMIMEParts][]byte, n int, seen func([]
 				value, i = line[i:k], k
 			}
 			p.state = paramOther
-			if n == len(bs) {
-				return n, ErrMIMETooComplex
+			if !bs.add(value) {
+				return ErrMIMETooComplex
 			}
-			bs[n] = value
-			n++
 			if seen != nil {
 				seen(value)
 			}
 		}
 	}
-	return n, nil
+	return nil
 }
 
 // tokenChar is mime's token character (RFC 2045): printable ASCII but the
@@ -233,22 +328,48 @@ func tokenChar(c byte) bool {
 	return c > 0x20 && c < 0x7f && strings.IndexByte(` ()<>@,;:\"/[]?=`, c) < 0
 }
 
-// delimiter says whether line is an opening delimiter of one of bs ("--",
-// the boundary, then only spaces and tabs); a closing one ("--" after the
-// boundary) opens nothing.
-func delimiter(line []byte, bs [][]byte) bool {
-	if len(line) < 2 || line[0] != '-' || line[1] != '-' {
+// boundaries are the boundaries collected, found by their hash: a message may
+// declare MaxMIMEParts of them and hold millions of lines that start with
+// "--", and comparing each line with each boundary took 16 seconds of one.
+// The seed is of one scan, so no message can be written to make them collide.
+// A boundary is kept without the spaces and tabs at its end, as a line is
+// compared.
+type boundaries struct {
+	seed  maphash.Seed
+	n     int
+	value [MaxMIMEParts][]byte
+	next  [MaxMIMEParts]int // the next of the same slot, counted from 1; 0 ends
+	first [1024]int         // the slots, the same way
+}
+
+// slot is where a boundary with this value is found.
+func (bs *boundaries) slot(value []byte) *int {
+	return &bs.first[maphash.Bytes(bs.seed, value)%uint64(len(bs.first))]
+}
+
+// add keeps a boundary, or says there is no room for it.
+func (bs *boundaries) add(value []byte) bool {
+	if bs.n == len(bs.value) {
 		return false
 	}
-	for _, b := range bs {
-		if !bytes.HasPrefix(line[2:], b) {
-			continue
-		}
-		rest := line[2+len(b):]
-		if bytes.HasPrefix(rest, []byte("--")) {
-			continue // a closing delimiter
-		}
-		if len(bytes.Trim(rest, " \t")) == 0 {
+	value = bytes.TrimRight(value, " \t")
+	slot := bs.slot(value)
+	bs.value[bs.n], bs.next[bs.n] = value, *slot
+	bs.n++
+	*slot = bs.n
+	return true
+}
+
+// delimiter says whether line is an opening delimiter of one of them ("--",
+// the boundary, then only spaces and tabs); a closing one ("--" after the
+// boundary) opens nothing.
+func (bs *boundaries) delimiter(line []byte) bool {
+	if bs.n == 0 || len(line) < 2 || line[0] != '-' || line[1] != '-' {
+		return false
+	}
+	value := bytes.TrimRight(line[2:], " \t")
+	for i := *bs.slot(value); i != 0; i = bs.next[i-1] {
+		if bytes.Equal(value, bs.value[i-1]) {
 			return true
 		}
 	}

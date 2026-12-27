@@ -40,6 +40,23 @@ func (st *step) discover(everyStep bool) error {
 }
 
 // folderOf finds a folder of sync.folders by its HMAC.
+// settledCount is how many of the folders the sync entry still names this
+// poll's rotation settled: a folder dropped in the poll, counted, ended the
+// rotation before a folder still to visit (found by the simulation on fresh
+// seeds, IMAP 17378: the inbox was not read in that poll, and its message
+// waited; Graph's rotation the same, the sixth review's U7).
+func (st *step) settledCount() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	n := 0
+	for _, f := range st.sync.Folders {
+		if st.ps.settled[f.Folder] {
+			n++
+		}
+	}
+	return n
+}
+
 func (st *step) folderOf(h string) (int, bool) {
 	for i, f := range st.sync.Folders {
 		if f.Folder == h {
@@ -50,7 +67,8 @@ func (st *step) folderOf(h string) (int, bool) {
 }
 
 // reconcileFolders brings sync.folders up to this step's discovery:
-// folders new to it added (only baselined, never a loss); a folder's class
+// folders new to it added (only baselined, never a loss), and those gone
+// from it that never had a cursor dropped; a folder's class
 // followed; a fold# without its cursor given it, or deleted when a
 // complete discovery no longer lists the folder; a cursor whose fold# is
 // gone is a lost checkpoint, which resets. It answers the HMACs of
@@ -67,6 +85,31 @@ func (st *step) reconcileFolders() (toBaseline []providers.Folder, lost bool, er
 	if s.PartialFolders != !l.Complete {
 		s.PartialFolders = !l.Complete
 		st.dirty = true
+	}
+	if l.Complete || len(s.Folders) >= providers.MaxFolders {
+		// A folder that never got a cursor (an excluded one) and that
+		// discovery no longer lists leaves the list before the new ones
+		// enter it: nothing else retires it, and in a long-lived mailbox
+		// the deleted ones filled MaxFolders, so a new included folder was
+		// refused for good (the thirteenth review, R13.1). The row holds
+		// nothing: listed again, the folder is a new one, as any folder
+		// without a cursor; so an incomplete discovery (a folder too deep,
+		// for ever) drops them too, only once their room is needed, since
+		// what it lists may change from one to the next. One with a cursor
+		// is retired by its own read (markGoneFolders, imapMissing).
+		kept := make([]FolderState, 0, len(s.Folders))
+		for _, f := range s.Folders {
+			if _, listed := byHMAC[f.Folder]; listed || f.Cursor {
+				kept = append(kept, f)
+			}
+		}
+		if len(kept) < len(s.Folders) {
+			s.Folders = kept
+			if s.NextFolder > len(kept) {
+				s.NextFolder = 0
+			}
+			st.dirty = true
+		}
 	}
 	for _, f := range l.Folders {
 		h := st.folderHMAC(f.ID)
@@ -161,10 +204,22 @@ func (st *step) baseline(folders []providers.Folder) error {
 			if err != nil {
 				return err
 			}
+			st.mu.Lock()
+			resyncing := st.sync.Resync != nil
+			st.mu.Unlock()
+			if st.kind == contracts.MailboxIMAP && resyncing {
+				// Baselined by the resync a lost checkpoint started: a
+				// reset's cursor (G4), whose enumeration admits as a
+				// reset's does and lets an old epoch's copy go (H1).
+				c.Reset = true
+			}
 			fe.c = c
 			if err := st.writeFold(fe); err != nil {
 				if errors.Is(err, store.ErrExists) || errors.Is(err, store.ErrConflict) {
+					st.foldMu.Lock()
 					delete(st.folds, h)
+					st.ps.forgetFold(h)
+					st.foldMu.Unlock()
 					continue
 				}
 				return err
@@ -193,10 +248,12 @@ func (st *step) firstCursor(f providers.Folder) (*FolderCursor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &FolderCursor{
+	c := &FolderCursor{
 		V: 1, Name: f.ID, UIDValidity: base.UIDValidity, BaselineUIDNext: base.UIDNext, UIDNext: base.UIDNext,
 		HighestModSeq: base.ModSeq, BackfillDone: base.UIDNext <= 1,
-	}, nil
+		EnumBegan: st.e.now(), EnumRetention: st.box.RetentionDays,
+	}
+	return c, nil
 }
 
 // cursored is the folders of sync.folders with a cursor, in their order.

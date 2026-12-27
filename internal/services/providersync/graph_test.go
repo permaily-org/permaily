@@ -506,9 +506,18 @@ func TestT143GraphBackdatedInTheFirstRound(t *testing.T) {
 	if w.stored(a, id, old) {
 		t.Fatal("a backdated message of the first round was admitted")
 	}
-	live := w.fake.Add(t, providerstest.Message(2), w.clock.Now().AddDate(-1, 0, 0))
+	// After the first round a delta item is added or only changed, Graph
+	// does not say which: one no claim holds is judged by its date as in
+	// the first round, so a year-old message added later is not copied
+	// either (the eighth round's 49293 ruling; a cost the ADR states).
+	later := w.fake.Add(t, providerstest.Message(2), w.clock.Now().AddDate(-1, 0, 0))
 	w.settle(a, id, 2)
-	if !w.stored(a, id, live) {
-		t.Fatal("a delta change after the first round was not stored as live")
+	if w.stored(a, id, later) {
+		t.Fatal("a delta item of a message older than the window was copied")
+	}
+	recent := w.fake.Add(t, providerstest.Message(3), w.clock.Now())
+	w.settle(a, id, 2)
+	if !w.stored(a, id, recent) {
+		t.Fatal("new mail after the first round was not copied")
 	}
 }
