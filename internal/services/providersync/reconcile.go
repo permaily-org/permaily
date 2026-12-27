@@ -29,6 +29,9 @@ func (st *step) reconcile() (bool, error) {
 	if r == nil || !st.mayStart() {
 		return false, nil
 	}
+	// From here on it has checked claims: a folder this step finds gone
+	// later is not paid by it (R17.1).
+	st.begun = false
 	page, err := st.imp().List(st.ctx, st.box, "", after, ReconcilePage)
 	if err != nil {
 		return false, err

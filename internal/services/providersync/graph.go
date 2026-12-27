@@ -391,10 +391,13 @@ func (st *step) markGoneFolders() error {
 				unpaid = append(unpaid, fe)
 			}
 		case running != "" && st.begun:
-			// A reconciliation this step began (a reset's debt) checks
-			// every claim after this read: it pays the mark, which is not
-			// started again (found by the slow lives, Outlook 458: each
-			// restarted the other's every poll, and none ever ended).
+			// A reconciliation this step began (a reset's debt) and has not
+			// taken a turn of checks every claim after this read: it pays
+			// the mark, which is not started again (found by the slow
+			// lives, Outlook 458: each restarted the other's every poll,
+			// and none ever ended). One that took its turn before this
+			// read may have checked the folder's copies while they were
+			// there: another starts (R17.1).
 			fe.c.Role, fe.c.GoneIn, fe.c.OwedAt = roleGone, running, st.e.now()
 			if err := st.writeFold(fe); err != nil {
 				return err
@@ -408,7 +411,7 @@ func (st *step) markGoneFolders() error {
 		}
 	}
 	if !started && len(unpaid) > 0 && running != "" && st.begun {
-		// Begun by this step, after these marks were read: it pays them.
+		// Begun by this step, no claim checked yet: it pays them.
 		return st.nameDebts(unpaid, running, began)
 	}
 	if started || len(unpaid) > 0 {

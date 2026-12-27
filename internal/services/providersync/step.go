@@ -62,8 +62,9 @@ type step struct {
 	folds map[string]*foldEntry
 	// tokenAt: when the access token this step reads with was refreshed.
 	tokenAt time.Time
-	// begun: this step began a reconciliation, which checks every claim
-	// after this step's reads: one more owed now is paid by it.
+	// begun: this step began a reconciliation that has checked no claim
+	// yet, so it checks every one after whatever the step has read so far
+	// (a folder gone, read before it, is paid by it).
 	begun bool
 	// handoffs are away# entries this step wrote that it deletes once its
 	// end sync write has succeeded (L1).
