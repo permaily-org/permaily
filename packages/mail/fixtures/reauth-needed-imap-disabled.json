@@ -1,0 +1,33 @@
+{
+  "name": "reauth-needed-imap-disabled",
+  "to": "ada@example.com",
+  "subject": "Permaily can't read one of your mailboxes",
+  "blocks": [
+    {
+      "kind": "lead",
+      "text": "Permaily can no longer read an IMAP mailbox in your account."
+    },
+    {
+      "kind": "facts",
+      "facts": [
+        {
+          "label": "When",
+          "value": "12 November 2026, 09:30 UTC",
+          "machine": true
+        },
+        {
+          "label": "Mailbox",
+          "value": "IMAP"
+        }
+      ]
+    },
+    {
+      "kind": "paragraph",
+      "text": "The provider says IMAP is turned off for this account. Turn IMAP access on in its settings, then sign in at app.permaily.com, open Mailboxes and connect it again. What Permaily already copied stays."
+    },
+    {
+      "kind": "note",
+      "text": "Until then, Permaily doesn't copy new mail from it."
+    }
+  ]
+}

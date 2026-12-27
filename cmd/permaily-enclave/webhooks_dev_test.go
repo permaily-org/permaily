@@ -276,7 +276,16 @@ func webhooksEndToEnd(t *testing.T, w e2eWorld) []string {
 	if set.code != 200 || err != nil || len(keys) != 1 {
 		t.Fatalf("the key set: %d %s", set.code, set.body)
 	}
-	rcv.vendor.Store(&webhooktest.Vendor{Keys: []ed25519.PublicKey{keys[webhook.KeyID]}, Endpoint: sub, Audience: e2eHookURL, Now: devClock})
+	// It answers a scheduled notice two seconds after taking it, as a slow
+	// vendor may (within webhook.AttemptTimeout): the queue writes down
+	// that a notice was taken once the answer comes, and the parts below
+	// move the clock only after that (written).
+	slow := func(n contracts.WebhookNotice) {
+		if n.Type == contracts.NoticeScheduleDue {
+			time.Sleep(2 * time.Second)
+		}
+	}
+	rcv.vendor.Store(&webhooktest.Vendor{Keys: []ed25519.PublicKey{keys[webhook.KeyID]}, Endpoint: sub, Audience: e2eHookURL, Now: devClock, Taking: slow})
 	taken := func() []contracts.WebhookNotice { return rcv.taken() }
 	noticeIDs := func() {
 		for _, n := range taken() {
@@ -288,6 +297,23 @@ func webhooksEndToEnd(t *testing.T, w e2eWorld) []string {
 		var p contracts.ReceiptsPage
 		decode(w.call(cleo, 0, "GET", "/api/v1/receipts?limit=100", ""), 200, &p)
 		return len(p.Links)
+	}
+	// written waits until the queue has written down that n was taken: the
+	// last taken time on Cleo's page, which the pacing (MinInterval) counts
+	// from. The worker reads it from the clock once the call returns, after
+	// the receiver took the notice, so a test that moves the clock as soon
+	// as it sees the notice could move it before that read, and the next
+	// notice would wait a minute from the moved instant: forever while the
+	// clock is held.
+	written := func(n contracts.WebhookNotice) {
+		t.Helper()
+		if !pollFor(webhookWait, func() bool {
+			var cl contracts.ConnectionList
+			decode(w.call(cleo, 0, "GET", "/api/v1/connections", ""), 200, &cl)
+			return len(cl.Connections) == 1 && cl.Connections[0].Webhook != nil && !cl.Connections[0].Webhook.LastSentAt.Before(n.CreatedAt)
+		}) {
+			t.Fatalf("the queue did not write down the notice taken: %+v", n)
+		}
 	}
 	search := func(enclave int) []string {
 		t.Helper()
@@ -326,6 +352,7 @@ func webhooksEndToEnd(t *testing.T, w e2eWorld) []string {
 
 	// A sign-in code arrives, a minute later: the default rule holds it,
 	// and no notice is made.
+	written(first)
 	devAhead.Add(int64(webhook.MinInterval + time.Second))
 	mail("Your verification code", "Your verification code is 482913 ibis-41a0.")
 	if pollFor(webhookPasses, func() bool { return len(taken()) != 1 }) {
@@ -344,11 +371,14 @@ func webhooksEndToEnd(t *testing.T, w e2eWorld) []string {
 		t.Fatalf("the scheduled notice: %+v (made at %s)", scheduled, conns.Connections[0].MadeAt)
 	}
 	noticeIDs()
+	written(scheduled)
 
 	// K59b: the receiver fails, and a message arrives; its notice is
 	// called and fails. The clock of dev mode stands still until the
 	// rule's part ends: the retry, a minute after the failure, comes when
 	// the test moves the clock past it, never because the test ran slowly.
+	// The scheduled notice was written down as taken before the clock
+	// stopped, so a minute after it is passed here.
 	ctx := context.Background()
 	devHold()
 	t.Cleanup(devRelease)

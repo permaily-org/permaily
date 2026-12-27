@@ -27,6 +27,7 @@ import (
 	"github.com/permaily-org/permaily/internal/decide/decidetest"
 	"github.com/permaily-org/permaily/internal/domain"
 	"github.com/permaily-org/permaily/internal/enclave"
+	"github.com/permaily-org/permaily/internal/httpapi"
 	"github.com/permaily-org/permaily/internal/idp"
 	"github.com/permaily-org/permaily/internal/idp/idptest"
 	"github.com/permaily-org/permaily/internal/inbox"
@@ -34,11 +35,14 @@ import (
 	"github.com/permaily-org/permaily/internal/msgauth"
 	"github.com/permaily-org/permaily/internal/nsm"
 	"github.com/permaily-org/permaily/internal/nsm/fakensm"
+	"github.com/permaily-org/permaily/internal/providers/egress"
+	"github.com/permaily-org/permaily/internal/providers/imap"
 	"github.com/permaily-org/permaily/internal/query"
 	"github.com/permaily-org/permaily/internal/router"
 	"github.com/permaily-org/permaily/internal/services/accounts"
 	"github.com/permaily-org/permaily/internal/services/decisions"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/providersync"
 	"github.com/permaily-org/permaily/internal/services/receipts"
 	"github.com/permaily-org/permaily/internal/store"
 	"github.com/permaily-org/permaily/internal/tlsacme"
@@ -98,6 +102,41 @@ type platform struct {
 	// records are the Anchored of each kind of record, by kind, for the
 	// test that no name is read through two (dev mode only).
 	records map[string]*store.Anchored
+	// providers is reading mail from providers (ADR 0042), composed as in
+	// the enclave over dev mode's provider egress (devMailProviders).
+	providers *composedProviders
+	// stop ends this enclave as SIGTERM ends the image (devStoppable).
+	stop context.CancelFunc
+}
+
+// devNextStop is how run's context reaches the dev enclave it makes: a
+// test ends one enclave of several in the same process (p.stop), as a
+// release ends the instance before it.
+var devNextStop atomic.Pointer[context.CancelFunc]
+
+// devStoppable is run's context in dev mode: ctx, with a stop the next
+// platform made keeps. Enclaves are started one after the other.
+func devStoppable(ctx context.Context) context.Context {
+	ctx, cancel := context.WithCancel(ctx)
+	devNextStop.Store(&cancel)
+	return ctx
+}
+
+// devMailDown, while a test sets it, makes dev mode's outbox refuse every
+// message, as a mail system that is down does.
+var devMailDown atomic.Bool
+
+var errDevMailDown = errors.New("dev mode: the mail system is down")
+
+// devMailer is accounts' Mailer in dev mode: the outbox, unless
+// devMailDown.
+type devMailer struct{ *accounts.Outbox }
+
+func (m devMailer) Send(ctx context.Context, mail accounts.Mail) error {
+	if devMailDown.Load() {
+		return errDevMailDown
+	}
+	return m.Outbox.Send(ctx, mail)
 }
 
 // devAhead is how far the clock of dev mode runs ahead of the real one, in
@@ -242,6 +281,59 @@ func devWebhookSender(d devConfig) webhook.Sender {
 	return send.New(func(ctx context.Context, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", target.addr)
 	}, target.roots, devClock)
+}
+
+// devMailProviders, when a test sets it, is dev mode's provider egress: the
+// dial of a played CONNECT proxy and the roots of its played providers,
+// where the ID tokens' keys are read, and DKIM's lookup. Without it dev
+// mode's provider egress dials nothing: no real provider is ever reached
+// from dev mode.
+var devMailProviders atomic.Pointer[devMailProvider]
+
+type devMailProvider struct {
+	dial                      egress.Dial
+	roots                     *x509.CertPool
+	googleKeys, microsoftKeys string
+	lookup                    msgauth.LookupTXT
+	// imapHosts are a test's played IMAP hosts, under names of the closed
+	// list; nil offers the image's (none verified yet).
+	imapHosts []imap.Host
+	// clock, when a test sets it, is the engine's clock instead of
+	// devSyncClock.
+	clock providersync.Clock
+}
+
+func (m *devMailProvider) syncClock() providersync.Clock {
+	if m.clock != nil {
+		return m.clock
+	}
+	return devSyncClock{}
+}
+
+// devSyncClock is the provider engine's clock in dev mode: dev mode's time
+// (devClock, which a test may move ahead), with timers and waits that run
+// on the machine's.
+type devSyncClock struct{}
+
+func (devSyncClock) Now() time.Time { return devClock() }
+
+func (devSyncClock) AfterFunc(d time.Duration, f func()) func() bool {
+	return providersync.SystemClock{}.AfterFunc(d, f)
+}
+
+func (devSyncClock) Sleep(ctx context.Context, d time.Duration) error {
+	return providersync.SystemClock{}.Sleep(ctx, d)
+}
+
+// errNoProvider is every dial of dev mode's provider egress with no played
+// provider.
+var errNoProvider = errors.New("dev mode reaches no mail provider")
+
+func (m *devMailProvider) dialer() egress.Dial {
+	if m.dial != nil {
+		return m.dial
+	}
+	return func(context.Context) (net.Conn, error) { return nil, errNoProvider }
 }
 
 // errNoVendor is every fetch of dev mode with no played vendor.
@@ -419,7 +511,7 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 	if p.accounts, err = accounts.New(accounts.Config{
 		// As in the enclave: only the newest version of an account's record is kept.
 		Records: accountRecords, Entries: mem, Notices: p.notices.svc,
-		Keys: local, Mailer: outbox, AppURL: appURL, SuperAdmin: cfg.superAdmin, Log: log, Now: devClock, Terms: devTermsVersion,
+		Keys: local, Mailer: devMailer{outbox}, AppURL: appURL, SuperAdmin: cfg.superAdmin, Log: log, Now: devClock, Terms: devTermsVersion,
 		Providers: &idp.Client{HTTP: &http.Client{}, RedirectURL: appURL + providerCallback, Now: devClock, Endpoints: providers.Endpoints()},
 	}); err != nil {
 		return nil, err
@@ -459,16 +551,45 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 	}); err != nil {
 		return nil, err
 	}
-	if p.mailboxes, err = mailboxes.New(mailboxes.Config{
-		Records: mailboxRecords,
-		Storage: mem, Keys: local, Accounts: p.accounts, Notifier: p.accounts, Domain: hosts.Inbox, Log: log, Now: devClock,
-		Auth:     msgauth.DKIM(net.DefaultResolver.LookupTXT),
-		Arrivals: p.webhooks.svc,
+	// Reading mail from providers, as in the enclave: the provider egress
+	// over dev mode's dial, which reaches a test's played providers and
+	// nothing else (devMailProviders), with the image's policy.
+	mp := devMailProviders.Load()
+	if mp == nil {
+		mp = &devMailProvider{}
+	}
+	lookup := net.DefaultResolver.LookupTXT
+	if mp.lookup != nil {
+		lookup = mp.lookup
+	}
+	if p.providers, err = composeProviders(providersParts{
+		cfg: cfg.providers, image: imageOf(cfg), dial: mp.dialer(), roots: mp.roots,
+		apps: p.accounts, entries: mem, keys: local, redirect: appURL + httpapi.MailConnectCallback,
+		lookup: lookup, googleKeys: mp.googleKeys, microsoftKeys: mp.microsoftKeys, imapHosts: mp.imapHosts, clock: mp.syncClock(),
+		log: log, now: devClock,
 	}); err != nil {
 		return nil, err
 	}
-	p.accounts.SetMailboxes(p.mailboxes)
+	mc := mailboxes.Config{
+		Records: mailboxRecords,
+		Storage: mem, Keys: local, Accounts: p.accounts, Notifier: p.accounts, Domain: hosts.Inbox, Log: log, Now: devClock,
+		Auth:     msgauth.DKIM(lookup),
+		Arrivals: p.webhooks.svc,
+	}
+	p.providers.mailboxes(&mc)
+	if p.mailboxes, err = mailboxes.New(mc); err != nil {
+		return nil, err
+	}
 	p.reader = inbox.NewReader(mem)
+	if err := p.providers.plug(p.mailboxes, p.reader, mem, local, p.notices.svc); err != nil {
+		return nil, err
+	}
+	if p.providers.sync != nil {
+		// The queue checks a broken grant's notice with the engine before it
+		// is sent (ADR 0042, "Notices by mail").
+		p.notices.checkBy(p.providers.sync.NoticeCurrent)
+	}
+	p.accounts.SetMailboxes(p.mailboxes)
 	p.matcher = inbox.NewMatcher(mem, query.Eval)
 	// The model, as in the enclave: its records strict in one Anchored of
 	// their own, its alarms in the outbox. No key is set: the operator gives
@@ -510,6 +631,9 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 	p.records = map[string]*store.Anchored{
 		"accounts": accountRecords, "mailboxes": mailboxRecords, "model": modelRecords, "connections": p.connectionRecords, "receipts": chainRecords,
 		"rules": rulesRecords,
+	}
+	if stop := devNextStop.Swap(nil); stop != nil {
+		p.stop = *stop
 	}
 	devPlatforms.add(p)
 	port := cfg.smtpPort

@@ -208,6 +208,10 @@ var contractCases = []contractCase{
 			{mailboxes.Standing{Closing: true}, mailboxes.AccessDeleteMessages, contracts.ErrAccountClosing},
 			{mailboxes.Standing{Closing: true}, mailboxes.AccessSearch, contracts.ErrTermsChanged},
 			{mailboxes.Standing{Closing: true}, mailboxes.AccessDownload, nil},
+			// ADR 0042: AccessModel has AccessSearch's row.
+			{mailboxes.Standing{TermsAgreed: true}, mailboxes.AccessModel, nil},
+			{mailboxes.Standing{Closing: true, TermsAgreed: true}, mailboxes.AccessModel, nil},
+			{mailboxes.Standing{}, mailboxes.AccessModel, contracts.ErrTermsChanged},
 		} {
 			s.Accounts.Set(me.Account, c.standing)
 			b, err := s.Service.Open(ctx, me, m.ID, c.access)

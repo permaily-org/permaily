@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("* OK [CAPABILITY (v N R\rv\r\nK [v\r\n")

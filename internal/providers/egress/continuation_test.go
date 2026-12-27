@@ -46,6 +46,15 @@ func TestT140ContinuationsAreBoundToTheirCursor(t *testing.T) {
 			"https://graph.microsoft.com/v1.0/me/mailFolders/AAMkAGI2THVSAAA=/childFolders?$skiptoken=a"},
 		{"https://graph.microsoft.com/v1.0/me/mailFolders?$skiptoken=a", top,
 			"https://graph.microsoft.com/v1.0/me/mailFolders?$skiptoken=a"},
+		// Microsoft's lowercase spelling of a delta's links, as its own
+		// examples show them, rebuilt in the canonical one (amended
+		// 2026-12-24, pull request 5).
+		{"https://graph.microsoft.com/v1.0/me/mailfolders('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=GwcBoTmPuoTQWfcsAbkYM", delta,
+			"https://graph.microsoft.com/v1.0/me/mailFolders('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=GwcBoTmPuoTQWfcsAbkYM"},
+		{"https://graph.microsoft.com/v1.0/me/mailfolders('AAMkAGI2THVSAAA=')/messages/delta?$deltatoken=GwcBoTmPuoGNlgXgF1nyUNMXY&$select=id,receivedDateTime,parentFolderId", selected,
+			"https://graph.microsoft.com/v1.0/me/mailFolders('AAMkAGI2THVSAAA=')/messages/delta?$deltatoken=GwcBoTmPuoGNlgXgF1nyUNMXY&$select=id,receivedDateTime,parentFolderId"},
+		{"https://graph.microsoft.com/v1.0/me/mailfolders/AAMkAGI2THVSAAA=/messages/delta?$skiptoken=a", delta,
+			"https://graph.microsoft.com/v1.0/me/mailFolders/AAMkAGI2THVSAAA=/messages/delta?$skiptoken=a"},
 		// Folder listings paged as Microsoft documents (amended 2026-12-24).
 		{"https://graph.microsoft.com/v1.0/me/mailFolders?%24skip=10", top,
 			"https://graph.microsoft.com/v1.0/me/mailFolders?%24skip=10"},
@@ -86,6 +95,19 @@ func TestT140ContinuationsAreBoundToTheirCursor(t *testing.T) {
 		{"https://graph.microsoft.com/v1.0/me/mailFolders('aamkagi2thvsaaa=')/messages/delta?$skiptoken=a", delta},
 		{"https://graph.microsoft.com/v1.0/me/mailFolders/AAMkOTHER/childFolders?$skiptoken=a", children},
 		{"https://graph.microsoft.com/v1.0/me/mailFolders('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=a", Cursor{Listing: MessagesDelta, Folder: "AAMkOTHER"}},
+		// The lowercase spelling bound no less: another folder, another
+		// user, an extra parameter; and only a delta's, never a listing's;
+		// any other spelling refused.
+		{"https://graph.microsoft.com/v1.0/me/mailfolders('AAMkOTHER')/messages/delta?$skiptoken=a", delta},
+		{"https://graph.microsoft.com/v1.0/me/mailfolders/AAMkOTHER/messages/delta?$skiptoken=a", delta},
+		{"https://graph.microsoft.com/v1.0/users/someone/mailfolders('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=a", delta},
+		{"https://graph.microsoft.com/v1.0/me/mailfolders('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=a&$top=10", delta},
+		{"https://graph.microsoft.com/v1.0/me/mailfolders?$skiptoken=a", top},
+		{"https://graph.microsoft.com/v1.0/me/mailfolders/AAMkAGI2THVSAAA=/childFolders?$skiptoken=a", children},
+		{"https://graph.microsoft.com/v1.0/me/MailFolders('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=a", delta},
+		{"https://graph.microsoft.com/v1.0/me/MAILFOLDERS('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=a", delta},
+		{"https://graph.microsoft.com/v1.0/me/mailfolders('AAMkAGI2THVSAAA=')/Messages/Delta?$skiptoken=a", delta},
+		{"https://graph.microsoft.com/v1.0/me/mailfoldersX('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=a", delta},
 		// Another user, another version, another operation.
 		{"https://graph.microsoft.com/v1.0/users/someone@example.com/mailFolders('AAMkAGI2THVSAAA=')/messages/delta?$skiptoken=a", delta},
 		{"https://graph.microsoft.com/v1.0/users/AAMk/mailFolders/AAMkAGI2THVSAAA=/messages/delta?$skiptoken=a", delta},
@@ -178,7 +200,7 @@ func TestT140ContinuationsAreBoundToTheirCursor(t *testing.T) {
 			t.Errorf("%s for %+v: %v, %v", c.link, c.cursor, u, err)
 		}
 	}
-	if n := len(w.site("graph.microsoft.com").got()); n != 13 {
-		t.Fatalf("the site got %d requests, want the 13 bound ones", n)
+	if n := len(w.site("graph.microsoft.com").got()); n != 16 {
+		t.Fatalf("the site got %d requests, want the 16 bound ones", n)
 	}
 }

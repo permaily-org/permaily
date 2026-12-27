@@ -289,11 +289,7 @@ func adminMail(to, app string, moment time.Time, made bool) Mail {
 // The notices about mailboxes (ADR 0026, "Notices by mail"), which the
 // mailboxes service asks for (mailboxes.Notifier). None names the mailbox:
 // no address, label, code, link or identifier; the fact is when.
-var mailboxNotices = map[mailboxes.NoticeKind]struct {
-	subject, lead, paragraph string
-	// note is the small print, given the app's host.
-	note func(app string) string
-}{
+var mailboxNotices = map[mailboxes.NoticeKind]mailboxNotice{
 	mailboxes.NoticeAdded: {
 		subject:   "A mailbox was added to your Permaily account",
 		lead:      "A mailbox was added to your Permaily account.",
@@ -318,6 +314,19 @@ var mailboxNotices = map[mailboxes.NoticeKind]struct {
 			return "If this wasn't you, sign in at " + app + ", sign out the devices you don't know, and write to " + supportAddress + "."
 		},
 	},
+	// A provider mailbox's (ADR 0042, "Notices by mail", T205): the kind
+	// in fixed words, never an address; disconnected, where to remove
+	// Permaily's access at the provider, which Permaily does not do, and
+	// for Microsoft that a password change does not remove it.
+	mailboxes.NoticeAddedGmail:   providerAdded("A Gmail"),
+	mailboxes.NoticeAddedOutlook: providerAdded("An Outlook"),
+	mailboxes.NoticeAddedIMAP:    providerAdded("An IMAP"),
+	mailboxes.NoticeDisconnectedGmail: providerDisconnected("A Gmail",
+		"Permaily deleted its access. To remove Permaily from your Google account too, open myaccount.google.com/permissions."),
+	mailboxes.NoticeDisconnectedOutlook: providerDisconnected("An Outlook",
+		"Permaily deleted its access. To remove Permaily from your Microsoft account too, open account.live.com/consent/Manage, or myapps.microsoft.com for a work or school account. Changing your Microsoft password doesn't remove it."),
+	mailboxes.NoticeDisconnectedIMAP: providerDisconnected("An IMAP",
+		"Permaily deleted its access. To remove it at your provider too, delete the app password you made for Permaily there."),
 	mailboxes.NoticePaused: {
 		subject:   "Permaily paused one of your mailboxes",
 		lead:      "Permaily paused one of your mailboxes.",
@@ -329,6 +338,37 @@ var mailboxNotices = map[mailboxes.NoticeKind]struct {
 		lead:    "Permaily resumed one of your mailboxes. It accepts mail again.",
 		note:    func(string) string { return "To ask why it was paused, write to " + supportAddress + "." },
 	},
+}
+
+type mailboxNotice = struct {
+	subject, lead, paragraph string
+	note                     func(app string) string
+}
+
+// providerAdded is the notice that a mailbox read from a provider was
+// added; a is the kind with its article ("A Gmail").
+func providerAdded(a string) mailboxNotice {
+	return mailboxNotice{
+		subject:   a + " mailbox was added to your Permaily account",
+		lead:      a + " mailbox was added to your Permaily account.",
+		paragraph: "Permaily copies its mail every five minutes, read-only: it never changes, moves or sends anything there.",
+		note: func(app string) string {
+			return "If this wasn't you, sign in at " + app + ", disconnect it, and write to " + supportAddress + "."
+		},
+	}
+}
+
+// providerDisconnected is the notice that such a mailbox was disconnected,
+// with where to remove Permaily's access at the provider.
+func providerDisconnected(a, where string) mailboxNotice {
+	return mailboxNotice{
+		subject:   a + " mailbox was disconnected from your Permaily account",
+		lead:      a + " mailbox was disconnected from your Permaily account. Its copies are being deleted.",
+		paragraph: where,
+		note: func(app string) string {
+			return "If this wasn't you, sign in at " + app + ", sign out the devices you don't know, and write to " + supportAddress + "."
+		},
+	}
 }
 
 // mailboxMail writes a notice about a mailbox, of a kind there is one of.

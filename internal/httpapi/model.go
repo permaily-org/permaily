@@ -105,7 +105,7 @@ const maxModelKeyBody = 8 << 10
 // nothing, for a test) and logged by the service by its kind alone. Nothing here logs the key, the body or the
 // words of an error: a failure of the service is logged as a fixed line.
 func ModelKey(svc ModelKeyService, counter ModelKeyCounter, log *slog.Logger) http.Handler {
-	mux := http.NewServeMux()
+	mux := NewHostMux("api")
 	const path = "/v1/admin/model-key"
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 		out, err := svc.Key(r.Context())

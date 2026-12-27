@@ -77,3 +77,10 @@ condition = "AND"
 paths = ['''^internal/services/receipts/notices_test\.go$''']
 regexTarget = "line"
 regexes = ['''^\s*if e\.Partition == CataloguePartition && strings\.HasPrefix\(e\.Key, CatalogueKeyPrefix\+"0000000000000002@"\) \{\s*$''']
+
+[[allowlists]]
+description = "Microsoft Graph's adapter's tests (ADR 0042, pull request 5) follow the $deltatoken of the example links on Microsoft's public delta query page (learn.microsoft.com/graph/delta-query-messages); it was never anyone's, and the scan reads every commit of the branch"
+condition = "AND"
+paths = ['''^internal/providers/graph/links_test\.go$''']
+regexTarget = "match"
+regexes = ['''^deltatoken=P4lmXpj_37r--Jgi8"$''']

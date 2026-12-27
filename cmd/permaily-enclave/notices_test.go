@@ -23,6 +23,7 @@ import (
 	"github.com/permaily-org/permaily/internal/services/accounts"
 	"github.com/permaily-org/permaily/internal/services/notices"
 	"github.com/permaily-org/permaily/internal/services/notices/noticestest"
+	"github.com/permaily-org/permaily/internal/services/providersync"
 	"github.com/permaily-org/permaily/internal/sesmail"
 	"github.com/permaily-org/permaily/internal/store"
 )
@@ -431,5 +432,59 @@ func TestNoticesStopThatDoesNotDrainSaysSo(t *testing.T) {
 	defer mu.Unlock()
 	if !strings.Contains(logs.String(), `"kind":"notices"`) {
 		t.Fatalf("the log does not say the stop did not drain: %s", logs.String())
+	}
+}
+
+// A broken grant's notice queued by an open image, read by a dormant one
+// after a rollback (the code review of #314, 1): with no engine to check
+// it, the queue neither sends nor refuses it. Each attempt fails and is
+// tried again later, so the notice waits within its own day; once an
+// engine's check is given, the next attempt sends it, once. Past its day it
+// is dropped, never sent unchecked.
+func TestABrokenGrantsNoticeWaitsForAnEngine(t *testing.T) {
+	w := newNoticesWorld(t)
+	ctx := context.Background()
+	id := w.signUp(t, "dana@example.org")
+	const told = "Permaily can't read one of your mailboxes"
+	mailbox := "mbx_" + strings.Repeat("a", 26)
+	brk := strings.Repeat("0f", 16)
+	at := w.clock.now()
+	failed, sent := w.queue.status().Failed, w.queue.status().Sent
+	if err := w.queue.svc.Enqueue(ctx, providersync.ReauthNotice(id, mailbox, contracts.MailboxGmail, brk, "invalid_grant", at)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first attempt to fail", func() bool { return w.queue.status().Failed > failed })
+	for range 4 {
+		w.clock.add(notices.RetryMax)
+		w.drain(t)
+	}
+	if st := w.queue.status(); st.Refused != 0 || st.Skipped != 0 || st.Dropped != 0 || st.Sent != sent || len(w.ses.with(told)) != 0 {
+		t.Fatalf("with no engine: %+v, sent %d", st, len(w.ses.with(told)))
+	}
+	asked := 0
+	w.queue.checkBy(func(_ context.Context, n notices.Notice) (bool, error) {
+		asked++
+		return n.Facts.Mailbox == mailbox && n.Facts.Break == brk, nil
+	})
+	w.watched.add(10 * time.Second)
+	w.drain(t)
+	w.drain(t)
+	if got := w.ses.with(told); len(got) != 1 || asked != 1 || w.queue.status().Refused != 0 {
+		t.Fatalf("once an engine checks it: sent %d, asked %d, %+v", len(got), asked, w.queue.status())
+	}
+
+	// One that waits past its day while dormant is dropped, unsent.
+	w.queue.current.Store(nil)
+	brk = strings.Repeat("1e", 16)
+	at = w.clock.now()
+	if err := w.queue.svc.Enqueue(ctx, providersync.ReauthNotice(id, mailbox, contracts.MailboxGmail, brk, "invalid_grant", at)); err != nil {
+		t.Fatal(err)
+	}
+	for range 26 {
+		w.clock.add(notices.RetryMax)
+		w.drain(t)
+	}
+	if st := w.queue.status(); st.Refused != 0 || st.Dropped != 1 || len(w.ses.with(told)) != 1 {
+		t.Fatalf("past its day: %+v", st)
 	}
 }

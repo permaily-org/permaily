@@ -1,0 +1,2 @@
+go test fuzz v1
+string("* 1 FETCH (UID 15 BODY[] \"\x18}\r\nhello)\r\n")

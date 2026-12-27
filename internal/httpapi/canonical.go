@@ -140,26 +140,84 @@ func cleanPath(p string) string {
 	return c
 }
 
-// AppMux is a ServeMux of the app's host that records every pattern
-// registered on it, so a test can walk every route of the host and check
-// that its own path passes the gate.
+// AppMux is a ServeMux that records every pattern registered on it, so a
+// test can walk every route: NewAppMux's are the app host's, whose patterns
+// are also in RegisteredPatterns; NewHostMux's another host's or an inner
+// mux of one. Every one is in RegisteredMuxes, by the label it was made
+// with.
 type AppMux struct {
 	*http.ServeMux
+	own    *patternSet
+	global bool
+	label  string
 }
 
-// NewAppMux returns an empty AppMux.
-func NewAppMux() *AppMux { return &AppMux{http.NewServeMux()} }
+// patternSet is the patterns one mux registered.
+type patternSet struct {
+	sync.Mutex
+	patterns []string
+}
+
+// NewAppMux returns an empty AppMux of the app's host, labelled "app".
+func NewAppMux() *AppMux { return newMux("app", true) }
+
+// NewHostMux returns an empty mux labelled label: the host it serves ("api",
+// "mcp"), for the outer mux of that host and every inner one mounted on it.
+// What it registers is in its Patterns and in RegisteredMuxes, never among
+// the app host's (RegisteredPatterns). The composition's test of every
+// route over a provider mailbox walks them all (ADR 0042, T116).
+func NewHostMux(label string) *AppMux { return newMux(label, false) }
+
+func newMux(label string, global bool) *AppMux {
+	m := &AppMux{ServeMux: http.NewServeMux(), own: &patternSet{}, global: global, label: label}
+	muxes.Lock()
+	muxes.all = append(muxes.all, m)
+	muxes.Unlock()
+	return m
+}
 
 // Handle registers pattern, and records it.
 func (m *AppMux) Handle(pattern string, h http.Handler) {
-	record(pattern)
+	m.record(pattern)
 	m.ServeMux.Handle(pattern, h)
 }
 
 // HandleFunc registers pattern, and records it.
 func (m *AppMux) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
-	record(pattern)
+	m.record(pattern)
 	m.ServeMux.HandleFunc(pattern, h)
+}
+
+func (m *AppMux) record(pattern string) {
+	if m.global {
+		record(pattern)
+	}
+	m.own.Lock()
+	m.own.patterns = append(m.own.patterns, pattern)
+	m.own.Unlock()
+}
+
+// Patterns are the patterns registered on m itself, in the order they were.
+func (m *AppMux) Patterns() []string {
+	m.own.Lock()
+	defer m.own.Unlock()
+	return append([]string(nil), m.own.patterns...)
+}
+
+// Label is what m was made for: "app", or the host it serves.
+func (m *AppMux) Label() string { return m.label }
+
+var muxes struct {
+	sync.Mutex
+	all []*AppMux
+}
+
+// RegisteredMuxes are every AppMux this process made, outer and inner, in
+// the order they were made.
+func RegisteredMuxes() []*AppMux {
+	muxes.Lock()
+	defer muxes.Unlock()
+	return append([]*AppMux(nil), muxes.all...)
 }
 
 var registered struct {

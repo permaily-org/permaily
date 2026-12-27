@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/emersion/go-message"
@@ -402,10 +403,24 @@ func (r *storeReader) Delete(ctx context.Context, b Box, ids []string) (int, err
 			continue
 		}
 		seen[id] = true
-		if err := r.markGone(ctx, b, id); err != nil {
+		m, err := r.st.Item(ctx, b.MailboxID, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			m = nil
+		case err != nil:
 			return deleted, err
 		}
-		err := r.st.DeleteMessage(ctx, b.MailboxID, id)
+		if m != nil {
+			if meta, err := openMeta(b, m); err == nil && strings.HasPrefix(meta.Claim, KeySeen) && !mirrored(ctx) {
+				if err := r.storedClaim(ctx, b, meta.Claim, id); err != nil {
+					return deleted, err
+				}
+			}
+			if err := r.markGone(ctx, b, id, m); err != nil {
+				return deleted, err
+			}
+		}
+		err = r.st.DeleteMessage(ctx, b.MailboxID, id)
 		switch {
 		case err == nil:
 			deleted++
@@ -439,14 +454,7 @@ func (r *storeReader) Delete(ctx context.Context, b Box, ids []string) (int, err
 // it, or another deletion wrote it) is tried again from the start: the
 // message is deleted only once this deletion's own write succeeded, and
 // after markTries tries the deletion fails.
-func (r *storeReader) markGone(ctx context.Context, b Box, id string) error {
-	m, err := r.st.Item(ctx, b.MailboxID, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+func (r *storeReader) markGone(ctx context.Context, b Box, id string, m *store.Message) error {
 	key := GoneKey(b.MailboxID, id)
 	for range markTries {
 		mark := &store.Entry{Partition: GonePartition, Key: key, Value: goneMark(), ExpiresAt: m.ExpiresAt, UpdatedAt: r.now()}
@@ -469,6 +477,139 @@ func (r *storeReader) markGone(ctx context.Context, b Box, id string) error {
 		return err
 	}
 	return errMarkContended
+}
+
+// Gone implements Reader.
+func (r *storeReader) Gone(ctx context.Context, b Box, id string) (bool, error) {
+	if !isMessageIDShape(id) {
+		return false, contracts.ErrNotFound
+	}
+	_, err := r.st.GetEntry(ctx, GonePartition, GoneKey(b.MailboxID, id))
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	}
+	return false, err
+}
+
+// errClaimUnreadable is a provider claim that does not open under its
+// mailbox's key: nothing can be said of it.
+var errClaimUnreadable = errors.New("inbox: a message's provider claim does not open")
+
+// Mirrored implements Reader.
+func (r *storeReader) Mirrored(ctx context.Context, b Box, id string) (bool, error) {
+	_, meta, err := r.item(ctx, b, id)
+	if err != nil {
+		return false, err
+	}
+	if !strings.HasPrefix(meta.Claim, KeySeenProvider) {
+		return false, nil // forwarded mail, or stored before claims were named
+	}
+	e, err := r.st.GetEntry(ctx, boxPartition(b.MailboxID), meta.Claim)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	s, err := OpenSeen(b, e)
+	if err != nil {
+		return false, errClaimUnreadable
+	}
+	if s.Message != id {
+		return true, nil
+	}
+	switch s.State {
+	case SeenDeleting, SeenGone, SeenExcluded:
+		return true, nil
+	}
+	return false, nil
+}
+
+// storedClaim is a person's delete's first write (ADR 0042, "Storing", G1,
+// and choice 11): the claim that fixed the message (StoredMeta.Claim), when
+// it names this message, is written at the version read before anything is
+// deleted. A provider claim is written Deleted, whatever its state (an
+// importing one stored with it), so no takeover, mirrored deletion or
+// restore at the provider brings the message back while the claim lives; a
+// forwarded claim still importing is written stored. A claim already so,
+// naming another message, or gone, is left as it is. A write that fails
+// because the claim changed in between is tried again as markGone's is; any
+// other failure, an ambiguous answer included, fails the delete before
+// anything is deleted, and its retry reads the claim again.
+func (r *storeReader) storedClaim(ctx context.Context, b Box, key, id string) error {
+	partition := boxPartition(b.MailboxID)
+	provider := strings.HasPrefix(key, KeySeenProvider)
+	for range markTries {
+		e, err := r.st.GetEntry(ctx, partition, key)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		s, err := OpenSeen(b, e)
+		if err != nil || s.Message != id {
+			return nil
+		}
+		now := r.now().UTC()
+		switch {
+		case provider:
+			if s.Deleted {
+				return nil
+			}
+			s.Deleted, s.CheckedIn, s.ReconciledIn = true, "", ""
+			if s.State == SeenImporting {
+				s.State, s.Stored, s.StoredAt, s.ExcludedWhy = SeenStored, true, now, ""
+			}
+		case s.Stored || s.State != "":
+			return nil
+		default:
+			s.Stored, s.StoredAt = true, now
+		}
+		sealed, err := SealSeen(b, key, s)
+		if err != nil {
+			return err
+		}
+		err = r.st.PutEntry(ctx, &store.Entry{Partition: partition, Key: key, Value: sealed, Version: e.Version, ExpiresAt: e.ExpiresAt, UpdatedAt: r.now()})
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+			continue
+		}
+		return err
+	}
+	return errClaimContended
+}
+
+// mirroredKey marks the context of a mirrored deletion's Delete.
+type mirroredKey struct{}
+
+// MirroredDeletion is ctx for the Delete that finishes a mirrored deletion
+// (ADR 0042, "Deletions"; mailboxes' Importer.Finish): the message's claim,
+// whose deleting version its caller holds and writes gone after, is not
+// written, so the provider's deletion is never taken for the person's.
+func MirroredDeletion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mirroredKey{}, true)
+}
+
+func mirrored(ctx context.Context) bool { v, _ := ctx.Value(mirroredKey{}).(bool); return v }
+
+// errClaimContended is a deletion's answer when the message's claim changed
+// markTries times while it was written stored: nothing of it is deleted.
+var errClaimContended = fmt.Errorf("inbox: the claim of a deletion changed %d times while it was written: %w", markTries, store.ErrConflict)
+
+// OriginHistory is StoredMeta.Origin of a provider message admitted from
+// the provider's past (ADR 0042, "Storing"); "live" is the other.
+const OriginHistory = "history"
+
+// History implements Reader.
+func (r *storeReader) History(ctx context.Context, b Box, id string) (bool, error) {
+	_, meta, err := r.item(ctx, b, id)
+	if err != nil {
+		return false, err
+	}
+	return meta.Origin == OriginHistory, nil
 }
 
 // markTries is how many times markGone writes a mark that changes or goes

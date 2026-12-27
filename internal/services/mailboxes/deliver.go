@@ -171,7 +171,9 @@ func (s *Service) deliver(ctx context.Context, id, from string, p *inbox.Parsed,
 			confirm.Code, confirm.Link = "", ""
 		}
 	}
-	if err := s.writer.Store(ctx, b, claim, p, raw, confirm); err != nil {
+	if err := s.writer.Store(ctx, b, claim, p, raw, confirm); errors.Is(err, inbox.ErrDeleted) {
+		return nil // the person deleted it meanwhile: nothing of it stays (ADR 0042, G1)
+	} else if err != nil {
 		return err
 	}
 	// 5. What the record learns of it.

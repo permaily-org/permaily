@@ -229,8 +229,16 @@ type Connections interface {
 	// (never a subscription that calls).
 	Subscription(ctx context.Context, connection string) (*Subscription, error)
 	// Admit is Subscription before a call: when it Calls, with a Permit
-	// registered before it returns; with none (nil) when it does not.
-	Admit(ctx context.Context, connection string) (*Subscription, Permit, error)
+	// registered before it returns; with none (nil) when it does not. For a
+	// notice of new mail m is its match (nil for a scheduled one), and after
+	// the read of the connection's authority and basis, before the permit is
+	// registered, every message of m.Messages is checked again as Recheck
+	// checks it (ADR 0042, I3), under a context that ends one second before
+	// the permit's WriteBy (J6): a message confirmed changed answers the
+	// subscription with Calls false and Why SkipChanged, and a check that
+	// errs or does not finish in time answers ErrSourceUnavailable; neither
+	// registers a permit.
+	Admit(ctx context.Context, connection string, m *Match) (*Subscription, Permit, error)
 	// Pending evaluates the connection's mail after after.Cursor, in Cursor
 	// order, and the late sweep within webhook.ArrivalLag before it (the
 	// messages at or after after.LateFrom not in after.Recent), as a read of the connection would (the discloser
@@ -245,11 +253,17 @@ type Connections interface {
 	Pending(ctx context.Context, connection string, after Progress) (*Evaluation, error)
 	// Recheck says, before every attempt of a notice of new mail (the first
 	// and each retry, after a restart too), whether its match still stands:
-	// the basis read now, strictly, is m.Basis, and at least one of
-	// m.Messages is still in one of the connection's mailboxes and within
-	// its retention. false for any change, and with an error when something
-	// could not be read: the queue discards the match either way and
-	// evaluates again from m.From (design review, finding 1).
+	// the basis read now, strictly, is m.Basis, and every one of m.Messages
+	// still opens for the connection (ADR 0042, G8 and H5): its mailbox one
+	// of the connection's, opened through OpenForConnection (not
+	// contracts.ErrNotFound, not contracts.ErrSourceClosed), its deletion
+	// mark absent (J1), the message there and within its retention, and a
+	// provider message's claim not deleting, gone, excluded, another copy's
+	// or missing (K3). false for any such change, which the queue discards
+	// and evaluates again from m.From (design review, finding 1);
+	// ErrSourceUnavailable when one of them could not be read (I5), on which
+	// a frozen notice is kept and tried again a minute later (choice 52);
+	// another error when the connection or its rules could not be read.
 	Recheck(ctx context.Context, connection string, m Match) (bool, error)
 	// Webhooks lists, a page at a time, every connection whose strict
 	// record holds a webhook (in any state but removed), found from the
@@ -338,3 +352,16 @@ var ErrNoWebhook error = &kind{"webhooks: the connection has no webhook"}
 // ErrRulesUnavailable is the account's rules that cannot be read now (ADR
 // 0040, accountrules.ErrUnavailable): nothing is evaluated or told.
 var ErrRulesUnavailable error = &kind{"webhooks: the account's rules cannot be read"}
+
+// ErrSourceUnavailable is a source of a match that could not be checked now
+// (ADR 0042, I5 and J6): a mailbox or a message, its deletion mark or its
+// claim, that answered an error other than a confirmed change, or a check
+// that did not finish one second before its permit's WriteBy. Nothing is
+// sent: a frozen notice keeps its identifier and body and is tried again a
+// minute later, within GiveUpAfter; a match not yet frozen is evaluated
+// again no sooner than that minute (HoldUntil, K9).
+var ErrSourceUnavailable error = &kind{"webhooks: a source of the match could not be checked"}
+
+// SourceRetry is how long after a source check that erred the same notice,
+// or the same match, is checked again (ADR 0042, choice 52).
+const SourceRetry = time.Minute

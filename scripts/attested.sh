@@ -45,6 +45,13 @@
 #                     strongest check; PERMAILY_PCRS, given, is what is checked.
 #   PERMAILY_VERIFY   permaily-verify binary; used as it is, whatever else is set
 #   PERMAILY_CA_FILE  extra CA certificate, for a staging image
+#   PERMAILY_STAGING=1  for a STAGING image in the providers' staging mode (ADR 0042):
+#                     permaily-verify -staging-providers, pinning
+#                     PERMAILY_STAGING_TEST_SUBJECTS (its number of test
+#                     subjects) and PERMAILY_STAGING_READY (true or false).
+#                     Without it the verification is production's, which
+#                     refuses every image in the staging mode; with it, only a
+#                     staging verification passes. Never for production.
 #   PERMAILY_DEV_UNVERIFIED=1
 #                     for an enclave in dev mode, which has no attestation to
 #                     verify: sends without verifying, only to localhost,
@@ -121,14 +128,35 @@ attest() {
     echo "or PERMAILY_RELEASE to that release's tag. Nothing was sent." >&2
     exit 2
   fi
+  # Production's verification, or, asked for by name with its pins, a
+  # staging one: never the one in place of the other.
+  local staging=() verification=production
+  case ${PERMAILY_STAGING:-} in
+    "") ;;
+    1)
+      if [[ ! ${PERMAILY_STAGING_TEST_SUBJECTS:-} =~ ^[1-9][0-9]*$ || ! ${PERMAILY_STAGING_READY:-} =~ ^(true|false)$ ]]; then
+        echo "PERMAILY_STAGING=1 verifies a staging image: it needs PERMAILY_STAGING_TEST_SUBJECTS, the number of test subjects it compiles, and PERMAILY_STAGING_READY, true or false. Nothing was sent." >&2
+        exit 2
+      fi
+      staging=(-staging-providers -staging-test-subjects "$PERMAILY_STAGING_TEST_SUBJECTS" -staging-ready "$PERMAILY_STAGING_READY")
+      verification=staging
+      ;;
+    *)
+      echo "PERMAILY_STAGING is 1, for a staging image, or unset; it is set to something else. Nothing was sent." >&2
+      exit 2
+      ;;
+  esac
   enclave_verifier
   local ca=() status=0
   [[ -z $enclave_ca ]] || ca=(-ca-file "$enclave_ca")
-  "$verifier" "${measured[@]}" ${ca[@]+"${ca[@]}"} -json "$api" > "$work/verified.json" || status=$?
+  "$verifier" "${measured[@]}" ${ca[@]+"${ca[@]}"} ${staging[@]+"${staging[@]}"} -json "$api" > "$work/verified.json" || status=$?
 
-  # One host, the one asked about, that passed every check, and its key.
+  # One host, the one asked about, that passed every check, and its key, in
+  # the verification asked for (a verifier older than the staging mode says
+  # none, which is production's).
   local key
-  key=$(jq -r --arg api "$api" 'if .ok == true and (.hosts | length) == 1 and .hosts[0].url == $api and .hosts[0].ok == true
+  key=$(jq -r --arg api "$api" --arg verification "$verification" 'if .ok == true and (.verification // "production") == $verification
+    and (.hosts | length) == 1 and .hosts[0].url == $api and .hosts[0].ok == true
     then .hosts[0].tls_spki_sha256 // "" else "" end' "$work/verified.json" 2>/dev/null || true)
   if [[ $status -ne 0 || ! $key =~ ^[0-9a-f]{64}$ ]]; then
     jq -r '.hosts[]? | select(.ok != true) | "\(.url): \(.error)"' "$work/verified.json" 2>/dev/null | tr -d '\000-\010\013-\037\177' >&2 || true
@@ -142,7 +170,11 @@ attest() {
   # shellcheck disable=SC2059 # the escapes are the point
   pin="sha256//$(printf "$bytes" | base64 | tr -d '\n')"
   attested_key=$key
-  echo "Verified the enclave at $api: it runs the measured image, with TLS key sha256 $key. The requests go only to that key." >&2
+  if [[ $verification == staging ]]; then
+    echo "Verified the enclave at $api as a STAGING image in the providers' staging mode (not production): it runs the measured image, with TLS key sha256 $key. The requests go only to that key." >&2
+  else
+    echo "Verified the enclave at $api: it runs the measured image, with TLS key sha256 $key. The requests go only to that key." >&2
+  fi
 }
 
 # enclave_origin parses $api with a deliberately narrow grammar, the same in

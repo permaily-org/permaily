@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { Navigate, Route, Routes, useLocation } from 'react-router'
+import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 import { AppShell } from './components/AppShell.tsx'
 import { GuestOnly, RequireSession } from './components/SessionGate.tsx'
 import { authorizeRoute, keepAuthorizationOn } from './lib/oauth.ts'
@@ -24,6 +24,7 @@ import { InboxIndexPage } from './pages/inbox/InboxIndexPage.tsx'
 import { InboxPage } from './pages/inbox/InboxPage.tsx'
 import { LinkPage } from './pages/inbox/Link.tsx'
 import { MessagePage } from './pages/inbox/MessagePage.tsx'
+import { MailboxPage } from './pages/mailboxes/MailboxPage.tsx'
 import { OverviewPage } from './pages/overview/OverviewPage.tsx'
 import { RuleEditorPage } from './pages/rules/RuleEditorPage.tsx'
 import { RulesPage } from './pages/rules/RulesPage.tsx'
@@ -52,6 +53,8 @@ export function App() {
           <Route path="inbox/:mailboxId/:messageId" element={<MessagePage />} />
           <Route path="inbox/:mailboxId/:messageId/links/:link" element={<LinkPage />} />
           <Route path="accounts" element={<AccountsPage />} />
+          {/* A mailbox read from a provider (ADR 0042): where connecting one lands, through /mailboxes/<id>. */}
+          <Route path="accounts/:mailboxId" element={<MailboxPage />} />
           {/* The record of what left, with its downloads: reachable in the limited shell too (ADR 0041, choice 5). */}
           <Route path="activity" element={<ActivityPage />} />
         </Route>
@@ -95,6 +98,13 @@ export function App() {
         <Route path="accounts/new/forwarding" element={<Navigate to="/accounts/new" replace />} />
 
         {/*
+          Where the server sends the browser back after connecting a mailbox to a provider (ADR 0042, "The trip"): the
+          mailbox's page, or the list, which says why it wasn't connected (the fragment was read by src/lib/arrival.ts).
+        */}
+        <Route path="mailboxes" element={<Navigate to="/accounts" replace />} />
+        <Route path="mailboxes/:mailboxId" element={<ToMailbox />} />
+
+        {/*
           The consent screen a vendor sends the browser to (ADR 0030): the request was taken out of the address
           before the router ran (src/lib/oauth.ts), so signing in first comes back to it.
         */}
@@ -104,4 +114,10 @@ export function App() {
       </Route>
     </Routes>
   )
+}
+
+/** `/mailboxes/<id>`, where a trip to a provider lands, is the mailbox's page. */
+function ToMailbox() {
+  const { mailboxId = '' } = useParams()
+  return <Navigate to={`/accounts/${encodeURIComponent(mailboxId)}`} replace />
 }

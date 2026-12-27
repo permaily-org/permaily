@@ -28,7 +28,7 @@ import (
 // mailboxes are under /v1/admin/accounts, served by Accounts. Put it behind
 // TokenAuth with the operator's token.
 func Mailboxes(svc MailboxOperator, log *slog.Logger) http.Handler {
-	mux := http.NewServeMux()
+	mux := NewHostMux("api")
 	mailboxRoutes(mux, "/v1/admin", func(*http.Request) MailboxOperator { return svc }, log)
 	mux.HandleFunc("/", noSuchEndpoint)
 	return mux
@@ -36,7 +36,7 @@ func Mailboxes(svc MailboxOperator, log *slog.Logger) http.Handler {
 
 // operatorMailboxRoutes adds an account's mailboxes to the operator's
 // accounts routes, when the service it is given has mailboxes.
-func operatorMailboxRoutes(mux *http.ServeMux, prefix string, svc OperatorService, log *slog.Logger) {
+func operatorMailboxRoutes(mux *AppMux, prefix string, svc OperatorService, log *slog.Logger) {
 	if m, ok := svc.(MailboxOperator); ok {
 		accountMailboxRoutes(mux, prefix, func(*http.Request) MailboxOperator { return m }, log)
 	}
@@ -44,7 +44,7 @@ func operatorMailboxRoutes(mux *http.ServeMux, prefix string, svc OperatorServic
 
 // adminMailboxRoutes adds every route of mailboxes to the admin panel, for
 // the admin a request carries (adminKey).
-func adminMailboxRoutes(mux *http.ServeMux, prefix string, log *slog.Logger) {
+func adminMailboxRoutes(mux *AppMux, prefix string, log *slog.Logger) {
 	op := func(r *http.Request) MailboxOperator {
 		m, _ := adminOf(r).(MailboxOperator)
 		return m
@@ -54,7 +54,7 @@ func adminMailboxRoutes(mux *http.ServeMux, prefix string, log *slog.Logger) {
 }
 
 // accountMailboxRoutes is the route of an account's mailboxes.
-func accountMailboxRoutes(mux *http.ServeMux, prefix string, op func(*http.Request) MailboxOperator, log *slog.Logger) {
+func accountMailboxRoutes(mux *AppMux, prefix string, op func(*http.Request) MailboxOperator, log *slog.Logger) {
 	mux.HandleFunc("GET "+prefix+"/accounts/{id}/mailboxes", func(w http.ResponseWriter, r *http.Request) {
 		m := op(r)
 		if m == nil {
@@ -68,7 +68,7 @@ func accountMailboxRoutes(mux *http.ServeMux, prefix string, op func(*http.Reque
 }
 
 // mailboxRoutes are the routes of mailboxes by themselves.
-func mailboxRoutes(mux *http.ServeMux, prefix string, op func(*http.Request) MailboxOperator, log *slog.Logger) {
+func mailboxRoutes(mux *AppMux, prefix string, op func(*http.Request) MailboxOperator, log *slog.Logger) {
 	mux.HandleFunc("GET "+prefix+"/mailboxes", func(w http.ResponseWriter, r *http.Request) {
 		m := op(r)
 		if m == nil {

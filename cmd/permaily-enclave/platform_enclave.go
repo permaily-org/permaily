@@ -21,11 +21,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/permaily-org/permaily/internal/enclave"
+	"github.com/permaily-org/permaily/internal/httpapi"
 	"github.com/permaily-org/permaily/internal/idp"
 	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/keys"
 	"github.com/permaily-org/permaily/internal/msgauth"
 	"github.com/permaily-org/permaily/internal/nsm"
+	"github.com/permaily-org/permaily/internal/providers/egress"
 	"github.com/permaily-org/permaily/internal/query"
 	"github.com/permaily-org/permaily/internal/router"
 	"github.com/permaily-org/permaily/internal/services/accounts"
@@ -93,11 +95,17 @@ type platform struct {
 	// the mailboxes tell of every message stored and the connections are
 	// composed with; nil in an image that sends no mail.
 	webhooks *composedWebhooks
+	// providers is reading mail from providers (ADR 0042), composed
+	// wherever the mailboxes are; nil without them.
+	providers *composedProviders
 }
 
 // devConfig is empty in the enclave: the image reaches vendors through the
 // host's vendor egress alone, and has no flag that names another.
 type devConfig struct{}
+
+// devStoppable is run's context: in the enclave, only a signal ends it.
+func devStoppable(ctx context.Context) context.Context { return ctx }
 
 func devFlags(*flag.FlagSet, *devConfig) {}
 
@@ -215,15 +223,38 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 				}); err != nil {
 					return nil, err
 				}
-				if p.mailboxes, err = mailboxes.New(mailboxes.Config{
-					Records: mailboxRecords, Storage: awsStore, Keys: root, Accounts: p.accounts, Notifier: p.accounts, Domain: hosts.Inbox, Log: log,
-					Auth:     msgauth.DKIM(msgauth.DoH{Client: egress, Endpoint: cfg.dohEndpoint}.LookupTXT),
-					Arrivals: p.webhooks.svc,
+				// Reading mail from providers (ADR 0042): the provider egress
+				// through the host's CONNECT proxy (port 8000) with TLS that ends
+				// here, the adapters, OAuth with the mail applications' secrets;
+				// dormant while providers.open is false, which this release
+				// compiles.
+				lookup := msgauth.DoH{Client: egress, Endpoint: cfg.dohEndpoint}.LookupTXT
+				if p.providers, err = composeProviders(providersParts{
+					cfg: cfg.providers, image: imageOf(cfg), dial: providerEgressDial(cfg.egressPort),
+					apps: p.accounts, entries: awsStore, keys: root, redirect: "https://" + hosts.App + httpapi.MailConnectCallback,
+					lookup: lookup, log: log,
 				}); err != nil {
 					return nil, err
 				}
-				p.accounts.SetMailboxes(p.mailboxes)
+				mc := mailboxes.Config{
+					Records: mailboxRecords, Storage: awsStore, Keys: root, Accounts: p.accounts, Notifier: p.accounts, Domain: hosts.Inbox, Log: log,
+					Auth:     msgauth.DKIM(lookup),
+					Arrivals: p.webhooks.svc,
+				}
+				p.providers.mailboxes(&mc)
+				if p.mailboxes, err = mailboxes.New(mc); err != nil {
+					return nil, err
+				}
 				p.reader = inbox.NewReader(awsStore)
+				if err := p.providers.plug(p.mailboxes, p.reader, awsStore, root, p.notices.svc); err != nil {
+					return nil, err
+				}
+				if p.providers.sync != nil {
+					// The queue checks a broken grant's notice with the engine before it
+					// is sent (ADR 0042, "Notices by mail").
+					p.notices.checkBy(p.providers.sync.NoticeCurrent)
+				}
+				p.accounts.SetMailboxes(p.mailboxes)
 				p.matcher = inbox.NewMatcher(awsStore, query.Eval)
 				// The model (ADR 0028): its key, each month's spend, the
 				// canary's state and the alarms are strict records, read and
@@ -348,6 +379,11 @@ const rulesRecord = "rules"
 // with: the host's vendor egress on port, HTTP/2 only. A test replaces it
 // to see which port the image uses.
 var vendorEgress = enclave.VendorEgressClient
+
+// providerEgressDial is the provider egress's dial: the host's CONNECT
+// proxy on a port (8000), never the vendor egress. A test replaces it to
+// see which port the image uses.
+var providerEgressDial = func(port uint32) egress.Dial { return enclave.ProviderEgressDial(port) }
 
 // webhookEgress is the dial notices are sent through: the host's vendor
 // egress on a port, a tunnel to a host's 443. A test replaces it to see

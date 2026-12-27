@@ -24,8 +24,8 @@ func (h *hooks) Recheck(ctx context.Context, c string, m webhooks.Match) (bool, 
 	return ok, err
 }
 
-func (h *hooks) Admit(ctx context.Context, c string) (*webhooks.Subscription, webhooks.Permit, error) {
-	s, p, err := h.Connections.Admit(ctx, c)
+func (h *hooks) Admit(ctx context.Context, c string, m *webhooks.Match) (*webhooks.Subscription, webhooks.Permit, error) {
+	s, p, err := h.Connections.Admit(ctx, c, m)
 	if p != nil && h.beforeStart != nil {
 		p = &hookedPermit{Permit: p, before: h.beforeStart}
 	}

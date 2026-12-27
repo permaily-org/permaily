@@ -1,0 +1,10 @@
+To: ada@example.com
+Subject: An IMAP mailbox was added to your Permaily account
+
+An IMAP mailbox was added to your Permaily account.
+
+Permaily copies its mail every five minutes, read-only: it never changes, moves or sends anything there.
+
+    When: 12 November 2026, 09:30 UTC
+
+If this wasn't you, sign in at app.permaily.com, disconnect it, and write to support@permaily.com.

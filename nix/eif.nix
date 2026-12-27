@@ -12,6 +12,9 @@
 { lib, runCommand, jq, nitro, awsBlobs, enclaveBin, acmeDirectory
 , staging ? false
 , gomemlimit ? "1536MiB"
+  # deploy/enclave.json; only the flake's check of the staging mode gives
+  # another (staging-mode-refused).
+, enclaveConfig ? builtins.fromJSON (builtins.readFile ../deploy/enclave.json)
 }:
 
 let
@@ -22,12 +25,25 @@ let
   # builds may receive its root secret).
   # Its "model" object holds only what it changes of the model's (the
   # month's limit, the day's alarm and the evaluations' project), so the two
-  # are merged.
-  base = builtins.fromJSON (builtins.readFile ../deploy/enclave.json);
+  # are merged; so is its "providers" object (its test subjects).
+  base = enclaveConfig;
   config = base // lib.optionalAttrs staging (base.staging // {
     model = base.model // (base.staging.model or { });
+    providers = base.providers // (base.staging.providers or { });
   });
   model = config.model;
+  providers = config.providers;
+  # The explicit staging mode (ADR 0042): open with no legal determination,
+  # for a staging image's test subjects alone. A production image never
+  # compiles it: it does not evaluate (the flake's staging-mode-refused),
+  # and the binary refuses it outside the staging deployment too.
+  stagingMode = providers.staging_mode or false;
+  stagingModeArg = assert lib.assertMsg (!stagingMode || staging)
+    "providers.staging_mode is only for a staging image (.#eif-staging): a production image never compiles it (ADR 0042)";
+    "-providers-staging-mode=${lib.boolToString stagingMode}";
+  # A list or an object as one argument: builtins.toJSON writes it on one
+  # line, its keys sorted; an empty list is left out with its flag.
+  json = value: if value == [ ] then "" else builtins.toJSON value;
   # An empty value is left out: AWS's init splits the entry point on newlines.
   flag = name: value: lib.optionals (value != "") [ name value ];
 
@@ -79,7 +95,19 @@ let
       "-model-month-limit-usd" (toString model.month_limit_usd)
       "-model-day-alarm-usd" (toString model.day_alarm_usd)
       "-model-account-day-usd" (toString model.account_day_usd)
-    ]);
+    ]
+    # Reading mail from providers (ADR 0042): read by the enclave and
+    # dormant until its opening release; the booleans one argument each.
+    ++ [
+      "-providers-open=${lib.boolToString providers.open}"
+      "-providers-outlook-open=${lib.boolToString providers.outlook_open}"
+      "-providers-uses" (json providers.uses)
+      stagingModeArg
+    ]
+    ++ flag "-providers-google-client-id" providers.google.client_id
+    ++ flag "-providers-microsoft-client-id" providers.microsoft.client_id
+    ++ flag "-providers-determination" (json providers.determination)
+    ++ flag "-providers-test-subjects" (json (providers.test_subjects or [ ])));
     env = "GOMEMLIMIT=${gomemlimit}";
   };
 in

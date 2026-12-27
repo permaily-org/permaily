@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from 'vitest'
 import { formatWhen, mailboxName, stateWords } from '../../../src/pages/accounts/shared.tsx'
 import { day, fullTime, listTime, senderOf, size } from '../../../src/pages/inbox/format.ts'

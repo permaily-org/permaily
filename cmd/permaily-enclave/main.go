@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/permaily-org/permaily/internal/buildinfo"
 	"github.com/permaily-org/permaily/internal/httpapi"
+	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/router"
 	"github.com/permaily-org/permaily/internal/services/accounts"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
@@ -81,6 +83,10 @@ type config struct {
 	// deploy/enclave.json "model"); it is composed wherever the mailboxes
 	// of accounts are.
 	model modelConfig
+	// providers is deploy/enclave.json's "providers" (ADR 0042): checked
+	// at the start (providersStartable) and composed wherever the
+	// mailboxes of accounts are (providers.go).
+	providers providers.Config
 	// modelTicks is never a flag: the image's model runs on tickers, and
 	// only a test gives ticks of its own.
 	modelTicks modelTicks
@@ -90,6 +96,9 @@ type config struct {
 	// refusalClock, never a flag either, is the refusals' pass's clock in
 	// tests (runConnections); zero, time.Now and time.After.
 	refusalClock refusalClock
+	// providersManual, never a flag either, leaves the provider poller's
+	// passes to a test (composedProviders.start); false in the image.
+	providersManual bool
 	// receiptsTicks, never a flag either, tick the audit and the reads of
 	// the record of incidents in tests (runReceipts); zero, their tickers.
 	receiptsTicks receiptsTicks
@@ -150,8 +159,39 @@ func newConfig(fs *flag.FlagSet) *config {
 	fs.StringVar(&cfg.superAdmin, "super-admin", defaultSuperAdmin, "contact address of the super admin's account; empty leaves the admin panel to nobody")
 	fs.StringVar(&cfg.dohEndpoint, "doh-endpoint", "https://cloudflare-dns.com/dns-query", "DNS-over-HTTPS endpoint for DKIM lookups")
 	modelFlags(fs, &cfg.model)
+	providersFlags(fs, &cfg.providers)
 	devFlags(fs, &cfg.dev)
 	return cfg
+}
+
+// providersFlags registers deploy/enclave.json's "providers" as nix/eif.nix
+// writes it (ADR 0042, G20): the two switches as one argument each, the
+// uses, the determination and staging's test subjects as JSON, and each
+// client identifier, an empty value left out with its flag. Without them
+// the configuration is providers.Closed(): every kind dormant, every use
+// closed.
+func providersFlags(fs *flag.FlagSet, p *providers.Config) {
+	*p = providers.Closed()
+	fs.BoolVar(&p.Open, "providers-open", false, "providers.open: whether this image lets provider mailboxes be connected (ADR 0042, the barrier)")
+	fs.BoolVar(&p.OutlookOpen, "providers-outlook-open", false, "providers.outlook_open: whether this image lets Outlook mailboxes be connected")
+	fs.Func("providers-uses", "providers.uses as JSON: per kind, whether the model, vendors and DKIM's lookups may use its mail (default every use closed)", func(v string) error {
+		uses, err := providers.ParseUses(v)
+		p.Uses = uses
+		return err
+	})
+	fs.StringVar(&p.GoogleClientID, "providers-google-client-id", "", "providers.google.client_id: the Google mail application's client identifier")
+	fs.StringVar(&p.MicrosoftClientID, "providers-microsoft-client-id", "", "providers.microsoft.client_id: the Microsoft mail application's client identifier")
+	fs.Func("providers-determination", "providers.determination as JSON: the owner's dated legal determination, by date and SHA-256", func(v string) error {
+		d, err := providers.ParseDetermination(v)
+		p.Determination = d
+		return err
+	})
+	fs.BoolVar(&p.StagingMode, "providers-staging-mode", false, "providers.staging_mode: the explicit staging mode, open with no determination, only in a staging image (ADR 0042)")
+	fs.Func("providers-test-subjects", "providers.test_subjects as JSON, staging only: the provider accounts a connection may be made with", func(v string) error {
+		s, err := providers.ParseTestSubjects(v)
+		p.TestSubjects = s
+		return err
+	})
 }
 
 // providerCallback is where a provider sends the browser back, on the app's
@@ -161,7 +201,7 @@ const providerCallback = httpapi.ProviderCallback
 // keyRoutes mounts the operator's handoff of the root secret to the next
 // release, and a newer trust root of Sigstore's, each when the platform has
 // it: on their own conditions, whatever else the image runs.
-func keyRoutes(api *http.ServeMux, cfg config, p *platform, log *slog.Logger) {
+func keyRoutes(api *httpapi.AppMux, cfg config, p *platform, log *slog.Logger) {
 	if p.handoff != nil {
 		api.Handle("/v1/admin/handoff", httpapi.TokenAuth(cfg.adminTokenSHA256, httpapi.Handoff(p.handoff, log)))
 	}
@@ -207,7 +247,10 @@ func uint32Flag(dst *uint32) func(string) error {
 }
 
 func run(cfg config, log *slog.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	if err := providersStartable(cfg.providers, imageOf(cfg)); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(devStoppable(context.Background()), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	hosts := router.HostsForDomain(cfg.domain)
@@ -238,6 +281,9 @@ func run(cfg config, log *slog.Logger) error {
 		// the other queued (ADR 0041, "The queue").
 		runNotices(ctx, p.notices)
 	}
+	// Every enclave runs the provider mailboxes' poller, in an image whose
+	// providers are not dormant (ADR 0042, "The poller").
+	p.providers.start(ctx, cfg.providersManual)
 	if p.connections != nil && p.connections.webhooks != nil {
 		// Every enclave runs the webhooks' workers and their hourly repair:
 		// either may call a notice the other queued (ADR 0039, "The queue").
@@ -315,7 +361,9 @@ func run(cfg config, log *slog.Logger) error {
 			// After the last request: what the refusals' windows counted.
 			stopErr = stopConnections(p.connections.svc, refusalsPassed, log)
 		}
-		stopErr = errors.Join(stopErr, <-noticesStopped, <-webhooksStopped)
+		// The poller's steps under way end with the context (each within
+		// IngestDeadline); its Run is waited for, bounded.
+		stopErr = errors.Join(stopErr, <-noticesStopped, <-webhooksStopped, p.providers.stop(log))
 	}()
 	if err := srv.ServeTLS(p.listener, "", ""); !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -327,9 +375,25 @@ func run(cfg config, log *slog.Logger) error {
 // handler is every route the enclave serves, on every host: what run
 // serves, and what a test drives with a platform of its own.
 func handler(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) http.Handler {
-	api := http.NewServeMux()
+	return composeHosts(cfg, hosts, p, log).handler
+}
+
+// composedHosts are the muxes of the app's, the api and the mcp hosts,
+// which record every pattern registered on them (the test of every route
+// over a provider mailbox walks them, ADR 0042's T116), and the handler of
+// every host over them; app is nil in an image without accounts.
+type composedHosts struct {
+	app, api, mcp *httpapi.AppMux
+	// common are the paths every host answers (router.New's).
+	common  []string
+	handler http.Handler
+}
+
+// composeHosts mounts every route of every host (handler).
+func composeHosts(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) composedHosts {
+	api := httpapi.NewHostMux("api")
 	api.Handle("/", router.Hello("api"))
-	mcp := http.NewServeMux()
+	mcp := httpapi.NewHostMux("mcp")
 	mcp.Handle("/", router.Hello("mcp"))
 	// The api and mcp hosts' paths are answered only in canonical form,
 	// before any ServeMux would redirect one with its query string (a code,
@@ -342,10 +406,11 @@ func handler(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) http
 		hosts.MTASTS: router.MTASTSPolicy(hosts.Inbox, cfg.mtaSTSMode, 604800),
 	}
 
+	var app *httpapi.AppMux
 	if p.accounts != nil {
 		// The web app and its own API share a host, so the session cookie
 		// never leaves it. Invitations are the operator's, on the API host.
-		app := httpapi.NewAppMux()
+		app = httpapi.NewAppMux()
 		app.Handle("/api/", httpapi.AccountsAPI(p.accounts, log))
 		var mine http.Handler
 		if p.mailboxes != nil {
@@ -357,6 +422,12 @@ func handler(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) http
 			}
 			if p.model != nil {
 				mc.Asker = p.model
+			}
+			if p.providers != nil {
+				// Connecting mailboxes to providers (ADR 0042, "The trip"):
+				// the routes are mounted whatever the image, and answer
+				// providers_closed while it is dormant.
+				mc.Connect = p.providers.connect(p.mailboxes, p.accounts)
 			}
 			// The rules' editor previews a draft as a page of matches is
 			// admitted (ADR 0040, pull request 6): the same matcher, read
@@ -412,6 +483,13 @@ func handler(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) http
 		providers := httpapi.TokenAuth(cfg.adminTokenSHA256, httpapi.ProviderApps(p.accounts, log))
 		api.Handle("/v1/admin/providers", providers)
 		api.Handle("/v1/admin/providers/", providers)
+		// The mail applications (ADR 0042, "The applications"): Google's and
+		// Microsoft's for reading mail, separate from signing in's; a secret
+		// is taken only for the image's client identifier, and may be set
+		// while providers are dormant.
+		mailApps := httpapi.TokenAuth(cfg.adminTokenSHA256, httpapi.MailApps(p.accounts, cfg.providers, log))
+		api.Handle("/v1/admin/providers/google-mail", mailApps)
+		api.Handle("/v1/admin/providers/microsoft-mail", mailApps)
 		// Mailboxes (ADR 0026): find the one an address leads to, pause and
 		// resume one; never read, disconnect or empty one. An account's
 		// mailboxes are under /v1/admin/accounts.
@@ -451,12 +529,22 @@ func handler(cfg config, hosts router.Hosts, p *platform, log *slog.Logger) http
 		// What this enclave did with the queue of notices, in mail.notices.
 		status.Notices = p.notices.status
 	}
+	if p.providers != nil {
+		// Reading mail from providers: the compiled configuration, the
+		// egress policy, the scopes, and what is set and ready now.
+		status.Providers = p.providers.status
+	}
 	common := map[string]http.Handler{
 		"/attestation": httpapi.Attestation(p.attester, p.certs.UserData),
 		"/status":      httpapi.Status(status),
 		"/version":     httpapi.Version(),
 	}
-	return router.New(common, byHost)
+	paths := make([]string, 0, len(common))
+	for path := range common {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	return composedHosts{app: app, api: api, mcp: mcp, common: paths, handler: router.New(common, byHost)}
 }
 
 // appOrigin is the app's origin, the only one that may frame a message's

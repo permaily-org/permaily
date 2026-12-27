@@ -46,6 +46,11 @@ type Fake struct {
 	rules     map[string]*fakeRules
 	stopped   []string
 	evaluated map[string]map[webhooks.Cursor]int
+	// unavailable are the messages whose check answers
+	// webhooks.ErrSourceUnavailable (Unavailable); checks counts every
+	// source check of a connection's match, by Recheck and Admit.
+	unavailable map[webhooks.Cursor]bool
+	checks      map[string]int
 }
 
 type fakeRules struct {
@@ -78,6 +83,7 @@ func (f *Fake) now() time.Time {
 func (f *Fake) init() {
 	if f.conns == nil {
 		f.conns, f.model, f.rules, f.evaluated = map[string]*fakeConn{}, map[string]bool{}, map[string]*fakeRules{}, map[string]map[webhooks.Cursor]int{}
+		f.unavailable, f.checks = map[webhooks.Cursor]bool{}, map[string]int{}
 	}
 }
 
@@ -212,6 +218,47 @@ func (f *Fake) Delete(connection string, at webhooks.Cursor) {
 	})
 }
 
+// Unavailable makes every check of the message answer
+// webhooks.ErrSourceUnavailable (on), or answer again (off): a source that
+// cannot be read for now (ADR 0042, I5).
+func (f *Fake) Unavailable(at webhooks.Cursor, on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.init()
+	if on {
+		f.unavailable[at] = true
+	} else {
+		delete(f.unavailable, at)
+	}
+}
+
+// Checks is how many source checks of the connection's matches Recheck
+// and Admit made.
+func (f *Fake) Checks(connection string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.init()
+	return f.checks[connection]
+}
+
+// sources checks every message of m as the real check does (ADR 0042, H5,
+// I5): false when one is no longer the connection's, ErrSourceUnavailable
+// when one cannot be read.
+func (f *Fake) sources(c *fakeConn, connection string, m webhooks.Match) (bool, error) {
+	f.checks[connection]++
+	for _, at := range m.Messages {
+		if f.unavailable[at] {
+			return false, webhooks.ErrSourceUnavailable
+		}
+	}
+	for _, at := range m.Messages {
+		if !slices.ContainsFunc(c.messages, func(msg Message) bool { return msg.at() == at }) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // Stopped are the connections whose vendor asked to stop, in order.
 func (f *Fake) Stopped() []string {
 	f.mu.Lock()
@@ -275,8 +322,9 @@ func (f *Fake) Subscription(_ context.Context, connection string) (*webhooks.Sub
 	return nil, webhooks.ErrNoWebhook
 }
 
-// Admit implements webhooks.Connections.
-func (f *Fake) Admit(_ context.Context, connection string) (*webhooks.Subscription, webhooks.Permit, error) {
+// Admit implements webhooks.Connections: with a match, every message of it
+// checked again after the read (ADR 0042, I3).
+func (f *Fake) Admit(_ context.Context, connection string, m *webhooks.Match) (*webhooks.Subscription, webhooks.Permit, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.init()
@@ -286,6 +334,16 @@ func (f *Fake) Admit(_ context.Context, connection string) (*webhooks.Subscripti
 	}
 	if !s.Calls {
 		return s, nil, nil
+	}
+	if m != nil {
+		ok, err := f.sources(c, connection, *m)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ok {
+			s.Calls, s.Why = false, webhooks.SkipChanged
+			return s, nil, nil
+		}
 	}
 	writeBy := s.ReadAt.Add(oauth.ConnectionFresh)
 	if c.endsAt.Before(writeBy) {
@@ -376,12 +434,7 @@ func (f *Fake) Recheck(_ context.Context, connection string, m webhooks.Match) (
 	if s.Basis != m.Basis {
 		return false, nil
 	}
-	for _, msg := range c.messages {
-		if slices.Contains(m.Messages, msg.at()) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return f.sources(c, connection, m)
 }
 
 // Webhooks implements webhooks.Connections.

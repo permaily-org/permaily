@@ -630,7 +630,7 @@ func adminOf(r *http.Request) AdminOperator { return r.Context().Value(adminKey{
 func adminPanel(log *slog.Logger) http.Handler {
 	const prefix = "/api/v1/admin"
 	op := func(r *http.Request) OperatorService { return adminOf(r) }
-	mux := http.NewServeMux()
+	mux := NewAppMux()
 	accountRoutes(mux, prefix, op, log)
 	invitationRoutes(mux, prefix, op, log)
 	providerAppRoutes(mux, prefix, func(r *http.Request) ProviderAppService { return adminOf(r) }, log)
@@ -709,7 +709,7 @@ func noSuchEndpoint(w http.ResponseWriter, _ *http.Request) {
 // TokenAuth with the operator's token: whoever holds it decides who may sign
 // up.
 func Invitations(svc OperatorService, log *slog.Logger) http.Handler {
-	mux := http.NewServeMux()
+	mux := NewHostMux("api")
 	invitationRoutes(mux, "/v1/admin", func(*http.Request) OperatorService { return svc }, log)
 	mux.HandleFunc("/", noSuchEndpoint)
 	return mux
@@ -717,7 +717,7 @@ func Invitations(svc OperatorService, log *slog.Logger) http.Handler {
 
 // invitationRoutes are the routes of the invitations under prefix, for the
 // operator or for an admin.
-func invitationRoutes(mux *http.ServeMux, prefix string, op func(*http.Request) OperatorService, log *slog.Logger) {
+func invitationRoutes(mux *AppMux, prefix string, op func(*http.Request) OperatorService, log *slog.Logger) {
 	mux.HandleFunc("POST "+prefix+"/invitations", func(w http.ResponseWriter, r *http.Request) {
 		in := contracts.InvitationRequest{Count: 1}
 		if r.ContentLength != 0 && !decode(w, r, &in) {
@@ -755,7 +755,7 @@ func invitationRoutes(mux *http.ServeMux, prefix string, op func(*http.Request) 
 // not do it (OperatorService). Put it behind TokenAuth with the operator's
 // token.
 func Accounts(svc OperatorService, log *slog.Logger) http.Handler {
-	mux := http.NewServeMux()
+	mux := NewHostMux("api")
 	accountRoutes(mux, "/v1/admin", func(*http.Request) OperatorService { return svc }, log)
 	operatorMailboxRoutes(mux, "/v1/admin", svc, log)
 	mux.HandleFunc("/", noSuchEndpoint)
@@ -764,7 +764,7 @@ func Accounts(svc OperatorService, log *slog.Logger) http.Handler {
 
 // accountRoutes are the routes of the operator's tool under prefix, for the
 // operator or for an admin.
-func accountRoutes(mux *http.ServeMux, prefix string, op func(*http.Request) OperatorService, log *slog.Logger) {
+func accountRoutes(mux *AppMux, prefix string, op func(*http.Request) OperatorService, log *slog.Logger) {
 	mux.HandleFunc("GET "+prefix+"/accounts", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if q.Has("address") {
@@ -819,7 +819,7 @@ func accountRoutes(mux *http.ServeMux, prefix string, op func(*http.Request) Ope
 // behind TokenAuth with the operator's token, on a connection the operator
 // verified: the secret is sent to whoever answers.
 func ProviderApps(svc ProviderAppService, log *slog.Logger) http.Handler {
-	mux := http.NewServeMux()
+	mux := NewHostMux("api")
 	providerAppRoutes(mux, "/v1/admin", func(*http.Request) ProviderAppService { return svc }, log)
 	mux.HandleFunc("/", noSuchEndpoint)
 	return mux
@@ -827,7 +827,7 @@ func ProviderApps(svc ProviderAppService, log *slog.Logger) http.Handler {
 
 // providerAppRoutes are the routes of the providers' applications under
 // prefix, for the operator or for an admin.
-func providerAppRoutes(mux *http.ServeMux, prefix string, op func(*http.Request) ProviderAppService, log *slog.Logger) {
+func providerAppRoutes(mux *AppMux, prefix string, op func(*http.Request) ProviderAppService, log *slog.Logger) {
 	mux.HandleFunc("GET "+prefix+"/providers", func(w http.ResponseWriter, r *http.Request) {
 		out, err := op(r).ProviderApps(r.Context())
 		answerWith(w, r, log, out, err)

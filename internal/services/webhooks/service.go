@@ -388,6 +388,27 @@ func (s *Service) hinted(ctx context.Context, h hint) {
 	}
 }
 
+// Pass is one of Run's turns played at once: every hint waiting, then a
+// pass over the due minutes, then every touch that may start, each waited
+// for. A composition's tests play the queue a pass at a time with it (ADR
+// 0042's admission cuts run the real connections under it); it decides
+// nothing Run would not, since every touch holds its connection's lease.
+func (s *Service) Pass(ctx context.Context) {
+	for {
+		select {
+		case h := <-s.hints:
+			s.hinted(ctx, h)
+			continue
+		default:
+		}
+		break
+	}
+	s.scanDue(ctx)
+	for s.dispatch(ctx) > 0 {
+		s.work.Wait()
+	}
+}
+
 // Timings of Run (set by tests only): how often the due minutes are listed, and how often the
 // repair's lease is looked at (it runs once every RepairEvery).
 var (

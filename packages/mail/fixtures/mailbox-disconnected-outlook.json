@@ -1,0 +1,29 @@
+{
+  "name": "mailbox-disconnected-outlook",
+  "to": "ada@example.com",
+  "subject": "An Outlook mailbox was disconnected from your Permaily account",
+  "blocks": [
+    {
+      "kind": "lead",
+      "text": "An Outlook mailbox was disconnected from your Permaily account. Its copies are being deleted."
+    },
+    {
+      "kind": "paragraph",
+      "text": "Permaily deleted its access. To remove Permaily from your Microsoft account too, open account.live.com/consent/Manage, or myapps.microsoft.com for a work or school account. Changing your Microsoft password doesn't remove it."
+    },
+    {
+      "kind": "facts",
+      "facts": [
+        {
+          "label": "When",
+          "value": "12 November 2026, 09:30 UTC",
+          "machine": true
+        }
+      ]
+    },
+    {
+      "kind": "note",
+      "text": "If this wasn't you, sign in at app.permaily.com, sign out the devices you don't know, and write to support@permaily.com."
+    }
+  ]
+}

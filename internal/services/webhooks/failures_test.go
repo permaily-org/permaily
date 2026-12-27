@@ -119,11 +119,11 @@ func (f *faulty) Subscription(ctx context.Context, c string) (*webhooks.Subscrip
 	return f.Connections.Subscription(ctx, c)
 }
 
-func (f *faulty) Admit(ctx context.Context, c string) (*webhooks.Subscription, webhooks.Permit, error) {
+func (f *faulty) Admit(ctx context.Context, c string, m *webhooks.Match) (*webhooks.Subscription, webhooks.Permit, error) {
 	if err := f.next("Admit"); err != nil {
 		return nil, nil, err
 	}
-	return f.Connections.Admit(ctx, c)
+	return f.Connections.Admit(ctx, c, m)
 }
 
 func (f *faulty) Pending(ctx context.Context, c string, p webhooks.Progress) (*webhooks.Evaluation, error) {

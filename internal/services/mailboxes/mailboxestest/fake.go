@@ -266,7 +266,7 @@ func allows(s mailboxes.Standing, a mailboxes.Access) error {
 	switch a {
 	case mailboxes.AccessListMessages, mailboxes.AccessDownload:
 		return nil
-	case mailboxes.AccessSearch, mailboxes.AccessReadMessage:
+	case mailboxes.AccessSearch, mailboxes.AccessReadMessage, mailboxes.AccessModel:
 		if !s.TermsAgreed {
 			return contracts.ErrTermsChanged
 		}

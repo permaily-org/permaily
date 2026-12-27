@@ -273,9 +273,9 @@ type modelOffAtAdmit struct {
 	account string
 }
 
-func (m *modelOffAtAdmit) Admit(ctx context.Context, c string) (*webhooks.Subscription, webhooks.Permit, error) {
+func (m *modelOffAtAdmit) Admit(ctx context.Context, c string, match *webhooks.Match) (*webhooks.Subscription, webhooks.Permit, error) {
 	m.w.fake.ModelOff(m.account)
-	return m.Connections.Admit(ctx, c)
+	return m.Connections.Admit(ctx, c, match)
 }
 
 // K43: schedules across the changes of the clocks, at each run whatever

@@ -32,8 +32,10 @@ var callerHeaders = map[string]bool{"Accept": true, "Content-Type": true, "Prefe
 // request: its `Host` or `:authority`, its SNI and verified name, its
 // CONNECT's authority and its connection pool, one pool and one HTTP
 // version per destination. No redirect is followed (a 3xx is ErrRedirect),
-// no cookie kept, no compression asked; headers HeaderMax at most, the
-// body its route's bound, the whole call CallTimeout. The errors it returns
+// no cookie kept, no compression asked; headers HeaderMax at most, a
+// success's body its route's bound (refused when announced past it), any
+// other answer's body ErrorBody (its status kept whatever its body
+// announces), the whole call CallTimeout. The errors it returns
 // never hold a byte a peer sent.
 type Transport struct {
 	policy  *Policy
@@ -106,12 +108,22 @@ func (t *Transport) send(req *http.Request, token string) (*http.Response, error
 	}
 	resp.Request = req
 	resp.Header.Del("Set-Cookie")
+	// Only a success is bounded by its route, and refused when it announces
+	// more: an answer that is not one is its status and headers (a 503's
+	// Retry-After, a 404), whatever its body announces, and its body is
+	// read only to ErrorBody, for its error code (review of #304, finding
+	// 2).
+	success := resp.StatusCode >= 200 && resp.StatusCode < 300
+	limit := route.MaxBody
+	if !success {
+		limit = min(limit, ErrorBody)
+	}
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		err = ErrRedirect
 	case resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity":
 		err = ErrEncoding
-	case resp.ContentLength > route.MaxBody:
+	case success && resp.ContentLength > limit:
 		err = ErrTooLarge
 	}
 	if err != nil {
@@ -119,7 +131,7 @@ func (t *Transport) send(req *http.Request, token string) (*http.Response, error
 		cancel()
 		return nil, err
 	}
-	resp.Body = &body{ctx: ctx, rc: resp.Body, left: route.MaxBody, cancel: cancel}
+	resp.Body = &body{ctx: ctx, rc: resp.Body, left: limit, cancel: cancel}
 	return resp, nil
 }
 

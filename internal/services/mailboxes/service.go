@@ -21,6 +21,7 @@ import (
 	"github.com/permaily-org/permaily/internal/envelope"
 	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/keys"
+	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/store"
 )
 
@@ -63,7 +64,27 @@ type Config struct {
 	Arrivals inbox.Arrivals
 	// Domain is the host mailboxes' addresses are at (inbox.permaily.com).
 	Domain string
-	Log    *slog.Logger
+	// Providers is the image's compiled providers configuration (ADR 0042,
+	// deploy/enclave.json's "providers"): which provider kinds may be made,
+	// stored into and polled, and which uses of their mail are open. The
+	// zero value is providers.Closed()'s: every kind dormant, every use
+	// closed.
+	Providers providers.Config
+	// Scheduler is the poller's schedule (providersync's, ADR 0042):
+	// provisioning writes a provider mailbox's entry, the person's list
+	// remakes a missing one, and the sweep of an ended mailbox deletes it;
+	// nil writes none.
+	Scheduler Scheduler
+	// ImportAuth checks a provider import's DKIM signatures within the
+	// import's bounds (msgauth.ImportDKIM, ADR 0042 part 1a); it is asked
+	// only for a kind whose DKIM use the image approves, and an error from
+	// it is a message past the preflight's bounds. Nil checks none.
+	ImportAuth func(ctx context.Context, raw []byte) ([]inbox.AuthResult, error)
+	// Sync says how a provider mailbox's reading stands (providersync's,
+	// ADR 0042, "States"), for what the person sees of it; nil shows one
+	// that is neither paused, off nor waiting for its grant as syncing.
+	Sync SyncViewer
+	Log  *slog.Logger
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
 }
@@ -73,7 +94,12 @@ type Config struct {
 type Service struct {
 	cfg    Config
 	writer inbox.Writer
+	// reader is the inbox's Reader on the same storage: the writer's and a
+	// mirrored deletion's Delete (ADR 0042).
+	reader inbox.Reader
 	kick   chan struct{}
+	// imports are the enclave's slots of raw imports (ImportsAtOnce).
+	imports chan struct{}
 
 	mu sync.Mutex
 	// What this enclave counts in its memory (ADR 0026, "Limits"): mail
@@ -102,8 +128,9 @@ func New(cfg Config) (*Service, error) {
 		cfg.Auth = func(context.Context, []byte) []inbox.AuthResult { return nil }
 	}
 	cfg.Domain = strings.ToLower(cfg.Domain)
-	s := &Service{cfg: cfg, kick: make(chan struct{}, 1), delivered: map[string][]delivery{}, settings: map[string][]time.Time{}}
-	s.writer = inbox.Writer{Entries: cfg.Storage, Parts: cfg.Storage, Now: s.now, SeenFor: SeenFor, ClaimStale: ClaimStale}
+	s := &Service{cfg: cfg, kick: make(chan struct{}, 1), imports: make(chan struct{}, ImportsAtOnce), delivered: map[string][]delivery{}, settings: map[string][]time.Time{}}
+	s.reader = inbox.NewReaderAt(cfg.Storage, s.now)
+	s.writer = inbox.Writer{Entries: cfg.Storage, Parts: cfg.Storage, Now: s.now, SeenFor: SeenFor, ClaimStale: ClaimStale, Deleter: s.reader}
 	return s, nil
 }
 
@@ -205,35 +232,62 @@ const (
 )
 
 // mailboxDoc is a mailbox's record: readable and signed, with a part sealed
-// under its own key.
+// under its own key. Kind, ConnectedAt and HistoryDays are a provider
+// mailbox's (ADR 0042, "Records and layout"), set by its CreateNew and never
+// changed; a record without Kind is a forwarding mailbox's, as every record
+// written before them is.
 type mailboxDoc struct {
-	V              int         `json:"v"`
-	ID             string      `json:"id"`
-	Account        string      `json:"account"`
-	State          string      `json:"state"`
-	Rcpt           string      `json:"rcpt,omitempty"`
-	CreatedAt      time.Time   `json:"created_at,omitzero"`
-	ReceivingSince time.Time   `json:"receiving_since,omitzero"`
-	VerifiedAt     time.Time   `json:"verified_at,omitzero"`
-	PausedAt       time.Time   `json:"paused_at,omitzero"`
-	StateChanges   []time.Time `json:"state_changes,omitempty"`
-	DisconnectedAt time.Time   `json:"disconnected_at,omitzero"`
-	DisconnectedBy string      `json:"disconnected_by,omitempty"`
-	CancelledAt    time.Time   `json:"cancelled_at,omitzero"`
+	V              int                   `json:"v"`
+	ID             string                `json:"id"`
+	Account        string                `json:"account"`
+	State          string                `json:"state"`
+	Kind           contracts.MailboxKind `json:"kind,omitempty"`
+	ConnectedAt    time.Time             `json:"connected_at,omitzero"`
+	HistoryDays    int                   `json:"history_days,omitempty"`
+	Rcpt           string                `json:"rcpt,omitempty"`
+	CreatedAt      time.Time             `json:"created_at,omitzero"`
+	ReceivingSince time.Time             `json:"receiving_since,omitzero"`
+	VerifiedAt     time.Time             `json:"verified_at,omitzero"`
+	PausedAt       time.Time             `json:"paused_at,omitzero"`
+	StateChanges   []time.Time           `json:"state_changes,omitempty"`
+	DisconnectedAt time.Time             `json:"disconnected_at,omitzero"`
+	DisconnectedBy string                `json:"disconnected_by,omitempty"`
+	CancelledAt    time.Time             `json:"cancelled_at,omitzero"`
 	// Sealed is privateDoc, sealed under the mailbox's key.
 	Sealed []byte `json:"sealed,omitempty"`
+	// extra is what a later release wrote that this one does not know
+	// (keep.go).
+	extra unknown
 }
 
 // privateDoc is what nobody outside the enclave may read of a mailbox: its
-// address and the Gmail account Google confirmed.
+// address and the Gmail account Google confirmed; for a provider mailbox,
+// which has no address, the provider account's stable identity (Subject, in
+// providers.Subject's canonical form), its display address as the provider
+// gave it (untrusted) and, for Gmail, the historyId read before the record's
+// commit (ADR 0042, H6).
 type privateDoc struct {
-	Address string     `json:"address"`
-	Source  *sourceDoc `json:"source,omitempty"`
+	Address       string     `json:"address"`
+	Source        *sourceDoc `json:"source,omitempty"`
+	Subject       string     `json:"subject,omitempty"`
+	Display       string     `json:"display,omitempty"`
+	GmailBaseline uint64     `json:"gmail_baseline,omitempty"`
+	extra         unknown
 }
 
 type sourceDoc struct {
 	Address    string    `json:"address"`
 	VerifiedAt time.Time `json:"verified_at"`
+	extra      unknown
+}
+
+// kind is where the record's mail comes from: forwarding for a record
+// without a kind.
+func (d *mailboxDoc) kind() contracts.MailboxKind {
+	if d == nil || d.Kind == "" {
+		return contracts.MailboxForwarding
+	}
+	return d.Kind
 }
 
 // recState is what reading a mailbox's record found.
@@ -303,6 +357,9 @@ func (s *Service) load(ctx context.Context, id string) (*loaded, error) {
 		l.state = stCancelled
 	default:
 		return nil, errors.New("mailboxes: a mailbox's record in a state it cannot be in")
+	}
+	if k := doc.Kind; k != "" && k != contracts.MailboxForwarding && !k.FromProvider() {
+		return nil, errors.New("mailboxes: a mailbox's record of a kind it cannot be")
 	}
 	return l, nil
 }
@@ -385,12 +442,14 @@ type listDoc struct {
 	State     string      `json:"state"`
 	Mailboxes []listEntry `json:"mailboxes"`
 	Made      []time.Time `json:"made"`
+	extra     unknown
 }
 
 type listEntry struct {
 	ID      string    `json:"id"`
 	Rcpt    string    `json:"rcpt"`
 	AddedAt time.Time `json:"added_at"`
+	extra   unknown
 }
 
 func (l *listDoc) find(id string) (listEntry, bool) {

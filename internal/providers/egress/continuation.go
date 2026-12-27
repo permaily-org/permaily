@@ -45,7 +45,9 @@ const graphHost = "graph.microsoft.com"
 // URL to follow, rebuilt from its checked parts: https, Graph's host with no
 // port, userinfo or fragment, `/v1.0/me` (never `users/…`), c's operation in
 // one of its documented path forms, the folder id once percent-decoded (and
-// for the `('…')` form unquoted) equal to c's folder, and as its query, each
+// for the `('…')` form unquoted) equal to c's folder (a delta's collection
+// also in Microsoft's lowercase `mailfolders`, rebuilt as `mailFolders`),
+// and as its query, each
 // parameter once: a delta exactly one `$skiptoken` or `$deltatoken` and at
 // most the `$select` c's request sent; a folder listing exactly one
 // `$skiptoken` or `$skip` (a plain decimal of at most 9 digits) and at most
@@ -80,9 +82,15 @@ func (p *Policy) Continuation(link string, c Cursor) (*url.URL, error) {
 }
 
 // continuationPath is the escaped path of c's operation for the folder the
-// link names, in the link's own form, when that folder is c's.
+// link names, in the link's own form, when that folder is c's. A delta's
+// link may spell the collection `mailfolders`, as Microsoft's own example
+// links do (https://learn.microsoft.com/en-us/graph/delta-query-messages);
+// it is rebuilt in the canonical `mailFolders`, the policy's spelling.
 func continuationPath(escaped string, c Cursor) (string, bool) {
 	const base = "/v1.0/me/mailFolders"
+	if rest, ok := strings.CutPrefix(escaped, "/v1.0/me/mailfolders"); ok && c.Listing == MessagesDelta {
+		escaped = base + rest
+	}
 	if c.Listing == FolderListing {
 		return base, escaped == base && c.Folder == ""
 	}

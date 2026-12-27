@@ -43,8 +43,8 @@ func (w webhookConnections) Subscription(ctx context.Context, id string) (*webho
 	return w.s.Subscription(ctx, id)
 }
 
-func (w webhookConnections) Admit(ctx context.Context, id string) (*webhooks.Subscription, webhooks.Permit, error) {
-	return w.s.Admit(ctx, id)
+func (w webhookConnections) Admit(ctx context.Context, id string, m *webhooks.Match) (*webhooks.Subscription, webhooks.Permit, error) {
+	return w.s.Admit(ctx, id, m)
 }
 
 func (w webhookConnections) Pending(ctx context.Context, id string, after webhooks.Progress) (*webhooks.Evaluation, error) {
@@ -83,9 +83,14 @@ func (s *Service) connFreshAt(ctx context.Context, id string) (*connDoc, store.M
 }
 
 // webhookConn is a connection with a webhook, read as Subscription reads
-// it: webhooks.ErrNoWebhook for one that has none or was removed.
-func (s *Service) webhookConn(ctx context.Context, id string) (*connDoc, store.Mark, time.Time, error) {
-	d, at, read, err := s.connFreshAt(ctx, id)
+// it (from a read at most ConnectionFresh old, or now when fresh):
+// webhooks.ErrNoWebhook for one that has none or was removed.
+func (s *Service) webhookConn(ctx context.Context, id string, fresh bool) (*connDoc, store.Mark, time.Time, error) {
+	get := s.connFreshAt
+	if fresh {
+		get = s.readConnAt
+	}
+	d, at, read, err := get(ctx, id)
 	if err != nil {
 		return nil, at, read, err
 	}
@@ -116,12 +121,14 @@ func (s *Service) webhookBasis(ctx context.Context, d *connDoc, at store.Mark) (
 
 // Subscription implements webhooks.Connections.
 func (s *Service) Subscription(ctx context.Context, id string) (*webhooks.Subscription, error) {
-	sub, _, err := s.subscription(ctx, id)
+	sub, _, err := s.subscription(ctx, id, false)
 	return sub, err
 }
 
-func (s *Service) subscription(ctx context.Context, id string) (*webhooks.Subscription, *connDoc, error) {
-	d, at, read, err := s.webhookConn(ctx, id)
+// subscription is the connection's webhook as a call rests on it, from
+// reads at most ConnectionFresh old, or made now when fresh.
+func (s *Service) subscription(ctx context.Context, id string, fresh bool) (*webhooks.Subscription, *connDoc, error) {
+	d, at, read, err := s.webhookConn(ctx, id, fresh)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -133,7 +140,7 @@ func (s *Service) subscription(ctx context.Context, id string) (*webhooks.Subscr
 	}
 	basis, rulesErr := s.webhookBasis(ctx, d, at)
 	sub.Basis = basis
-	readAt, why, err := s.webhookAuthority(ctx, d)
+	readAt, why, err := s.webhookAuthority(ctx, d, fresh)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -165,11 +172,11 @@ func (s *Service) subscription(ctx context.Context, id string) (*webhooks.Subscr
 // cannot be read or its record is refused (ErrInvalidToken wrapping it):
 // nothing calls either way. It answers the oldest instant what it used was
 // read at.
-func (s *Service) webhookAuthority(ctx context.Context, d *connDoc) (time.Time, webhooks.Skip, error) {
+func (s *Service) webhookAuthority(ctx context.Context, d *connDoc, fresh bool) (time.Time, webhooks.Skip, error) {
 	if !d.live(s.now()) || s.revokedHere(d.ID, "") {
 		return time.Time{}, webhooks.SkipEnded, nil
 	}
-	read, err := s.accountAuthority(ctx, d.Account, false)
+	read, err := s.accountAuthority(ctx, d.Account, fresh)
 	switch {
 	case refusedRecord(err):
 		s.count("webhook_list_refused")
@@ -211,17 +218,41 @@ const admitTries = 3
 // errAdmitBusy is an admission that kept meeting stops.
 var errAdmitBusy error = &kind{"connections: the webhook kept changing"}
 
+// admitCheckAtLeast is the least time Admit leaves a match's source check
+// (ADR 0042, J6): a cached read that leaves it less, as one made seconds
+// before by a vendor's read, is read again, so a check gets the four
+// seconds of its permit's five that the record counts on, not a minute's
+// deferral of a notice that goes today.
+const admitCheckAtLeast = 3 * time.Second
+
 // Admit implements webhooks.Connections: the permit is registered only if
 // no stop came through this enclave since the read began, so a stop that
-// returned cut every permit a call could start with.
-func (s *Service) Admit(ctx context.Context, id string) (*webhooks.Subscription, webhooks.Permit, error) {
+// returned cut every permit a call could start with. For a match, every
+// one of its messages is checked again after that read and before the
+// permit (ADR 0042, I3), inside the permit's freshness (J6): its WriteBy
+// still counts from the read, which comes first.
+func (s *Service) Admit(ctx context.Context, id string, m *webhooks.Match) (*webhooks.Subscription, webhooks.Permit, error) {
 	for range admitTries {
 		gen := s.permitGen(id)
-		sub, d, err := s.subscription(ctx, id)
+		sub, d, err := s.subscription(ctx, id, false)
+		if err == nil && sub.Calls && m != nil && webhookWriteBy(sub.ReadAt, d.EndsAt).Sub(s.now()) < admitSlack+admitCheckAtLeast {
+			sub, d, err = s.subscription(ctx, id, true)
+		}
 		if err != nil || !sub.Calls {
 			return sub, nil, err
 		}
-		if p, ok := s.registerPermit(id, gen, webhookWriteBy(sub.ReadAt, d.EndsAt)); ok {
+		writeBy := webhookWriteBy(sub.ReadAt, d.EndsAt)
+		if m != nil {
+			err := s.admitSources(ctx, d, m.Messages, writeBy)
+			if errors.Is(err, errSourceChanged) {
+				sub.Calls, sub.Why = false, webhooks.SkipChanged
+				return sub, nil, nil
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		if p, ok := s.registerPermit(id, gen, writeBy); ok {
 			return sub, p, nil
 		}
 	}
@@ -464,11 +495,11 @@ func (s *Service) accountWebhooks(ctx context.Context, account string) ([]string
 // Nothing is evaluated while the model cannot be asked for the account or
 // its rules cannot be read.
 func (s *Service) Pending(ctx context.Context, id string, after webhooks.Progress) (*webhooks.Evaluation, error) {
-	d, at, _, err := s.webhookConn(ctx, id)
+	d, at, _, err := s.webhookConn(ctx, id, false)
 	if err != nil {
 		return nil, err
 	}
-	if _, why, err := s.webhookAuthority(ctx, d); err != nil {
+	if _, why, err := s.webhookAuthority(ctx, d, false); err != nil {
 		return nil, err
 	} else if why != "" {
 		return nil, errWebhookRefused
@@ -494,8 +525,11 @@ func (s *Service) Pending(ctx context.Context, id string, after webhooks.Progres
 	var cands []webhooks.Cursor
 	for _, mbx := range d.Mailboxes {
 		box, err := s.cfg.Mailboxes.OpenForConnection(ctx, d.Account, mbx)
-		if errors.Is(err, contracts.ErrNotFound) {
-			continue // the mailbox was removed: nothing of it is told
+		if errors.Is(err, contracts.ErrNotFound) || errors.Is(err, contracts.ErrSourceClosed) {
+			// The mailbox was removed, or the image closes it to vendors
+			// (ADR 0042, "The owner's legal gate"): nothing of it is told,
+			// and the connection's other mailboxes go on.
+			continue
 		}
 		if err != nil {
 			return nil, err
@@ -515,13 +549,35 @@ func (s *Service) Pending(ctx context.Context, id string, after webhooks.Progres
 	var leave []webhooks.Cursor
 	ask := s.asking(ctx, disc)
 	for _, c := range cands {
-		o, err := s.cfg.Discloser.Message(ask, boxes[c.Mailbox], disc, c.Message)
+		box := boxes[c.Mailbox]
+		// A provider's history never notifies, and a message whose deletion
+		// committed is passed over as not found (ADR 0042, choice 7, J1),
+		// before anything of it is evaluated.
+		over, err := s.passedOver(ctx, box, c.Message)
+		if err != nil {
+			return nil, err
+		}
+		var o inbox.Outcome
+		if !over {
+			o, err = s.cfg.Discloser.Message(ask, box, disc, c.Message)
+		}
 		switch {
-		case errors.Is(err, contracts.ErrNotFound):
+		case over, errors.Is(err, contracts.ErrNotFound):
 		case err != nil:
 			return nil, err
 		case o.Disclosed != nil:
-			leave = append(leave, c)
+			// A provider message whose mirrored deletion committed is passed
+			// over too (K3), so the rewind never remakes a notice from it.
+			mirrored, err := s.cfg.Sources.Mirrored(ctx, box, c.Message)
+			if errors.Is(err, contracts.ErrNotFound) {
+				mirrored, err = true, nil // gone since: as not found
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !mirrored {
+				leave = append(leave, c)
+			}
 		}
 		if c.Compare(through) > 0 {
 			through = c
@@ -633,13 +689,14 @@ func (s *Service) arrivalSpan(ctx context.Context, box inbox.Box, list inbox.Dis
 	return got, false, nil
 }
 
-// Recheck implements webhooks.Connections.
+// Recheck implements webhooks.Connections: the basis read now, then every
+// message of the match (checkSources).
 func (s *Service) Recheck(ctx context.Context, id string, m webhooks.Match) (bool, error) {
-	d, at, _, err := s.webhookConn(ctx, id)
+	d, at, _, err := s.webhookConn(ctx, id, false)
 	if err != nil {
 		return false, err
 	}
-	if _, why, err := s.webhookAuthority(ctx, d); err != nil || why != "" {
+	if _, why, err := s.webhookAuthority(ctx, d, false); err != nil || why != "" {
 		return false, err
 	}
 	basis, err := s.webhookBasis(ctx, d, at)
@@ -649,28 +706,11 @@ func (s *Service) Recheck(ctx context.Context, id string, m webhooks.Match) (boo
 	if basis != m.Basis {
 		return false, nil
 	}
-	list := everythingDisclosure(d.Account)
-	for _, c := range m.Messages {
-		if !slices.Contains(d.Mailboxes, c.Mailbox) {
-			continue
-		}
-		box, err := s.cfg.Mailboxes.OpenForConnection(ctx, d.Account, c.Mailbox)
-		if errors.Is(err, contracts.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		o, err := s.cfg.Discloser.Message(ctx, box, list, c.Message)
-		if errors.Is(err, contracts.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if o.Disclosed != nil {
-			return true, nil
-		}
+	switch err := s.checkSources(ctx, d, m.Messages); {
+	case errors.Is(err, errSourceChanged):
+		return false, nil
+	case err != nil:
+		return false, err
 	}
-	return false, nil
+	return true, nil
 }

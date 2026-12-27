@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { type Provider, providers } from './api.ts'
+import { type ConnectReason, connectReasonOf, type Provider, providers } from './api.ts'
 import { normalizeInvitation } from './invitation.ts'
 
 /**
@@ -77,11 +77,24 @@ function providerAnswer(pathname: string, fragment: URLSearchParams): ProviderAr
   return linked ? { screen, kind: 'linked', provider: linked } : null
 }
 
+let connect: ConnectReason | null = null
+
 /** Reads the address and cleans it. Call it before the router starts, and when the fragment changes. */
 export function takeArrival(): void {
   const { pathname, search, hash } = window.location
   let cleanSearch = search
   let cleanHash = hash
+
+  // How connecting a mailbox to a provider ended, when it did not (ADR 0042, "The trip", step 7): one of the fixed
+  // reasons, any other value the one that says least. Nothing else of the fragment is read, such as a provider's own
+  // words, and none of it stays in the address bar.
+  if (/^\/mailboxes\/?$/.test(pathname) && hash.length > 1) {
+    const fragment = new URLSearchParams(hash.slice(1))
+    if (fragment.has('connect_error')) {
+      setConnect(connectReasonOf(fragment.get('connect_error')))
+      cleanHash = ''
+    }
+  }
 
   if (pathname === '/sign-in' && hash.length > 1) {
     const fragment = new URLSearchParams(hash.slice(1))
@@ -231,6 +244,25 @@ export function providerArrivalSignedIn(): void {
 /** Forgets how a trip to a provider ended: it was said, or it is of no use any more. */
 export function dropProviderArrival(screen?: ProviderArrival['screen']): void {
   if (provider && (!screen || provider.screen === screen)) setProvider(null)
+}
+
+function setConnect(next: ConnectReason | null) {
+  if (connect === next) return
+  connect = next
+  for (const tell of watching) tell()
+}
+
+/** Forgets how connecting a mailbox ended: it was said. */
+export function dropConnectArrival(): void {
+  setConnect(null)
+}
+
+/**
+ * Why connecting a mailbox to a provider ended without one, until it is dropped: memory only, so a reload, Back or a
+ * restored tab says nothing.
+ */
+export function useConnectArrival(): ConnectReason | null {
+  return useSyncExternalStore(watch, () => connect)
 }
 
 function watch(tell: () => void) {

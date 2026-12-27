@@ -66,7 +66,7 @@ const (
 func VendorAPI(cfg ConnectionsConfig) http.Handler {
 	cfg = cfg.withDefaults()
 	v := &vendorAPI{cfg: cfg}
-	mux := http.NewServeMux()
+	mux := NewHostMux("api")
 	mux.HandleFunc(oauth.PathAPI+"/connection", v.route("connection", http.MethodGet, false, v.info))
 	mux.HandleFunc(oauth.PathAPI+"/messages/search", v.route("search", http.MethodPost, sendsMail, v.search))
 	mux.HandleFunc(oauth.PathAPI+"/messages/{id}", v.route("read", http.MethodGet, sendsMail, v.read))

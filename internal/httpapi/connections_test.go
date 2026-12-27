@@ -115,7 +115,7 @@ func newConnApp(t *testing.T, opts ...func(*httpapi.ConnectionsConfig)) *connApp
 	for _, o := range opts {
 		o(&cfg)
 	}
-	app, api, mcp := httpapi.NewAppMux(), http.NewServeMux(), http.NewServeMux()
+	app, api, mcp := httpapi.NewAppMux(), httpapi.NewHostMux("api"), httpapi.NewHostMux("mcp")
 	api.Handle("/", router.Hello("api"))
 	mcp.Handle("/", router.Hello("mcp"))
 	spa := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -284,7 +284,7 @@ func TestV42TheAuthorizationPageServesTheAppAndReadsNothing(t *testing.T) {
 	if strings.HasPrefix(oauth.PathAuthorize, "/api/") {
 		t.Fatal("the authorization page is under /api/")
 	}
-	if got := httpapi.CrossSiteExceptions(); len(got) != 1 || got[0].Path != httpapi.ProviderCallback {
+	if got := httpapi.CrossSiteExceptions(); len(got) != 2 || got[0].Path != httpapi.ProviderCallback || got[1].Path != httpapi.MailConnectCallback {
 		t.Fatalf("the cross-site exceptions changed: %v", got)
 	}
 	const query = "?response_type=code&client_id=https%3A%2F%2Fclaude.ai%2Foauth%2Fclaude-code-client-metadata&state=st4te&code_challenge=c"

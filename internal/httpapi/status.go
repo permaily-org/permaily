@@ -47,6 +47,13 @@ type StatusSources struct {
 	// vendor that is not verified, a subscription or a count of webhooks;
 	// nil when the image calls none.
 	Webhooks func() *attestation.WebhooksStatus
+	// Providers describes reading mail from providers (ADR 0042, "What
+	// /status and permaily-verify show"): the image's compiled
+	// configuration, its egress policy and scopes, and whether each
+	// secret is set and the kinds are ready now; never a count, an
+	// address, an account, a mailbox or a provider's words. Nil when the
+	// image has no mailboxes.
+	Providers func(context.Context) *attestation.ProvidersStatus
 }
 
 // Status returns a handler for GET /status. The response has no signature: a
@@ -54,7 +61,7 @@ type StatusSources struct {
 // attestation document (attestation.FetchStatus).
 func Status(src StatusSources) http.Handler {
 	tls, root, sigstore, anchors, mail, admin, model, conns := src.TLS, src.Root, src.Sigstore, src.Anchors, src.Mail, src.Admin, src.Model, src.Connections
-	notices, hooks := src.Notices, src.Webhooks
+	notices, hooks, provs := src.Notices, src.Webhooks, src.Providers
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -97,6 +104,9 @@ func Status(src StatusSources) http.Handler {
 		}
 		if hooks != nil {
 			st.Webhooks = hooks()
+		}
+		if provs != nil {
+			st.Providers = provs(r.Context())
 		}
 		writeJSON(w, st)
 	})

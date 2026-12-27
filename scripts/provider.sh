@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Gives the enclave the application registered at Google, GitHub, Meta or
-# Microsoft, so people can sign in with it; takes one away; or lists which
-# are set. The secret goes to the enclave over TLS and is kept there sealed:
+# Microsoft, so people can sign in with it, or one of the mail applications
+# (google-mail, microsoft-mail: ADR 0042, "The applications"), so mailboxes
+# can be connected to Gmail or Outlook; takes one away; or lists which are
+# set. A mail application is taken only with the client id the running image
+# compiles (deploy/enclave.json's providers.google.client_id or
+# providers.microsoft.client_id), and may be set while providers are dormant.
+# The secret goes to the enclave over TLS and is kept there sealed:
 # it is never answered back, and this script never prints it. Before it sends
 # anything, it verifies the enclave with permaily-verify, and the token and the
 # secret then go only to the TLS key that verification attested
@@ -12,6 +17,7 @@
 #   scripts/provider.sh set google <client-id>            the secret is read from standard input
 #   scripts/provider.sh set google <client-id> <file>     the secret is read from a file
 #   scripts/provider.sh remove google                     the provider is off from then
+#   scripts/provider.sh set google-mail <client-id>       Gmail's mail application (its own Google Cloud project)
 #
 # The secret is never an argument: arguments are seen by every process of the
 # machine, and stay in the shell's history. From a terminal it is asked for
@@ -21,6 +27,8 @@
 #   PERMAILY_API          base URL of the enclave (default https://api.permaily.com)
 #   PERMAILY_ADMIN_TOKEN  admin token (default: ~/.config/permaily/admin-token)
 #   PERMAILY_CA_FILE      extra CA certificate, for a staging image
+#   PERMAILY_STAGING=1    a staging image in the providers' staging mode, with PERMAILY_STAGING_TEST_SUBJECTS
+#                         and PERMAILY_STAGING_READY: verified as staging, never as production (scripts/attested.sh)
 #   PERMAILY_PCRS         pcrs.json of the release the enclave runs, and/or PERMAILY_RELEASE, its tag
 #                         (alone, the release's pcrs.json authenticated by its build provenance, that very file):
 #                         nothing is sent before permaily-verify attests the enclave against it
@@ -33,7 +41,7 @@
 # unless PERMAILY_VERIFY and PERMAILY_PCRS are both set.
 set -euo pipefail
 
-usage() { sed -n '2,33p' "$0"; exit 2; }
+usage() { sed -n '2,41p' "$0"; exit 2; }
 
 action=${1:-list}
 provider=${2:-}
@@ -43,8 +51,8 @@ case $action in
   remove) [[ $# -eq 2 ]] || usage ;;
   *) usage ;;
 esac
-if [[ $action != list && ! $provider =~ ^(google|github|meta|microsoft)$ ]]; then
-  echo "$provider is not a provider: google, github, meta or microsoft" >&2
+if [[ $action != list && ! $provider =~ ^(google|github|meta|microsoft|google-mail|microsoft-mail)$ ]]; then
+  echo "$provider is not a provider: google, github, meta, microsoft, google-mail or microsoft-mail" >&2
   exit 2
 fi
 
@@ -83,6 +91,15 @@ case $action in
       | . as $name
       | if $set[$name] then "\($name + " " * (10 - ($name | length)))on   \($set[$name].client_id)  (set \($set[$name].set_at[0:16] | sub("T"; " ")) UTC)"
         else "\($name + " " * (10 - ($name | length)))off" end' "$work/response.json"
+    # The mail applications, each at its own path: 404 is not set.
+    for name in google-mail microsoft-mail; do
+      ask GET "/v1/admin/providers/$name"
+      case $code in
+        200) jq -r --arg name "$name" '"\($name + " " * (16 - ($name | length)))on   \(.client_id | strings | gsub("[[:cntrl:]]"; " "))  (set \(.set_at[0:16] | sub("T"; " ")) UTC)"' "$work/response.json" ;;
+        404) printf '%-16s off\n' "$name" ;;
+        *) refused "did not say whether $name is set" ;;
+      esac
+    done
     ;;
   set)
     client_id=$3

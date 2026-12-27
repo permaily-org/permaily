@@ -159,7 +159,12 @@ if [[ -n \${STUB_SWAP:-} ]]; then
   curl -q -sS --cacert "$PERMAILY_CA_FILE" -o /dev/null "$url/attestation"
   touch "$STUB_SWAP"
 fi
-jq -n --arg url "$url" --arg spki "\${STUB_ATTESTED}" '{ok: true, hosts: [{url: $url, ok: true, tls_spki_sha256: $spki}]}'
+# What was verified: a staging verification when asked for (-staging-providers), production's
+# otherwise, said as the verifier says it; STUB_VERIFICATION makes it say something else.
+verification=production
+[[ " $* " != *" -staging-providers "* ]] || verification=staging
+verification=\${STUB_VERIFICATION:-$verification}
+jq -n --arg url "$url" --arg spki "\${STUB_ATTESTED}" --arg v "$verification" '{ok: true, verification: $v, hosts: [{url: $url, ok: true, tls_spki_sha256: $spki}]}'
 `,
   )
   chmodSync(join(dir, 'permaily-verify'), 0o755)
@@ -598,6 +603,84 @@ describe('the token and secrets go only to the attested key', () => {
     expect(seen.map((s) => s.server)).toEqual(['enclave'])
     expect(seen[0].request).toContain(secret)
     expect(stdout + stderr).not.toContain(secret)
+  })
+
+  test('a mail application is set, listed and removed at its own path', async () => {
+    answers = {
+      'PUT /v1/admin/providers/google-mail': {
+        status: 200,
+        body: { provider: 'google-mail', client_id: 'mail-1', set_at: '2026-12-24T10:00:00Z' },
+      },
+      'GET /v1/admin/providers': { status: 200, body: { providers: [] } },
+      'GET /v1/admin/providers/google-mail': {
+        status: 200,
+        body: { provider: 'google-mail', client_id: 'mail-1', set_at: '2026-12-24T10:00:00Z' },
+      },
+      'DELETE /v1/admin/providers/microsoft-mail': { status: 204, body: null },
+    }
+    seen = []
+    const set = await run('provider.sh', 'set', 'google-mail', 'mail-1', secretFile())
+    expect(set.exit).toBe(0)
+    expect(set.stderr).toContain('google-mail is on')
+    expect(seen[0].request).toContain('PUT /v1/admin/providers/google-mail')
+    expect(seen[0].request).toContain(secret)
+    expect(set.stdout + set.stderr).not.toContain(secret)
+    const list = await run('provider.sh')
+    expect(list.exit).toBe(0)
+    expect(list.stdout).toMatch(/google-mail\s+on\s+mail-1/)
+    // Not set: 404 at its path.
+    expect(list.stdout).toMatch(/microsoft-mail\s+off/)
+    const removed = await run('provider.sh', 'remove', 'microsoft-mail')
+    expect(removed.exit).toBe(0)
+    const other = await run('provider.sh', 'set', 'outlook-mail', 'x', secretFile())
+    expect(other.exit).toBe(2)
+  })
+
+  // The staging mode (ADR 0042): a staging verification only when asked, with its pins, and
+  // never one in place of the other.
+  test('a staging image gets the secret only through a staging verification asked for', async () => {
+    answers = provider
+    const stagingEnv = {
+      PERMAILY_STAGING: '1',
+      PERMAILY_STAGING_TEST_SUBJECTS: '2',
+      PERMAILY_STAGING_READY: 'false',
+    }
+    seen = []
+    rmSync(join(dir, 'verify-runs'), { force: true })
+    const ok = await runWith(stagingEnv, 'provider.sh', 'set', 'google', 'id-1', secretFile())
+    expect(ok.exit).toBe(0)
+    expect(ok.stderr).toContain('as a STAGING image')
+    expect(seen.map((s) => s.server)).toEqual(['enclave'])
+    expect(readFileSync(join(dir, 'verify-runs'), 'utf8')).toContain(
+      '-staging-providers -staging-test-subjects 2 -staging-ready false',
+    )
+    for (const env of [
+      { PERMAILY_STAGING: '1' },
+      {
+        PERMAILY_STAGING: '1',
+        PERMAILY_STAGING_TEST_SUBJECTS: '0',
+        PERMAILY_STAGING_READY: 'false',
+      },
+      { PERMAILY_STAGING: '1', PERMAILY_STAGING_TEST_SUBJECTS: '2', PERMAILY_STAGING_READY: 'yes' },
+      { PERMAILY_STAGING: 'yes' },
+    ]) {
+      seen = []
+      const refused = await runWith(env, 'provider.sh', 'set', 'google', 'id-1', secretFile())
+      expect(refused.exit).toBe(2)
+      expect(refused.stderr).toContain('Nothing was sent')
+      expect(seen).toEqual([])
+    }
+    // A verifier that answers the other verification is refused either way.
+    for (const env of [
+      { STUB_VERIFICATION: 'staging' },
+      { ...stagingEnv, STUB_VERIFICATION: 'production' },
+    ]) {
+      seen = []
+      const refused = await runWith(env, 'provider.sh', 'set', 'google', 'id-1', secretFile())
+      expect(refused.exit).toBe(1)
+      expect(refused.stderr).toContain('did not verify')
+      expect(seen).toEqual([])
+    }
   })
 
   test('a server with another valid certificate for the name gets neither the secret nor the token', async () => {

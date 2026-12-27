@@ -148,8 +148,12 @@ func (s *Service) record(ctx context.Context, sl slot, account string) (contract
 	if err != nil {
 		return contracts.MailboxRecord{}, err
 	}
+	state := stateOf(d)
+	if d.kind().FromProvider() && state != contracts.MailboxPaused && !s.kindOpen(d.kind()) {
+		state = contracts.MailboxProviderOff
+	}
 	return contracts.MailboxRecord{
-		ID: d.ID, Account: d.Account, State: stateOf(d), CreatedAt: d.CreatedAt, RetentionDays: set.retentionDays,
+		ID: d.ID, Account: d.Account, State: state, CreatedAt: d.CreatedAt, RetentionDays: set.retentionDays,
 		ReceivingSince: d.ReceivingSince, PausedAt: d.PausedAt, Verified: !d.VerifiedAt.IsZero(),
 	}, nil
 }

@@ -365,8 +365,10 @@ pages:
 	for index < len(mailboxes) {
 		mbx := mailboxes[index]
 		box, err := s.cfg.Mailboxes.OpenForConnection(ctx, g.Account, mbx)
-		if errors.Is(err, contracts.ErrNotFound) {
-			index, before = index+1, "" // a mailbox no longer there is skipped, never read
+		if errors.Is(err, contracts.ErrNotFound) || errors.Is(err, contracts.ErrSourceClosed) {
+			// A mailbox no longer there, or one the image closes to vendors
+			// (ADR 0042, "The owner's legal gate"), is skipped, never read.
+			index, before = index+1, ""
 			continue
 		}
 		if err != nil {
@@ -464,6 +466,12 @@ func (s *Service) refuseRead(ctx context.Context, r *reading, mbx, msg string, o
 // open opens the mailbox of a read, as not found when it is no longer there.
 func (s *Service) open(ctx context.Context, r *reading, mbx, msg string) (inbox.Box, error) {
 	box, err := s.cfg.Mailboxes.OpenForConnection(ctx, r.g.Account, mbx)
+	if errors.Is(err, contracts.ErrSourceClosed) {
+		// Closed to vendors by the image (ADR 0042): withheld as a mailbox
+		// the connection does not cover is, and the vendor told only that
+		// it is not found.
+		err = contracts.ErrNotFound
+	}
 	if err != nil {
 		return box, s.refuseRead(ctx, r, mbx, msg, inbox.Outcome{}, err)
 	}

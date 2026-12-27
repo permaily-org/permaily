@@ -126,8 +126,11 @@ func TestRefuseCrossSiteBeforeAnything(t *testing.T) {
 // /api/ that reads no session.
 func TestCrossSiteExceptionsAreNamed(t *testing.T) {
 	list := httpapi.CrossSiteExceptions()
-	if len(list) != 1 || list[0].Method != http.MethodGet || list[0].Path != httpapi.ProviderCallback ||
-		httpapi.ProviderCallback != "/api/v1/auth/provider/callback" {
+	// Signing in's callback (ADR 0017), and connecting a mailbox's (ADR
+	// 0042, "The trip", step 3).
+	if len(list) != 2 || list[0].Method != http.MethodGet || list[0].Path != httpapi.ProviderCallback ||
+		httpapi.ProviderCallback != "/api/v1/auth/provider/callback" ||
+		list[1].Method != http.MethodGet || list[1].Path != httpapi.MailConnectCallback || httpapi.MailConnectCallback != "/api/v1/mailboxes/connect/callback" {
 		t.Fatalf("the exceptions changed: %+v; each new one needs its reason and ADR 0026's list", list)
 	}
 	for _, e := range list {

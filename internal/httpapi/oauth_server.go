@@ -25,8 +25,8 @@ const metadataCache = "public, max-age=3600"
 // handler (webui.Handler()), which the authorization page serves.
 type ConnectionsMounts struct {
 	App *AppMux
-	API *http.ServeMux
-	MCP *http.ServeMux
+	API *AppMux
+	MCP *AppMux
 	SPA http.Handler
 }
 
@@ -108,7 +108,7 @@ func AuthorizePage(spa http.Handler) http.Handler {
 func AuthorizationServer(cfg ConnectionsConfig) http.Handler {
 	cfg = cfg.withDefaults()
 	s := &oauthServer{cfg: cfg}
-	mux := http.NewServeMux()
+	mux := NewHostMux("api")
 	mux.Handle(oauth.PathServerMetadata, metadata(func() any { return cfg.Metadata(cfg.OAuth) }))
 	mux.Handle(oauth.PathResourceMetadata+oauth.PathAPI, metadata(func() any { return cfg.ResourceMetadata(cfg.OAuth, contracts.ResourceAPI) }))
 	mux.Handle(oauth.PathToken, s.endpoint("token", true, s.token))

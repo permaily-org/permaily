@@ -50,12 +50,16 @@ const (
 // in raw form as base64url inside its JSON, and a Graph message's MIME,
 // whose last byte lets its reader tell a message over 25 MiB from one of
 // 25 MiB. SmallBody bounds every answer the record gives no bound: a
-// token, a key set, a profile, one folder, a message's metadata.
+// token, a key set, a profile, one folder, a message's metadata. ErrorBody
+// bounds what is read of an answer that is not a success, whatever its
+// route: it is read for its error code alone, so its status and headers
+// are the answer whatever its body announces or holds.
 const (
 	PageBody     = 4 << 20
 	GmailRawBody = 34 << 20
 	GraphMIME    = 25<<20 + 1
 	SmallBody    = 64 << 10
+	ErrorBody    = 64 << 10
 )
 
 // Route is one method and path template of a destination. A template's

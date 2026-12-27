@@ -30,6 +30,8 @@ export default defineConfig({
         'src/pages/settings/account/**',
         'src/pages/admin/**',
         'src/pages/accounts/**',
+        // Mailboxes read from a provider (ADR 0042).
+        'src/pages/mailboxes/**',
         'src/pages/inbox/**',
         // The consent screen and the connections pages on the server (ADR 0030).
         'src/pages/consent/ConsentPage.tsx',
@@ -75,6 +77,7 @@ export default defineConfig({
         },
         'src/pages/admin/**': { statements: 97, branches: 92, functions: 100, lines: 100 },
         'src/pages/accounts/**': { statements: 97, branches: 88, functions: 100, lines: 100 },
+        'src/pages/mailboxes/**': { statements: 98, branches: 95, functions: 98, lines: 100 },
         'src/pages/inbox/**': { statements: 98, branches: 92, functions: 100, lines: 100 },
         'src/pages/consent/**': { statements: 95, branches: 89, functions: 98, lines: 98 },
         'src/pages/connections/**': { statements: 97, branches: 87, functions: 96, lines: 98 },

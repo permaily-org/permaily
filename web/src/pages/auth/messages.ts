@@ -88,6 +88,27 @@ const messages: Record<ApiErrorCode, string> = {
     'A model decides part of this. Read what is sent to it for rules, and agree, before it is asked.',
   rule_words_unusable:
     "Permaily couldn't turn that into a rule. Write it another way, or build it from the conditions below.",
+  // Connecting a mailbox to a provider (ADR 0042, "The trip"). `provider_failed` is the sign-in's above; the screens
+  // that connect say their own (pages/mailboxes/words.ts).
+  cancelled: 'Connecting was cancelled at the provider.',
+  admin_approval_needed:
+    "Your organisation's administrator needs to approve Permaily first. Ask them, then connect again.",
+  scope_not_granted:
+    'Permaily needs permission to read your mail, and only that. Connect again and allow it.',
+  provider_account_in_use: 'That account is connected to another of your mailboxes already.',
+  provider_account_mismatch:
+    "That's another account than the one this mailbox reads. Connect again with the same account.",
+  too_many_reconnects:
+    'This mailbox was connected again too many times lately. Try again in a few days.',
+  signed_out: 'You were signed out while connecting. Sign in, then connect again.',
+  providers_closed: "Connecting that kind of mailbox isn't available right now.",
+  invalid_history: 'Choose how far back to copy mail: none, 30 or 90 days.',
+  imap_host_unknown: "Permaily doesn't connect to that provider. Choose one from the list.",
+  imap_login_failed:
+    'The provider refused that username and app password. Check both, or make a new app password.',
+  imap_disabled: 'IMAP is off for that account. Turn it on in its settings, then try again.',
+  source_closed:
+    "This mailbox's mail can't be used for that: Permaily doesn't send it to its model or to apps.",
   other: 'Something went wrong on our side. Try again in a moment.',
 }
 

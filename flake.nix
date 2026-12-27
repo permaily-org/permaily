@@ -24,10 +24,10 @@
           goBin = args: pkgs.callPackage ./nix/go.nix ({ inherit rev; } // args);
           enclaveBin = goBin { subPackage = "permaily-enclave"; goarch = "arm64"; inherit web; };
           awsBlobs = pkgs.callPackage ./nix/aws-blobs.nix { };
-          mkEif = { acmeDirectory, staging ? false }: pkgs.callPackage ./nix/eif.nix {
+          mkEif = { acmeDirectory, staging ? false, enclaveConfig ? null }: pkgs.callPackage ./nix/eif.nix ({
             nitro = nitro-util.lib.${system};
             inherit awsBlobs enclaveBin acmeDirectory staging;
-          };
+          } // pkgs.lib.optionalAttrs (enclaveConfig != null) { inherit enclaveConfig; });
         in
         rec {
           inherit web;
@@ -43,6 +43,22 @@
           # by the staging workflow can receive (deploy/enclave.json).
           eif-staging = mkEif { acmeDirectory = "https://acme-staging-v02.api.letsencrypt.org/directory"; staging = true; };
           default = eif;
+          # A production image with providers.staging_mode set does not
+          # evaluate (ADR 0042, the staging mode), while the same image
+          # without it does: built in CI beside the images.
+          staging-mode-refused =
+            let
+              base = builtins.fromJSON (builtins.readFile ./deploy/enclave.json);
+              production = mode: mkEif {
+                acmeDirectory = "https://acme-v02.api.letsencrypt.org/directory";
+                enclaveConfig = base // { providers = base.providers // { staging_mode = mode; }; };
+              };
+              withMode = builtins.tryEval (production true).drvPath;
+              without = builtins.tryEval (production false).drvPath;
+            in
+            if withMode.success then throw "a production image evaluated with providers.staging_mode"
+            else if !without.success then throw "the production image does not evaluate without providers.staging_mode either"
+            else pkgs.runCommand "staging-mode-refused" { } "touch $out";
         });
 
       devShells = forAll (system: pkgs: {
