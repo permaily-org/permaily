@@ -17,6 +17,7 @@ import (
 )
 
 func TestSixteenthIMAPClaimsAtBothRows(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct{ storage, command time.Duration }{{100 * time.Millisecond, 6 * time.Second}, {500 * time.Millisecond, 2 * time.Second}} {
 		for _, mode := range []string{"stored", "stale-imports", "presence"} {
 			t.Run(fmt.Sprintf("%s-%s/%s", row.storage, row.command, mode), func(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 )
 
 func TestFifteenthOrdinaryRotation(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxOutlook, contracts.MailboxIMAP} {
 		t.Run(string(kind), func(t *testing.T) {
 			w := realWorld(t, kind)
@@ -111,6 +112,7 @@ func TestFifteenthOrdinaryRotation(t *testing.T) {
 }
 
 func TestFifteenthReserveMeasuresWrites(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxOutlook, contracts.MailboxIMAP} {
 		t.Run(string(kind), func(t *testing.T) {
 			w := realWorld(t, kind)

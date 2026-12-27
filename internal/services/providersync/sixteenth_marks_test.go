@@ -16,6 +16,7 @@ import (
 // marks and the drops are a write a folder, and the reconciliation that
 // retires them ends, however many steps they take.
 func TestManyGoneFoldersAtASlowStoreAreRetired(t *testing.T) {
+	t.Parallel()
 	w := realWorld(t, contracts.MailboxOutlook)
 	w.history = 0
 	var ids []string

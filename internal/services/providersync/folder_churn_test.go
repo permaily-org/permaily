@@ -17,6 +17,7 @@ import (
 // MaxFolderDepth. More than MaxFolders come and go, 20 at a time; then a
 // new included folder's mail is copied.
 func TestFoldersThatComeAndGoLeaveRoom(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxOutlook, contracts.MailboxIMAP} {
 		for _, c := range []struct {
 			name              string

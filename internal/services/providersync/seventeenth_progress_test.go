@@ -92,6 +92,7 @@ func TestSeventeenthGraphMaintenanceEnds(t *testing.T) {
 // weekly cycles, four messages per cycle, with resets, deletion, expiry,
 // and enclave replacement. All three use their production adapter.
 func TestSeventeenthCalendarAging(t *testing.T) {
+	t.Parallel()
 	for _, kind := range contracts.MailboxProviderKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			w := realWorld(t, kind)

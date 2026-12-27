@@ -723,6 +723,19 @@ var simPinned = []struct {
 		name: "an undated graph item passed over while its folder was out is not owed, again", defect: "6m-undated-elsewhere", want: "", later: true,
 		script: generate(109937, contracts.MailboxOutlook, 30),
 	},
+	{
+		// An imap folder whose turn always comes in a poll's second step
+		// has its passed over additions enumerated: that step knows when
+		// the poll's listing began.
+		name: "a folder read in a poll's later step has its passed over mail enumerated", defect: "6m-listing-began", want: "", later: true,
+		script: generate(112418, contracts.MailboxIMAP, 30),
+	},
+	{
+		// A message stored from a folder just back in an included place and
+		// purged before that folder's first round: its copy is watched.
+		name: "a copy stored from a folder with no completed round is watched", defect: "6m-import-watched", want: "", later: true,
+		script: generate(2169, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 )
 
 func TestSixteenthResetDebts(t *testing.T) {
+	t.Parallel()
 	w := realWorld(t, contracts.MailboxOutlook)
 	w.history = 0
 	for i := 0; i < 180; i++ {

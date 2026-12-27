@@ -25,9 +25,14 @@ func (st *step) discover(everyStep bool) error {
 		if err := st.listFolders(); err != nil {
 			return err
 		}
-		st.ps.list = st.list
+		st.ps.list, st.ps.listBegan = st.list, st.listBegan
 	} else {
-		st.list = st.ps.list
+		// With when it began: a step without it judged no folder's passed
+		// over additions (imapVisit), and a folder whose turn always came
+		// in a poll's second step never had them enumerated (found by the
+		// simulation, IMAP 112418: its old epoch's copies and the
+		// reconciliation waited thirty days).
+		st.list, st.listBegan = st.ps.list, st.ps.listBegan
 	}
 	if st.ps.foldKeys == nil {
 		hs, err := st.listFolds()

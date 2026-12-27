@@ -314,9 +314,13 @@ func TestT101T165T59TheBreaksNotice(t *testing.T) {
 	cut.Wait(t)
 	cut.Fail(providersynctest.ErrCut)
 	<-done
+	b.Wait() // the polls its repair dispatched
 	a.Repair(bg)
+	a.Wait()
 	ns := w.queue.all()
-	if len(ns) != 2 || w.queue.distinct() != 1 {
+	// At least twice, by the two finders: the poll b's repair dispatched may
+	// tell it once more, under the same key, which the queue takes once.
+	if len(ns) < 2 || w.queue.distinct() != 1 {
 		t.Fatalf("%d queued under %d keys", len(ns), w.queue.distinct())
 	}
 	n := ns[0]
@@ -338,6 +342,7 @@ func TestT101T165T59TheBreaksNotice(t *testing.T) {
 	w.clock.Advance(providersync.NoticeWindow + time.Minute)
 	queued := len(w.queue.all())
 	a.Repair(bg)
+	a.Wait()
 	if len(w.queue.all()) != queued || !w.grantOf(a, id).Noticed {
 		t.Fatal("a break found after 23 hours was queued, or not written noticed")
 	}

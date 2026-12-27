@@ -175,6 +175,7 @@ func TestFourteenthEndedMailboxesReleaseDomainMemo(t *testing.T) {
 }
 
 func TestFourteenthWeeklyMailboxLivesRetireClaims(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []contracts.MailboxKind{contracts.MailboxGmail, contracts.MailboxOutlook, contracts.MailboxIMAP} {
 		t.Run(string(kind), func(t *testing.T) {
 			w := newWorld(t, kind)

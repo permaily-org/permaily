@@ -127,6 +127,9 @@ type work struct {
 	// is written (X9, graphPlaced).
 	listedParent string
 	prior        *mailboxes.ProviderClaim
+	// from: the Graph folder whose page made it, whose delta reports the
+	// message's removal from it later; "" for a pass's or a walk's work.
+	from string
 	// debt: its effect is terminal but leaves an obligation the step's end
 	// write keeps (a copy handed to the away pass): no unit prefix passes
 	// it (R11.1).
@@ -761,6 +764,11 @@ func (st *step) fetch(w *work) error {
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}
 	}
+	if st.kind == contracts.MailboxOutlook {
+		if err := st.watchImport(w); err != nil {
+			return err
+		}
+	}
 	err = st.imp().Import(st.ctx, st.box, w.c, mailboxes.ImportMessage{Raw: got.Body, Origin: origin, Date: date, CheckedIn: w.nonce})
 	switch {
 	case err == nil:
@@ -1202,6 +1210,36 @@ func (st *step) dropAway(w *work) error {
 	return st.deleteAway(ent)
 }
 
+// watchImport gives the copy about to be stored its away# entry when no
+// delta would report its message's removal: its parent, read after the
+// body, is not the folder whose page listed it, and that parent has no
+// completed round yet (a folder made, or back in an included place, since
+// the last listing). Purged before that folder's first round, the message
+// was named by nothing again and its copy stayed readable until its
+// retention (found by the simulation, Outlook 2169). Written before the
+// copy, so no cut leaves one without; the hourly pass hands it to the
+// folder once live, or deletes the entry of an import that ended with no
+// copy.
+func (st *step) watchImport(w *work) error {
+	if w.parent == w.from {
+		return nil
+	}
+	if reported, err := st.reportsRemovals(w.parent); err != nil || reported {
+		return err
+	}
+	prev, _, err := st.readAway(awayKey(w.c.Key))
+	if err != nil {
+		return err
+	}
+	if _, err := st.writeAway(w.c, prev); errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+		return errWait
+	} else if err != nil {
+		return err
+	}
+	st.e.count("import_watched")
+	return nil
+}
+
 // liveFolder says whether a Graph folder is one whose place this step read
 // is included, this step's sync read showed live, and whose fold#, read by
 // this step after its sync read, holds a completed round for that folder
@@ -1220,6 +1258,13 @@ func (st *step) liveFolder(w *work, folder string) (bool, error) {
 	if c, settled, err := st.readPlace(w, folder, st.sinceOf(&work{openedAt: since})); err != nil || !settled || c != providers.ClassIncluded {
 		return false, err
 	}
+	return st.reportsRemovals(folder)
+}
+
+// reportsRemovals says whether this step's sync read showed a Graph folder
+// included and live and its fold# holds a completed round for it: its delta
+// reports every later removal from it.
+func (st *step) reportsRemovals(folder string) (bool, error) {
 	h := st.folderHMAC(folder)
 	st.mu.Lock()
 	live := false

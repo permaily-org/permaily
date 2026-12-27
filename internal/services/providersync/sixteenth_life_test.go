@@ -24,6 +24,7 @@ import (
 )
 
 func TestSixteenthOrdinaryLife(t *testing.T) {
+	t.Parallel()
 	for _, kind := range contracts.MailboxProviderKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			w := realWorld(t, kind)
