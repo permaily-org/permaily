@@ -135,7 +135,11 @@ func runSim(t *testing.T, sc *simScript, keep bool) *simResult {
 						w, quietSince = r.oracle.writes, time.Now()
 						continue
 					}
-					if time.Since(quietSince) >= time.Hour && r.oracle.wouldSettle() && !r.oracle.foldsOwe() {
+					walked, at := r.walkedSinceFolders()
+					if walked && at.After(quietSince) {
+						quietSince = at
+					}
+					if walked && time.Since(quietSince) >= time.Hour && r.oracle.wouldSettle() && !r.oracle.foldsOwe() {
 						break
 					}
 				}
@@ -516,4 +520,26 @@ func TestSimScript(t *testing.T) {
 	}
 	seed, _ := strconv.ParseUint(seedS, 10, 64)
 	t.Log(generate(seed, contracts.MailboxKind(os.Getenv("PROVIDERSYNC_SIM_KIND")), envInt("PROVIDERSYNC_SIM_SIZE", 24)).Go())
+}
+
+// walkedSinceFolders says a Graph life's folders were walked whole since its
+// last folder step, and when: the first walk that began after it and was
+// completed (a quiet hour counts from there: what the walk finds is acted
+// on in the steps after it). A
+// walk's share is once a poll (H2): at a slow pace a walk takes hours (6k,
+// Outlook 102430: 26 folders at 21 s a call, two hours a walk, f1/sub
+// purged at 02:21 and found gone at 07:01), and the folder's absence and
+// its reconciliation are owed work, not writes in a settled hour.
+func (r *simRun) walkedSinceFolders() (bool, time.Time) {
+	if r.script.Kind != contracts.MailboxOutlook || r.oracle.folderStep.IsZero() {
+		return true, time.Time{}
+	}
+	r.prov.mu.Lock()
+	defer r.prov.mu.Unlock()
+	for _, w := range r.prov.walksDone {
+		if w.began.After(r.oracle.folderStep) {
+			return true, w.done
+		}
+	}
+	return false, time.Time{}
 }

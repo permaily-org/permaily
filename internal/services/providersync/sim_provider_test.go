@@ -186,6 +186,8 @@ type simProvider struct {
 	// folderAsked: what IMAP answers reported of a folder itself, each a
 	// fact about every occurrence of an older epoch in it (noteFolder).
 	folderAsked map[string][]simFolderAnswer
+	// walksDone: each walk completed, when it began and ended (6k).
+	walksDone []simWalkDone
 	// roundsFrom: when each Graph folder's round began from its first page.
 	roundsFrom map[string][]time.Time
 	seqNow     atomic.Uint64
@@ -1010,15 +1012,20 @@ const gRoot = "AQMkRoot"
 type simGraphSource struct{ *simSource }
 
 // simWalk is a walk's own state: the folders still to list, what it found.
+// simWalkDone is a completed walk of Graph's folders.
+type simWalkDone struct{ began, done time.Time }
+
 type simWalk struct {
 	queue []string
 	found map[string]providers.Folder
+	// began is when the walk read its first page (the root's children).
+	began time.Time
 }
 
 func (s *simGraphSource) Walk(ctx context.Context, w *providers.FolderWalk, max int) error {
 	st, _ := w.State.(*simWalk)
 	if st == nil {
-		st = &simWalk{queue: []string{gRoot}, found: map[string]providers.Folder{}}
+		st = &simWalk{queue: []string{gRoot}, found: map[string]providers.Folder{}, began: time.Now()}
 		w.State = st
 	}
 	for sent := 0; sent < max && !w.Done; sent++ {
@@ -1057,6 +1064,7 @@ func (s *simGraphSource) Walk(ctx context.Context, w *providers.FolderWalk, max 
 				}
 			}
 			w.Done, w.Complete = true, true
+			p.walksDone = append(p.walksDone, simWalkDone{began: st.began, done: time.Now()})
 		}
 		w.Requests++
 		w.Folders = len(st.found)
