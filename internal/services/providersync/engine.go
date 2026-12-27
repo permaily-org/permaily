@@ -111,7 +111,7 @@ type Engine struct {
 	refused map[string]time.Time
 	// owedFinish: deletions this enclave committed and could not end, by
 	// mailbox (finishOwed).
-	owedFinish map[string]map[providers.Occurrence]int
+	owedFinish map[string]map[providers.Occurrence]owedTry
 	// personDone are the claims the person deleted whose copy this
 	// enclave found gone (or deleted): looked at once.
 	personDone map[string]bool
@@ -204,7 +204,7 @@ func New(cfg Config) (*Engine, error) {
 	return &Engine{
 		cfg: cfg, clock: cfg.Clock, log: cfg.Log, name: random(16), started: now,
 		budgets: newBudgets(cfg.Clock, now), pool: cfg.Pool, ready: newAdmission(),
-		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, refused: map[string]time.Time{}, owedFinish: map[string]map[providers.Occurrence]int{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{},
+		accounts: map[string]string{}, tokens: map[string]heldToken{}, counts: map[string]int64{}, limits: map[string]int{}, unreadable: map[string]int{}, refused: map[string]time.Time{}, owedFinish: map[string]map[providers.Occurrence]owedTry{}, personDone: map[string]bool{}, walks: map[string]*graphWalks{}, seen: map[string]time.Time{},
 		keptPages: map[string]keptPage{}, keptLinks: map[string]keptPlace{}, keptParents: map[string]keptPlace{},
 	}, nil
 }
@@ -500,19 +500,19 @@ func (e *Engine) oweFinish(mailbox string, o providers.Occurrence) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.owedFinish == nil {
-		e.owedFinish = map[string]map[providers.Occurrence]int{}
+		e.owedFinish = map[string]map[providers.Occurrence]owedTry{}
 	}
 	m := e.owedFinish[mailbox]
 	if m == nil {
 		if len(e.owedFinish) >= memoMax {
-			e.owedFinish = map[string]map[providers.Occurrence]int{}
+			e.owedFinish = map[string]map[providers.Occurrence]owedTry{}
 			e.counts["memo_forgotten"]++
 		}
-		m = map[providers.Occurrence]int{}
+		m = map[providers.Occurrence]owedTry{}
 		e.owedFinish[mailbox] = m
 	}
 	if _, ok := m[o]; !ok && len(m) < memoMax {
-		m[o] = 0
+		m[o] = owedTry{}
 	}
 }
 
@@ -522,14 +522,43 @@ func (e *Engine) triedFinish(mailbox string, o providers.Occurrence) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	m := e.owedFinish[mailbox]
-	if _, ok := m[o]; !ok {
+	t, ok := m[o]
+	if !ok {
 		return
 	}
-	m[o]++
-	if m[o] >= OwedTriesMax {
+	t.tries++
+	m[o] = t
+	if t.tries >= OwedTriesMax {
 		delete(m, o)
 		e.counts["owed_given_up"]++
 	}
+}
+
+// owedTry is a claim owed its finish: how many tries waited, and when the
+// first began.
+type owedTry struct {
+	tries int
+	since time.Time
+}
+
+// owedSince is when the first try of an owed finish began, now if this is
+// it. The place of its message is judged by the links read since then, as a
+// unit's since its start: judged by those of one try, a message under three
+// folders or more that its kept links refuse was read again from nothing at
+// every try, two links at 20 s a call, and never ended (Outlook 441: 830
+// takeovers in thirty days).
+func (e *Engine) owedSince(mailbox string, o providers.Occurrence, now time.Time) time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.owedFinish[mailbox][o]
+	if !ok {
+		return now
+	}
+	if t.since.IsZero() {
+		t.since = now
+		e.owedFinish[mailbox][o] = t
+	}
+	return t.since
 }
 
 // OwedTriesMax bounds the tries, one a poll, of a claim the walk owes a

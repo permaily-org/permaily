@@ -74,7 +74,7 @@ func (st *step) finishOwed() error {
 		// Listed, through the one rule with no claim in hand: the stale
 		// claim it takes over keeps its first writer's origin, which the
 		// body read checks (toldLive), so a claim told live is admitted.
-		w := &work{o: o, op: opCheck, pass: passUnit, adm: importAdmission(admitInfo{listed: true}, providers.Change{}, nil), owed: true}
+		w := &work{o: o, op: opCheck, pass: passUnit, adm: importAdmission(admitInfo{listed: true}, providers.Change{}, nil), owed: true, since: st.e.owedSince(st.id(), o, st.e.now())}
 		err := st.one(w)
 		switch {
 		case w.terminal:
