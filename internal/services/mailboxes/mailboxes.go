@@ -17,6 +17,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/store"
 )
 
@@ -167,7 +168,45 @@ const (
 	NoticeDisconnected NoticeKind = "mailbox_disconnected"
 	NoticePaused       NoticeKind = "mailbox_paused"
 	NoticeResumed      NoticeKind = "mailbox_resumed"
+	// A provider mailbox's own words (ADR 0042, "Notices by mail"): the
+	// kind named in fixed words, never an address, and where to remove
+	// Permaily's access at the provider once it is disconnected.
+	NoticeAddedGmail          NoticeKind = "mailbox_added_gmail"
+	NoticeAddedOutlook        NoticeKind = "mailbox_added_outlook"
+	NoticeAddedIMAP           NoticeKind = "mailbox_added_imap"
+	NoticeDisconnectedGmail   NoticeKind = "mailbox_disconnected_gmail"
+	NoticeDisconnectedOutlook NoticeKind = "mailbox_disconnected_outlook"
+	NoticeDisconnectedIMAP    NoticeKind = "mailbox_disconnected_imap"
 )
+
+// AddedNotice is the notice that a mailbox of kind was added: forwarding's
+// for a forwarding mailbox (or one of a kind it does not know).
+func AddedNotice(kind contracts.MailboxKind) NoticeKind {
+	switch kind {
+	case contracts.MailboxGmail:
+		return NoticeAddedGmail
+	case contracts.MailboxOutlook:
+		return NoticeAddedOutlook
+	case contracts.MailboxIMAP:
+		return NoticeAddedIMAP
+	}
+	return NoticeAdded
+}
+
+// DisconnectedNotice is the notice that a mailbox of kind was
+// disconnected: forwarding's for a forwarding mailbox, or one whose kind
+// cannot be read.
+func DisconnectedNotice(kind contracts.MailboxKind) NoticeKind {
+	switch kind {
+	case contracts.MailboxGmail:
+		return NoticeDisconnectedGmail
+	case contracts.MailboxOutlook:
+		return NoticeDisconnectedOutlook
+	case contracts.MailboxIMAP:
+		return NoticeDisconnectedIMAP
+	}
+	return NoticeDisconnected
+}
 
 // Notifier tells a person by mail. *accounts.Service implements it, and
 // cmd/permaily-enclave gives it; a service given none tells nobody. It is

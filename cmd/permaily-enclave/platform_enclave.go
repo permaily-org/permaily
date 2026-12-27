@@ -104,6 +104,9 @@ type platform struct {
 // host's vendor egress alone, and has no flag that names another.
 type devConfig struct{}
 
+// devStoppable is run's context: in the enclave, only a signal ends it.
+func devStoppable(ctx context.Context) context.Context { return ctx }
+
 func devFlags(*flag.FlagSet, *devConfig) {}
 
 // defaultSuperAdmin is empty in the enclave: the super admin's address is
@@ -242,11 +245,16 @@ func newPlatform(ctx context.Context, cfg config, hosts router.Hosts, log *slog.
 				if p.mailboxes, err = mailboxes.New(mc); err != nil {
 					return nil, err
 				}
-				if err := p.providers.plug(p.mailboxes, awsStore, root, p.notices.svc); err != nil {
+				p.reader = inbox.NewReader(awsStore)
+				if err := p.providers.plug(p.mailboxes, p.reader, awsStore, root, p.notices.svc); err != nil {
 					return nil, err
 				}
+				if p.providers.sync != nil {
+					// The queue checks a broken grant's notice with the engine before it
+					// is sent (ADR 0042, "Notices by mail").
+					p.notices.checkBy(p.providers.sync.NoticeCurrent)
+				}
 				p.accounts.SetMailboxes(p.mailboxes)
-				p.reader = inbox.NewReader(awsStore)
 				p.matcher = inbox.NewMatcher(awsStore, query.Eval)
 				// The model (ADR 0028): its key, each month's spend, the
 				// canary's state and the alarms are strict records, read and

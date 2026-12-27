@@ -21,9 +21,13 @@ import (
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/inbox"
+	"github.com/permaily-org/permaily/internal/keys"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/egress"
 	"github.com/permaily-org/permaily/internal/providers/oauth"
+	"github.com/permaily-org/permaily/internal/services/mailboxes"
+	"github.com/permaily-org/permaily/internal/services/mailboxes/mailboxestest"
+	"github.com/permaily-org/permaily/internal/services/notices"
 	"github.com/permaily-org/permaily/internal/services/providersync"
 	"github.com/permaily-org/permaily/internal/store"
 )
@@ -177,6 +181,10 @@ func (f *fakeSync) Run(ctx context.Context) {
 
 func (f *fakeSync) Budget(contracts.MailboxKind) providers.Budget { return freeBudget{} }
 
+func (f *fakeSync) IMAPTrial(context.Context, string) (func(), error) { return func() {}, nil }
+
+func (f *fakeSync) NoticeCurrent(context.Context, notices.Notice) (bool, error) { return false, nil }
+
 // freeBudget charges nothing.
 type freeBudget struct{}
 
@@ -203,62 +211,55 @@ func openProviders() providers.Config {
 	return c
 }
 
-// The engine's one place (pull request 7): an image whose providers are
-// open does not compose, and does not start, without it; with an engine
-// plugged in it composes, the mailboxes service's schedule and view go to
-// the engine, the connect routes are given its buckets, and every enclave
-// runs it. A dormant image composes either way, and without an engine its
-// mailboxes service has no schedule and its connect routes no budget, so
-// no kind is ever ready.
+// The engine's one place: an image whose providers are not dormant makes
+// providersync's engine through newProviderSync, over the pool it shares
+// with the egress and the connect routes; its schedule and view reach the
+// mailboxes service through the slot, the connect routes get its budget
+// and IMAP trial, every enclave runs it and a stop waits for it. A dormant
+// image composes no engine at all, whatever newProviderSync is: no slot,
+// no pool, no budget, no Run. An engine that cannot be made fails the
+// composition, and with none an open image neither composes nor starts.
 func TestTheSyncEngineIsPluggedInAtOnePlace(t *testing.T) {
-	if newProviderSync != nil {
-		t.Skip("pull request 7's engine is composed: TestT116… and the engine's own tests hold the open image")
-	}
-	_, err := composeProviders(providersParts{cfg: openProviders(), dial: (&noDial{}).dial, apps: &testApps{}, entries: store.NewMemory(), keys: rootKeys{"r"}, redirect: "https://app/cb"})
-	if !errors.Is(err, errNoProviderSync) {
-		t.Fatalf("an open image composed without an engine: %v", err)
-	}
-	outlook := openProviders()
-	outlook.OutlookOpen, outlook.MicrosoftClientID = true, "microsoft-client"
-	if !errors.Is(providersStartable(outlook, providers.Production), errNoProviderSync) || !errors.Is(providersStartable(openProviders(), providers.Production), errNoProviderSync) {
-		t.Fatal("the start check let an open image start without an engine")
-	}
-	var logs bytes.Buffer
-	cfg := config{domain: "permaily.test", acmeDirectory: "unused", providers: openProviders()}
-	if err := run(cfg, slog.New(slog.NewJSONHandler(&logs, nil))); !errors.Is(err, errNoProviderSync) || logs.Len() != 0 {
-		t.Fatalf("an open image started: %v %s", err, logs.String())
-	}
+	made := 0
+	prev := newProviderSync
+	t.Cleanup(func() { newProviderSync = prev })
+	f := &fakeSync{}
+	newProviderSync = func(providerSyncParts) (providerSync, error) { made++; return f, nil }
 
 	dormant, _ := testProviders(t, imageProviders(t), &testApps{})
-	if dormant.slot != nil || dormant.sync != nil || dormant.connect(nil, nil).Budget != nil {
-		t.Fatal("a dormant image without an engine scheduled, viewed or budgeted something")
-	}
-	if err := dormant.plug(nil, store.NewMemory(), rootKeys{"r"}, nil); err != nil {
+	if err := dormant.plug(nil, nil, store.NewMemory(), rootKeys{"r"}, nil); err != nil {
 		t.Fatal(err)
 	}
-
-	f := withSync(t)
-	c, err := composeProviders(providersParts{cfg: openProviders(), dial: (&noDial{}).dial, apps: &testApps{}, entries: store.NewMemory(), keys: rootKeys{"r"}, redirect: "https://app/cb"})
-	if err != nil || c.slot == nil {
-		t.Fatalf("with an engine: %v", err)
+	if made != 0 || dormant.slot != nil || dormant.sync != nil || dormant.pool != nil || dormant.connect(nil, nil).Budget != nil {
+		t.Fatal("a dormant image composed something of the engine")
 	}
-	// Before it is plugged, the slot schedules nothing and shows nothing.
+	dormant.start(context.Background(), false)
+	if dormant.done != nil || dormant.stop(slog.New(slog.DiscardHandler)) != nil {
+		t.Fatal("a dormant image ran a poller")
+	}
+	if _, err := dormant.reserve(context.Background()); !errors.Is(err, errConnectBusy) {
+		t.Fatal("a dormant image holds a pool")
+	}
+
+	c, err := composeProviders(providersParts{cfg: openProviders(), dial: (&noDial{}).dial, apps: &testApps{}, entries: store.NewMemory(), keys: rootKeys{"r"}, redirect: "https://app/cb"})
+	if err != nil || c.slot == nil || c.pool == nil {
+		t.Fatalf("an open image: %v", err)
+	}
 	if err := c.slot.Schedule(context.Background(), "mbx_1", contracts.MailboxGmail); !errors.Is(err, errSyncNotPlugged) {
 		t.Fatal(err)
 	}
-	if _, _, err := c.slot.SyncView(context.Background(), inbox.Box{}, contracts.MailboxGmail); !errors.Is(err, errSyncNotPlugged) {
-		t.Fatal(err)
+	svc := testMailboxes(t)
+	if err := c.plug(svc, nil, store.NewMemory(), rootKeys{"r"}, nil); err != nil || made != 1 || c.sync != f {
+		t.Fatalf("plug: %v, made %d", err, made)
 	}
-	c.sync = f
-	c.slot.plug(f)
 	if err := c.slot.Schedule(context.Background(), "mbx_1", contracts.MailboxGmail); err != nil || f.scheduled["mbx_1"] != contracts.MailboxGmail {
 		t.Fatal(err)
 	}
-	if c.connect(nil, nil).Budget == nil {
-		t.Fatal("the connect routes were not given the engine's buckets")
+	if cc := c.connect(svc, nil); cc.Budget == nil || cc.IMAPTrial == nil {
+		t.Fatal("the connect routes were not given the engine's budget and IMAP trial")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c.run(ctx)
+	c.start(ctx, false)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		f.mu.Lock()
@@ -273,10 +274,58 @@ func TestTheSyncEngineIsPluggedInAtOnePlace(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
-	// An engine that cannot be made fails the composition.
+	if err := c.stop(slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	// A test's passes are its own.
+	manual, _ := composeProviders(providersParts{cfg: openProviders(), dial: (&noDial{}).dial, apps: &testApps{}, entries: store.NewMemory(), keys: rootKeys{"r"}, redirect: "https://app/cb"})
+	_ = manual.plug(svc, nil, store.NewMemory(), rootKeys{"r"}, nil)
+	manual.start(context.Background(), true)
+	if manual.done != nil {
+		t.Fatal("a manual image ran its poller")
+	}
+	// An engine that cannot be made fails the composition; with none, an
+	// open image neither composes nor starts.
 	newProviderSync = func(providerSyncParts) (providerSync, error) { return nil, errors.New("no engine") }
-	if err := c.plug(nil, store.NewMemory(), rootKeys{"r"}, nil); err == nil {
+	again, _ := composeProviders(providersParts{cfg: openProviders(), dial: (&noDial{}).dial, apps: &testApps{}, entries: store.NewMemory(), keys: rootKeys{"r"}, redirect: "https://app/cb"})
+	if err := again.plug(svc, nil, store.NewMemory(), rootKeys{"r"}, nil); err == nil {
 		t.Fatal("an engine that failed was plugged in")
+	}
+	newProviderSync = nil
+	if !errors.Is(providersStartable(openProviders(), providers.Production), errNoProviderSync) {
+		t.Fatal("an open image starts without an engine")
+	}
+	var logs bytes.Buffer
+	cfg := config{domain: "permaily.test", acmeDirectory: "unused", providers: openProviders()}
+	if err := run(cfg, slog.New(slog.NewJSONHandler(&logs, nil))); !errors.Is(err, errNoProviderSync) || logs.Len() != 0 {
+		t.Fatalf("an open image started: %v %s", err, logs.String())
+	}
+}
+
+// The real engine is what newProviderSync makes: providersync's, given
+// everything the composition has (the index of mailboxes for its repair
+// is the mailboxes service's partition).
+func TestTheRealEngineIsComposed(t *testing.T) {
+	c, err := composeProviders(providersParts{cfg: openProviders(), dial: (&noDial{}).dial, apps: &testApps{}, entries: store.NewMemory(), keys: rootKeys{"r"}, redirect: "https://app/cb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := store.NewMemory()
+	if err := c.plug(testMailboxes(t), nil, mem, rootKeys{"r"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	e, ok := c.sync.(*providersync.Engine)
+	if !ok || e.Pool() != c.pool {
+		t.Fatalf("the engine is %T, its pool shared %t", c.sync, ok && e.Pool() == c.pool)
+	}
+	for _, k := range []string{"mbx_b", "mbx_a", "mbx_c"} {
+		if err := mem.PutEntry(context.Background(), &store.Entry{Partition: mailboxesIndexPartition, Key: k, Value: []byte("x")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids, err := mailboxIndex(mem)(context.Background(), "mbx_a", 10)
+	if err != nil || strings.Join(ids, ",") != "mbx_b,mbx_c" {
+		t.Fatalf("%v %v", ids, err)
 	}
 }
 
@@ -392,36 +441,76 @@ func TestProvidersScopesAreTheAllowlist(t *testing.T) {
 	}
 }
 
-// The connect-time class (ADR 0042, "Memory"): four reservations at once;
-// a fifth waits, and past its wait is refused before anything of the
-// provider is read; one given back is taken again.
+// The connect-time class is the pool's (ADR 0042, "Memory"): four at once
+// beside the poller's classes in one count within ProviderBytes; a fifth
+// waits the pool's ordinary wait, and takes one released meanwhile.
 func TestConnectTimeReservations(t *testing.T) {
-	c, _ := testProviders(t, imageProviders(t), &testApps{})
-	if connectSlots != 4 || cap(c.slots) != 4 || c.slotWait != 10*time.Second {
-		t.Fatalf("%d slots, %s", cap(c.slots), c.slotWait)
+	c, err := composeProviders(providersParts{cfg: openProviders(), dial: (&noDial{}).dial, apps: &testApps{}, entries: store.NewMemory(), keys: rootKeys{"r"}, redirect: "https://app/cb"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	c.slotWait = 50 * time.Millisecond
 	var releases []func()
-	for range 4 {
+	for range providersync.ConnectRequests {
 		r, err := c.reserve(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}
 		releases = append(releases, r)
 	}
-	if _, err := c.reserve(context.Background()); !errors.Is(err, errConnectBusy) {
-		t.Fatalf("a fifth: %v", err)
+	if n, bytes := c.pool.Held(providersync.ClassConnect); n != 4 || bytes != 4*providersync.ConnectBytes {
+		t.Fatalf("%d held, %d bytes", n, bytes)
 	}
+	got := make(chan error, 1)
+	go func() {
+		r, err := c.reserve(context.Background())
+		if err == nil {
+			r()
+		}
+		got <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := c.reserve(ctx); err == nil {
-		t.Fatal("a request already ended took one")
+		t.Fatal("a request already ended took one while all four were held")
 	}
 	releases[0]()
-	if r, err := c.reserve(context.Background()); err != nil {
+	if err := <-got; err != nil {
+		t.Fatalf("a fifth that waited: %v", err)
+	}
+}
+
+// Every HTTPS connection of the egress holds one of the pool's connection
+// reservations from before its dial until it closes, and gives it back at
+// once when the dial fails.
+func TestEveryEgressConnectionHoldsAReservation(t *testing.T) {
+	pool := providersync.NewPool(providersync.SystemClock{})
+	a, b := net.Pipe()
+	defer b.Close()
+	fail := errors.New("no proxy")
+	next := a
+	dial := reservedDial(func(context.Context) (net.Conn, error) {
+		if next == nil {
+			return nil, fail
+		}
+		c := next
+		next = nil
+		return c, nil
+	}, pool)
+	conn, err := dial(context.Background())
+	if n, _ := pool.Held(providersync.ClassConnection); err != nil || n != 1 {
+		t.Fatalf("dialled: %v, %d held", err, n)
+	}
+	if _, err := dial(context.Background()); !errors.Is(err, fail) {
 		t.Fatal(err)
-	} else {
-		r()
+	}
+	if n, _ := pool.Held(providersync.ClassConnection); n != 1 {
+		t.Fatalf("a failed dial kept its reservation: %d", n)
+	}
+	_ = conn.Close()
+	_ = conn.Close()
+	if n, bytes := pool.Held(providersync.ClassConnection); n != 0 || bytes != 0 {
+		t.Fatalf("closed: %d held, %d bytes", n, bytes)
 	}
 }
 
@@ -575,5 +664,89 @@ func TestTheStagingImageIsStagings(t *testing.T) {
 	if !strings.Contains(string(eif), "lib.assertMsg (!stagingMode || staging)") || !strings.Contains(string(eif), "stagingModeArg") ||
 		!strings.Contains(string(flake), "staging-mode-refused") || !strings.Contains(string(ci), ".#staging-mode-refused") {
 		t.Fatal("nix/eif.nix no longer refuses the staging mode in a production image, or CI no longer builds that refusal")
+	}
+}
+
+// testMailboxes is a mailboxes service over a memory store, open to
+// providers as openProviders is.
+func testMailboxes(t *testing.T) *mailboxes.Service {
+	t.Helper()
+	mem := store.NewMemory()
+	local, err := keys.NewLocal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := mailboxes.New(mailboxes.Config{
+		Records: &store.Anchored{Records: mem, Commits: store.NewMemoryCommits(), OnlyNewest: true, Strict: true},
+		Storage: mem, Keys: local, Accounts: mailboxestest.NewAccounts(), Domain: "inbox.permaily.test", Providers: openProviders(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc
+}
+
+// The composed egress's HTTPS transport dials only once it holds one of the
+// pool's connection reservations, and gives it back when the dial fails;
+// the IMAP dial takes none (its session is the engine's own class).
+func TestTheComposedTransportReservesBeforeItDials(t *testing.T) {
+	var c *composedProviders
+	held := -1
+	dial := func(context.Context) (net.Conn, error) {
+		held, _ = c.pool.Held(providersync.ClassConnection)
+		return nil, errors.New("no proxy here")
+	}
+	var err error
+	c, err = composeProviders(providersParts{cfg: openProviders(), dial: dial, apps: &testApps{}, entries: store.NewMemory(), keys: rootKeys{"r"}, redirect: "https://app/cb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.http.RoundTrip(httpRequest(t, "https://gmail.googleapis.com/gmail/v1/users/me/profile")); err == nil {
+		t.Fatal("the call went through")
+	}
+	if n, _ := c.pool.Held(providersync.ClassConnection); held != 1 || n != 0 {
+		t.Fatalf("held %d at the dial, %d after", held, n)
+	}
+	held = -1
+	names, _ := imapListed()
+	_, _ = imapDial(c.policy.IMAP(egress.Config{Dial: dial}))(context.Background(), names[0])
+	if held != 0 {
+		t.Fatalf("an IMAP dial held %d connection reservations", held)
+	}
+}
+
+// A dormant image has no engine, yet it deletes a provider mailbox's
+// schedule entry when the mailbox ends (the code review of #314, 2): the
+// mailboxes service's sweep drops the index and the cleanup entry after
+// it, so no later repair could find the entry, which never expires. The
+// dormant image's Scheduler is that one deletion: it schedules nothing,
+// shows no reading, and holds nothing.
+func TestTheDormantImageUnschedulesAnEndedMailbox(t *testing.T) {
+	mem := store.NewMemory()
+	c, err := composeProviders(providersParts{cfg: imageProviders(t), dial: (&noDial{}).dial, apps: &testApps{}, entries: mem, keys: rootKeys{"r"}, redirect: "https://app/cb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mc mailboxes.Config
+	c.mailboxes(&mc)
+	if mc.Scheduler == nil || mc.Sync != nil || c.sync != nil || c.pool != nil {
+		t.Fatalf("dormant: scheduler %v, view %v, engine %v, pool %v", mc.Scheduler != nil, mc.Sync != nil, c.sync != nil, c.pool != nil)
+	}
+	id := "mbx_" + strings.Repeat("b", 26)
+	ctx := context.Background()
+	if err := mc.Scheduler.Schedule(ctx, id, contracts.MailboxGmail); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(mem.AllEntries()); n != 0 {
+		t.Fatalf("a dormant image scheduled: %d entries", n)
+	}
+	mem.SetEntry(store.Entry{Partition: providersync.SchedulePartition(id), Key: id, Value: []byte("{}")})
+	for range 2 { // the second finds nothing, as a second enclave's would
+		if err := mc.Scheduler.Unschedule(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(mem.AllEntries()); n != 0 {
+		t.Fatalf("the schedule entry stayed: %d entries", n)
 	}
 }

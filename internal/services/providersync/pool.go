@@ -21,7 +21,8 @@ const (
 	// (the egress's, composed by pull request 9).
 	ClassConnection
 	// ClassConnect: connecting and the operator's routes, outside the
-	// poller's slots; a fifth is refused at once.
+	// poller's slots; a fifth waits as any reservation does, at most
+	// ReserveWait (the connect routes' count since pull request 9).
 	ClassConnect
 )
 
@@ -51,7 +52,7 @@ func PoolBytes() int64 {
 // (ADR 0042, "Memory"): a reservation is taken before anything of its
 // class is read, sized to the class's worst case, and released when its
 // stage ends. One that waits past ReserveWait is ErrBusy before it
-// allocates; a fifth connect request is refused at once.
+// allocates.
 type Pool struct {
 	clock Clock
 
@@ -97,9 +98,6 @@ func (p *Pool) Reserve(ctx context.Context, c Class) (release func(), err error)
 	}
 	if p.tryTake(c) {
 		return p.releaser(c), nil
-	}
-	if c == ClassConnect {
-		return nil, providers.ErrBusy
 	}
 	timeout := make(chan struct{})
 	stop := p.clock.AfterFunc(ReserveWait, func() { close(timeout) })

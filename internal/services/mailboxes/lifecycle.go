@@ -836,8 +836,10 @@ func (s *Service) Disconnect(ctx context.Context, c Caller, id string) error {
 				return err
 			}
 			// Committed: this call tells its person now, before any step that
-			// can fail; a retry finds it disconnected and tells nobody.
-			s.notify(ctx, c.Account, NoticeDisconnected, at)
+			// can fail; a retry finds it disconnected and tells nobody. A
+			// provider mailbox's notice says where to remove Permaily's
+			// access at the provider too.
+			s.notify(ctx, c.Account, DisconnectedNotice(l.doc.kind()), at)
 			if err := s.leave(ctx, l, c.Account, l.doc.Rcpt); err != nil {
 				return err
 			}

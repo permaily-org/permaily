@@ -121,8 +121,26 @@ type ConnectConfig struct {
 	// error answers provider_failed before anything of the provider is
 	// read. Nil reserves nothing (the routes' own tests).
 	Reserve func(ctx context.Context) (release func(), err error)
+	// IMAPTrial takes one of a failure domain's sessions for an IMAP trial
+	// login (ADR 0042, G16: providersync's IMAPTrial), by the host's
+	// identifier, before the login dials; its release is called once the
+	// login ends. An error answers provider_failed. Nil takes none.
+	IMAPTrial func(ctx context.Context, host string) (release func(), err error)
 	// Now is the clock (time.Now).
 	Now func() time.Time
+}
+
+// trial takes the IMAP trial login's session of host's failure domain, or
+// answers provider_failed.
+func (k *connector) trial(ctx context.Context, host string) (func(), error) {
+	if k.cfg.IMAPTrial == nil {
+		return func() {}, nil
+	}
+	release, err := k.cfg.IMAPTrial(ctx, host)
+	if err != nil {
+		return nil, contracts.ErrConnectFailed
+	}
+	return release, nil
 }
 
 // reserve takes a connect-time reservation, or answers why not: the
@@ -591,6 +609,12 @@ func (k *connector) connectIMAP(w http.ResponseWriter, r *http.Request, who *acc
 		return
 	}
 	defer release()
+	session, err := k.trial(ctx, account.Host)
+	if err != nil {
+		failed(w, r, k.log, err)
+		return
+	}
+	defer session()
 	if err := k.cfg.IMAP.Login(ctx, account, k.cfg.Budget(contracts.MailboxIMAP)); err != nil {
 		failed(w, r, k.log, loginFailure(err))
 		return
@@ -658,6 +682,12 @@ func (k *connector) reconnectIMAP(w http.ResponseWriter, r *http.Request, who *a
 		return
 	}
 	defer release()
+	session, err := k.trial(ctx, account.Host)
+	if err != nil {
+		failed(w, r, k.log, err)
+		return
+	}
+	defer session()
 	if err := k.cfg.IMAP.Login(ctx, account, k.cfg.Budget(contracts.MailboxIMAP)); err != nil {
 		failed(w, r, k.log, loginFailure(err))
 		return

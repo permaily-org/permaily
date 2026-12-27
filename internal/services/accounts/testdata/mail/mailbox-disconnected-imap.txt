@@ -1,0 +1,10 @@
+To: ada@example.com
+Subject: An IMAP mailbox was disconnected from your Permaily account
+
+An IMAP mailbox was disconnected from your Permaily account. Its copies are being deleted.
+
+Permaily deleted its access. To remove it at your provider too, delete the app password you made for Permaily there.
+
+    When: 12 November 2026, 09:30 UTC
+
+If this wasn't you, sign in at app.permaily.com, sign out the devices you don't know, and write to support@permaily.com.

@@ -26,6 +26,7 @@ import (
 	"github.com/permaily-org/permaily/internal/domain"
 	"github.com/permaily-org/permaily/internal/msgauth"
 	"github.com/permaily-org/permaily/internal/providers"
+	"github.com/permaily-org/permaily/internal/providers/egress"
 	"github.com/permaily-org/permaily/internal/services/mailboxes"
 )
 
@@ -42,14 +43,23 @@ const provAdmin = "pma_providers_e2e_token"
 type countingDial struct {
 	mu    sync.Mutex
 	dials int
+	// next, when set, is where a dial goes on to: the played providers.
+	next egress.Dial
 }
 
-func (d *countingDial) dial(context.Context) (net.Conn, error) {
+func (d *countingDial) dial(ctx context.Context) (net.Conn, error) {
 	d.mu.Lock()
 	d.dials++
 	d.mu.Unlock()
+	if d.next != nil {
+		return d.next(ctx)
+	}
 	return nil, errNoProvider
 }
+
+// lifeMailProvider, when a test sets it, is the next enclave's provider
+// egress (the played providers), its dials counted.
+var lifeMailProvider *devMailProvider
 
 func (d *countingDial) count() int {
 	d.mu.Lock()
@@ -64,6 +74,8 @@ type provWorld struct {
 	logs   *lockedBuffer
 	p      *platform
 	dials  *countingDial
+	// ran is closed once the enclave's run returned (stop).
+	ran chan struct{}
 	// headers are put before every message connectProvider imports.
 	headers string
 }
@@ -99,22 +111,30 @@ func startProvidersLookup(t *testing.T, shared *devStorage, pc providers.Config,
 	devShared.Store(shared)
 	t.Cleanup(func() { devShared.Store(nil) })
 	dials := &countingDial{}
-	devMailProviders.Store(&devMailProvider{dial: dials.dial, lookup: lookup})
+	mp := &devMailProvider{dial: dials.dial, lookup: lookup}
+	if lifeMailProvider != nil {
+		dials.next = lifeMailProvider.dial
+		mp.roots, mp.imapHosts, mp.clock = lifeMailProvider.roots, lifeMailProvider.imapHosts, lifeMailProvider.clock
+	}
+	devMailProviders.Store(mp)
 	t.Cleanup(func() { devMailProviders.Store(nil) })
 	sum := sha256.Sum256([]byte(provAdmin))
 	cfg := config{
 		domain: "permaily.test", acmeDirectory: "unused", port: freePort(t), smtpPort: freePort(t), mtaSTSMode: "testing",
 		adminTokenSHA256: hex.EncodeToString(sum[:]), providers: pc, clientPort: 8443,
-		model: modelConfig{organization: "org-prov-7f3a", project: "proj-prov-7f3a"},
+		// The poller's passes are the test's (engine).
+		providersManual: true,
+		model:           modelConfig{organization: "org-prov-7f3a", project: "proj-prov-7f3a"},
 	}
 	for _, setup := range setups {
 		if setup != nil {
 			setup(&cfg)
 		}
 	}
-	w := &provWorld{t: t, cfg: cfg, shared: shared, logs: &lockedBuffer{}, dials: dials}
+	w := &provWorld{t: t, cfg: cfg, shared: shared, logs: &lockedBuffer{}, dials: dials, ran: make(chan struct{})}
 	before := len(devPlatforms.all())
 	go func() {
+		defer close(w.ran)
 		_ = run(cfg, slog.New(slog.NewJSONHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	}()
 	for i := 0; ; i++ {
@@ -128,6 +148,18 @@ func startProvidersLookup(t *testing.T, shared *devStorage, pc providers.Config,
 		time.Sleep(10 * time.Millisecond)
 	}
 	return w
+}
+
+// stop ends the enclave as SIGTERM ends the image, and waits for its run
+// to return: what a release does to the instance before it.
+func (w *provWorld) stop(t *testing.T) {
+	t.Helper()
+	w.p.stop()
+	select {
+	case <-w.ran:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the enclave did not stop")
+	}
 }
 
 type provBrowser struct{ jar http.CookieJar }
@@ -193,7 +225,9 @@ func (w *provWorld) outboxCode(to, subject, attempt string) string {
 	for range 50 {
 		var out []struct{ To, Subject, Text string }
 		_ = json.Unmarshal([]byte(w.call(w.browser(), "GET", "/dev/outbox", "").body), &out)
-		for _, m := range out {
+		// The newest first: a code asked again is the one that counts.
+		for i := len(out) - 1; i >= 0; i-- {
+			m := out[i]
 			if g := provSixDigits.FindStringSubmatch(m.Text); g != nil && m.To == to && m.Subject == subject && strings.Contains(m.Text, attempt) {
 				return g[1]
 			}

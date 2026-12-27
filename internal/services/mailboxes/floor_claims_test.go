@@ -2451,7 +2451,7 @@ func TestTheFirstGrantNeedsTheMailboxAndItsList(t *testing.T) {
 			e = f.enclaveWith(func(c *mailboxes.Config) { c.Scheduler = f.sched; c.Notifier = hook })
 			var once onlyOnce
 			hook.on = func(kind mailboxes.NoticeKind) {
-				if kind != mailboxes.NoticeAdded {
+				if kind != mailboxes.NoticeAddedGmail {
 					return
 				}
 				once.Do(func() {
