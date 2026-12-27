@@ -379,3 +379,25 @@ func TestDebtsUnpaidForWantOfTimeKeepTheReconciliation(t *testing.T) {
 		t.Fatal("the debt was not cleared")
 	}
 }
+
+// TestADeletedCopyDropsOnlyItsOwnAwayEntry (F7, K1): a copy deleted drops
+// the away# entry of its claim only when the entry names that copy; one
+// naming another copy (the message's, taken over and stored again since)
+// stays.
+func TestADeletedCopyDropsOnlyItsOwnAwayEntry(t *testing.T) {
+	st, mem := boxStep(t, contracts.MailboxOutlook)
+	st.ps = &pollState{foldKeys: map[string]bool{}}
+	expires := st.e.now().Add(30 * 24 * time.Hour)
+	ours := &mailboxes.ProviderClaim{Key: "seen#p00.11", Message: strings.Repeat("a", 32), ExpiresAt: expires}
+	other := &mailboxes.ProviderClaim{Key: ours.Key, Message: strings.Repeat("b", 32), ExpiresAt: expires}
+	_, err := st.writeAway(other, nil)
+	must(t, err)
+	must(t, st.dropAway(&work{c: ours}))
+	if _, err := mem.GetEntry(context.Background(), st.partition(), awayKey(ours.Key)); err != nil {
+		t.Fatalf("an away# entry naming another copy was dropped: %v", err)
+	}
+	must(t, st.dropAway(&work{c: other}))
+	if _, err := mem.GetEntry(context.Background(), st.partition(), awayKey(ours.Key)); err == nil {
+		t.Fatal("the copy's own away# entry stayed")
+	}
+}
