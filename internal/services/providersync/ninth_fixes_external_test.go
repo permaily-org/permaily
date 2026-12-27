@@ -641,3 +641,21 @@ func TestAReconnectionBeginsTheStreakAgain(t *testing.T) {
 		t.Fatalf("its second did not: %+v", g.State)
 	}
 }
+
+// TestAStoredClaimLosesItsRefusal (the fifth review, S4): every write of a
+// claim passes through SealSeen, and a claim stored loses a refusal's
+// reason there, whichever path stored it; one not stored keeps it.
+func TestAStoredClaimLosesItsRefusal(t *testing.T) {
+	b := inboxpkg.Box{MailboxID: "mbx_abcdefghijklmnopqrstuvwxyz", Key: make([]byte, 32)}
+	key := "seen#p00.11"
+	for state, keeps := range map[string]bool{inboxpkg.SeenStored: false, "importing": true, "deleting": true} {
+		s := &inboxpkg.SeenEntry{Message: inboxpkg.NewMessageID(time.Unix(1e9, 0)), State: state, Provider: &inboxpkg.SeenProvider{Kind: "imap", Folder: "INBOX", UIDValidity: 1, UID: 1, Refused: "too_large"}}
+		sealed, err := inboxpkg.SealSeen(b, key, s)
+		must(t, err)
+		got, err := inboxpkg.OpenSeen(b, &store.Entry{Key: key, Value: sealed})
+		must(t, err)
+		if (got.Provider.Refused != "") != keeps {
+			t.Fatalf("a claim %s sealed with its reason %q", state, got.Provider.Refused)
+		}
+	}
+}
