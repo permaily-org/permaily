@@ -181,6 +181,40 @@ var simMutants = []simMutant{
 	{"deleting-not-finished", "the order: a deletion committed and its copy left", []simEdit{
 		{"effects.go", "\t\tif err := imp.FinishIn(st.ctx, st.box, c, checked, reconciled); err != nil {\n\t\t\tst.e.oweFinish(st.id(), w.o)\n\t\t\treturn err\n\t\t}\n\t\tst.e.count(\"deleted\")", "\t\t_, _ = checked, reconciled\n\t\tst.e.count(\"deleted\")"},
 	}},
+	{"repair-no-pass", "R12.1: a repair walk longer than a pass makes none of the passes that fall due", []simEdit{
+		{"repair.go", "if e.now().Sub(passed) >= passEvery {", "if false && e.now().Sub(passed) >= passEvery {"},
+	}},
+	{"repair-pass-only-deep", "R12.1: a repair walk makes its passes only to go on with a deep pass, not for what falls due", []simEdit{
+		{"repair.go", "if e.now().Sub(passed) >= passEvery {", "if e.deepPending() && e.now().Sub(passed) >= passEvery {"},
+	}},
+	{"r13-gone-rows-stay", "R13.1: a folder without a cursor that discovery no longer lists keeps its row", []simEdit{
+		{"folders.go", "if l.Complete || len(s.Folders) >= providers.MaxFolders {", "if false && (l.Complete || len(s.Folders) >= providers.MaxFolders) {"},
+	}},
+	{"r14-blank-written-again", "R14.2: a Graph folder already blank is written again, so a reset of every folder cut by time begins again", []simEdit{
+		{"units.go", "if fe.c.Delta == \"\" && fe.c.Backfill == \"\" && fe.c.Unit == nil && fe.c.LiveUnit == nil {", "if false && fe.c.Delta == \"\" && fe.c.Backfill == \"\" && fe.c.Unit == nil && fe.c.LiveUnit == nil {"},
+	}},
+	{"r14-no-writes-reserve", "R14.2's twin: a step keeps StepCutoff for its end writes, whatever they need at its pace", []simEdit{
+		{"step.go", "return max(StepCutoff, time.Duration(st.reserve.Load()))", "return StepCutoff + 0*time.Duration(st.reserve.Load())"},
+	}},
+	{"r15-reserve-on-reads", "R15.1: the end writes' reserve measured on the sync entry's read, not on writes", []simEdit{
+		{"engine.go", "func (e *Engine) wrote(began time.Time) { e.writePace.Store(int64(e.now().Sub(began))) }", "func (e *Engine) wrote(began time.Time) { _ = began }"},
+		{"step.go", "\tent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), mailboxes.KeySync)\n", "\tbegan := st.e.now()\n\tent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), mailboxes.KeySync)\n\tst.e.writePace.Store(int64(st.e.now().Sub(began)))\n"},
+	}},
+	{"r15-open-every-claim", "R15.2: an IMAP reconciliation opens every claim of a page before its Evidence", []simEdit{
+		{"reconcile.go", "func (st *step) openFits(began time.Time, n int) bool {\n\tif n == 0 {", "func (st *step) openFits(began time.Time, n int) bool {\n\tif true || n == 0 {"},
+	}},
+	{"r15-kept-first-needs-page", "R15.3: a pending unit goes first only while its page is kept", []simEdit{
+		{"graph.go", "\tfor _, f := range st.cursored() {\n\t\tfe, err := st.readFold(f.Folder)\n\t\tif err != nil {\n\t\t\treturn false, false, err\n\t\t}\n\t\tif fe.c == nil || fe.c.Role == roleGone {", "\tfor _, f := range st.cursored() {\n\t\tif _, kept := st.e.keptPageOf(st.id() + \"\\x00\" + f.Folder); !kept {\n\t\t\tcontinue\n\t\t}\n\t\tfe, err := st.readFold(f.Folder)\n\t\tif err != nil {\n\t\t\treturn false, false, err\n\t\t}\n\t\tif fe.c == nil || fe.c.Role == roleGone {"},
+	}},
+	{"r16-paid-without-time", "R16.1: payDebts answers paid although the step had no time left to clear a debt", []simEdit{
+		{"graph.go", "\t\t\tst.cut.Store(true)\n\t\t\treturn false, nil\n\t\t}\n\t\tfe.c.ResetIn = \"\"", "\t\t\tst.cut.Store(true)\n\t\t\treturn true, nil\n\t\t}\n\t\tfe.c.ResetIn = \"\""},
+	}},
+	{"r16-pays-names-only", "R16.1: a reconciliation pays only the debts and marks that name it, not those older than it", []simEdit{
+		{"graph.go", "return running != \"\" && name == running || st.covers(running, began, owed)", "return running != \"\" && name == running || false && st.covers(running, began, owed)"},
+	}},
+	{"r14-imap-slice-wraps", "R14.1: IMAP's live slice is added before it is bounded, and wraps near the top of the UIDs", []simEdit{
+		{"../../providers/imap/source.go", "if slice := uint32(r.Limit); last-first >= slice {", "if slice := uint32(r.Limit); first+slice-1 < last {"},
+	}},
 }
 
 // simFindings parses a long run's findings: by seed and kind, the rules.

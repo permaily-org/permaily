@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/contracts"
@@ -251,5 +252,152 @@ func TestAGraphPlaceReadInPartsSettlesWithinItsUnit(t *testing.T) {
 	must(t, err)
 	if ok || !w.terminal || src.asked != asked {
 		t.Fatalf("a place read since the unit began, read again: ok %v, terminal %v, %d reads", ok, w.terminal, src.asked-asked)
+	}
+}
+
+// TestARepairWalkMakesThePassesThatFallDue (R12.1, the half R13.2's test
+// leaves: no deep pass pending): a mailbox the repair's walk has already
+// passed, due a minute later, is polled by the ordinary pass the walk makes
+// once it falls due, not when the walk of 2,000 schedules at 500 ms a
+// store read ends a quarter of an hour later.
+func TestARepairWalkMakesThePassesThatFallDue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mem := &twelfthRepairStore{Memory: store.NewMemory()}
+		ids := make([]string, 2000)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("mbx_%s%c%c%c", strings.Repeat("a", 23), 'a'+rune(i/676), 'a'+rune(i/26%26), 'a'+rune(i%26))
+		}
+		e, err := New(Config{Entries: mem, Keys: keysFunc{}, Importer: activeImporter{}, Grants: errGrants{}, Index: func(_ context.Context, after string, n int) ([]string, error) {
+			var out []string
+			for _, id := range ids {
+				if id > after {
+					out = append(out, id)
+				}
+				if len(out) == n {
+					break
+				}
+			}
+			return out, nil
+		}})
+		must(t, err)
+		began := time.Now()
+		due := began.Add(time.Minute)
+		for i, id := range ids {
+			next := began.Add(24 * time.Hour)
+			if i == 0 {
+				// The first the walk reads, not due yet when it does.
+				next = due
+				must(t, e.putDue(context.Background(), id, next))
+			}
+			_, err := e.putSchedule(context.Background(), id, &Schedule{V: 1, Kind: contracts.MailboxGmail, NextDue: next}, 0)
+			must(t, err)
+		}
+		mem.on = true
+		e.Repair(context.Background())
+		walked := time.Since(began)
+		e.work.Wait()
+		if walked < 10*time.Minute {
+			t.Fatalf("setup: the walk took %v", walked)
+		}
+		if mem.firstPoll.IsZero() {
+			t.Fatalf("the mailbox due a minute into a walk of %v was not polled during it", walked)
+		}
+		if late := mem.firstPoll.Sub(due); late > 2*passEvery {
+			t.Fatalf("polled %v after it fell due, in a walk of %v; bound %v", late, walked, 2*passEvery)
+		}
+	})
+}
+
+// TestAHandoffWaitsForTheFoldersRound (L1, O1): a copy kept away whose
+// message is back in an included folder hands its watcher to that folder
+// only when the folder's fold#, read in the step, holds a completed round:
+// one whose round is pending (no delta yet, or a backfill under way), or
+// whose fold# names another folder, keeps the watcher, whatever the sync
+// entry says of the folder's live.
+func TestAHandoffWaitsForTheFoldersRound(t *testing.T) {
+	delta := "https://graph.microsoft.com/v1.0/me/mailFolders/F/messages/delta?$deltatoken=1"
+	round := "https://graph.microsoft.com/v1.0/me/mailFolders/F/messages/delta?$skiptoken=2"
+	for _, tc := range []struct {
+		name string
+		c    FolderCursor
+		want bool
+	}{
+		{"complete", FolderCursor{V: 1, FolderID: "F", Delta: delta}, true},
+		{"no delta yet", FolderCursor{V: 1, FolderID: "F"}, false},
+		{"backfill under way", FolderCursor{V: 1, FolderID: "F", Delta: delta, Backfill: round}, false},
+		{"another folder", FolderCursor{V: 1, FolderID: "G", Delta: delta}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _ := boxStep(t, contracts.MailboxOutlook)
+			st.ps = &pollState{foldKeys: map[string]bool{}}
+			st.list = &providers.FolderList{Complete: true, Folders: []providers.Folder{{ID: "F", Class: providers.ClassIncluded}}}
+			h := st.folderHMAC("F")
+			st.sync.Folders = []FolderState{{Folder: h, Included: true, Cursor: true, Live: true}}
+			c := tc.c
+			must(t, st.writeFold(&foldEntry{key: foldKey(h), c: &c}))
+			got, err := st.liveFolder(&work{openedAt: st.e.now()}, "F")
+			if err != nil || got != tc.want {
+				t.Fatalf("handoff %v (%v), want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestDebtsUnpaidForWantOfTimeKeepTheReconciliation (R16.1): the debts a
+// reconciliation pays are cleared one write each before the write that ends
+// it; a step with no time left for one more answers unpaid, keeps the debt
+// and is cut, so the reconciliation ends only once none is left, not with a
+// debt still named that restarts it at the next poll.
+func TestDebtsUnpaidForWantOfTimeKeepTheReconciliation(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxOutlook)
+	st.ps = &pollState{foldKeys: map[string]bool{}}
+	st.list = &providers.FolderList{Complete: true, Folders: []providers.Folder{{ID: "F", Class: providers.ClassIncluded}}}
+	h := st.folderHMAC("F")
+	st.sync.Folders = []FolderState{{Folder: h, Included: true, Cursor: true, Live: true}}
+	nonce, began := strings.Repeat("e", 32), st.e.now()
+	must(t, st.writeFold(&foldEntry{key: foldKey(h), c: &FolderCursor{V: 1, FolderID: "F", ResetIn: nonce, OwedAt: began.Add(-time.Hour)}}))
+	ctx, cancel := withDeadline(context.Background(), st.e.clock, st.e.now().Add(StepCutoff-time.Second))
+	defer cancel()
+	st.ctx = ctx
+	paid, err := st.payDebts(nonce, began)
+	if err != nil || paid {
+		t.Fatalf("paid %v (%v) with no time left for its write", paid, err)
+	}
+	fe, err := st.readFold(h)
+	must(t, err)
+	if fe.c.ResetIn != nonce || !st.cut.Load() {
+		t.Fatalf("debt %q, cut %v", fe.c.ResetIn, st.cut.Load())
+	}
+	// With its time, the same step clears it and answers paid.
+	ctx2, cancel2 := withDeadline(context.Background(), st.e.clock, st.e.now().Add(time.Minute))
+	defer cancel2()
+	st.ctx = ctx2
+	if paid, err := st.payDebts(nonce, began); err != nil || !paid {
+		t.Fatalf("with its time: paid %v (%v)", paid, err)
+	}
+	if fe, _ := st.readFold(h); fe.c.ResetIn != "" {
+		t.Fatal("the debt was not cleared")
+	}
+}
+
+// TestADeletedCopyDropsOnlyItsOwnAwayEntry (F7, K1): a copy deleted drops
+// the away# entry of its claim only when the entry names that copy; one
+// naming another copy (the message's, taken over and stored again since)
+// stays.
+func TestADeletedCopyDropsOnlyItsOwnAwayEntry(t *testing.T) {
+	st, mem := boxStep(t, contracts.MailboxOutlook)
+	st.ps = &pollState{foldKeys: map[string]bool{}}
+	expires := st.e.now().Add(30 * 24 * time.Hour)
+	ours := &mailboxes.ProviderClaim{Key: "seen#p00.11", Message: strings.Repeat("a", 32), ExpiresAt: expires}
+	other := &mailboxes.ProviderClaim{Key: ours.Key, Message: strings.Repeat("b", 32), ExpiresAt: expires}
+	_, err := st.writeAway(other, nil)
+	must(t, err)
+	must(t, st.dropAway(&work{c: ours}))
+	if _, err := mem.GetEntry(context.Background(), st.partition(), awayKey(ours.Key)); err != nil {
+		t.Fatalf("an away# entry naming another copy was dropped: %v", err)
+	}
+	must(t, st.dropAway(&work{c: other}))
+	if _, err := mem.GetEntry(context.Background(), st.partition(), awayKey(ours.Key)); err == nil {
+		t.Fatal("the copy's own away# entry stayed")
 	}
 }
