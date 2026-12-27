@@ -89,6 +89,7 @@ func (s *Service) ConnectProvider(ctx context.Context, c Caller, n NewProvider) 
 	}
 	g := n.Grant
 	g.Kind, g.Subject, g.State, g.BrokenAt, g.BreakID, g.BrokenWhy, g.Noticed, g.Reconnects, g.Version = n.Kind, n.Subject, GrantOK, time.Time{}, "", "", false, nil, 0
+	g.AuthID = NewAuthID()
 	if g.GrantedAt.IsZero() {
 		g.GrantedAt = s.now()
 	}
@@ -353,7 +354,7 @@ func (s *Service) ReconnectProvider(ctx context.Context, c Caller, id string, r 
 		if len(recent) >= contracts.MaxReconnects {
 			return contracts.Mailbox{}, contracts.ErrTooManyReconnects
 		}
-		g := Grant{Kind: kind, Subject: subject, Scopes: r.Scopes, GrantedAt: now, State: GrantOK, Reconnects: append(recent, now), Version: version}
+		g := Grant{Kind: kind, Subject: subject, Scopes: r.Scopes, GrantedAt: now, State: GrantOK, Reconnects: append(recent, now), Version: version, AuthID: NewAuthID()}
 		if kind == contracts.MailboxIMAP {
 			username := subject.ID
 			if old != nil && old.IMAP != nil {
@@ -507,9 +508,9 @@ func (s *Service) inStep(ctx context.Context, b ProviderBox) error {
 // key was computed from, or that is not a provider's.
 var errNotProviderClaim = errors.New("mailboxes: a claim that is not this occurrence's")
 
-// errMarkLost is a provider mark that met another version: nothing is
+// ErrMarkLost is a provider mark that met another version: nothing is
 // written, and the unit is taken again (I6).
-var errMarkLost = errors.New("mailboxes: the claim changed before its mark")
+var ErrMarkLost = errors.New("mailboxes: the claim changed before its mark")
 
 func (s *Service) claimKey(b ProviderBox, o providers.Occurrence) (string, error) {
 	if err := o.Check(); err != nil || o.Kind != b.Kind {
@@ -522,8 +523,9 @@ func (s *Service) claimKey(b ProviderBox, o providers.Occurrence) (string, error
 	return inbox.KeySeen + k, nil
 }
 
-func seenProvider(o providers.Occurrence) *inbox.SeenProvider {
-	return &inbox.SeenProvider{Kind: string(o.Kind), ID: o.ID, Folder: o.Folder, UIDValidity: o.UIDValidity, UID: o.UID}
+func seenProvider(c *ProviderClaim) *inbox.SeenProvider {
+	o := c.Occurrence
+	return &inbox.SeenProvider{Kind: string(o.Kind), ID: o.ID, Folder: o.Folder, UIDValidity: o.UIDValidity, UID: o.UID, Origin: c.Origin, Date: c.Date, Kept: c.Kept, Size: c.Size, Refused: c.Refused}
 }
 
 func occurrenceOf(p *inbox.SeenProvider) providers.Occurrence {
@@ -543,6 +545,7 @@ func claimOf(e *store.Entry, seen *inbox.SeenEntry) (*ProviderClaim, error) {
 		Occurrence: o, Key: e.Key, Message: seen.Message, ReceivedAt: seen.ReceivedAt, ExpiresAt: seen.ExpiresAt,
 		RetentionDays: seen.RetentionDays, ClaimedAt: seen.ClaimedAt, State: ClaimState(seen.State), ExcludedWhy: seen.ExcludedWhy,
 		CheckedAt: seen.CheckedAt, CheckedIn: seen.CheckedIn, ReconciledIn: seen.ReconciledIn, Deleted: seen.Deleted, Version: e.Version,
+		Origin: seen.Provider.Origin, Date: seen.Provider.Date, Kept: seen.Provider.Kept, Size: seen.Provider.Size, Refused: seen.Provider.Refused,
 		sealed: *seen,
 	}, nil
 }
@@ -552,7 +555,7 @@ func seenOf(c *ProviderClaim, storedAt time.Time) inbox.SeenEntry {
 	return c.sealed.Kept(inbox.SeenEntry{
 		Stored: c.State == ClaimStored, Message: c.Message, ReceivedAt: c.ReceivedAt, ExpiresAt: c.ExpiresAt,
 		RetentionDays: c.RetentionDays, ClaimedAt: c.ClaimedAt, StoredAt: storedAt, State: string(c.State),
-		Provider: seenProvider(c.Occurrence), ExcludedWhy: c.ExcludedWhy, CheckedAt: c.CheckedAt, CheckedIn: c.CheckedIn,
+		Provider: seenProvider(c), ExcludedWhy: c.ExcludedWhy, CheckedAt: c.CheckedAt, CheckedIn: c.CheckedIn,
 		ReconciledIn: c.ReconciledIn, Deleted: c.Deleted,
 	})
 }
@@ -577,7 +580,8 @@ func (s *Service) nearExpiry(expires time.Time) error {
 	return nil
 }
 
-// putClaim writes c at version, with its expiry, and sets c.Version.
+// putClaim writes c at version, with its expiry, and sets c.Version and
+// c.Refused as written.
 func (s *Service) putClaim(ctx context.Context, b ProviderBox, c *ProviderClaim, version uint64, storedAt time.Time) error {
 	seen := seenOf(c, storedAt)
 	sealed, err := inbox.SealSeen(b.Box, c.Key, &seen)
@@ -588,7 +592,7 @@ func (s *Service) putClaim(ctx context.Context, b ProviderBox, c *ProviderClaim,
 	if err := s.cfg.Storage.PutEntry(ctx, e); err != nil {
 		return err
 	}
-	c.Version = e.Version
+	c.Version, c.Refused = e.Version, seen.Provider.Refused // the reason as sealed (S4)
 	return nil
 }
 
@@ -611,6 +615,14 @@ func (s *Service) readClaim(ctx context.Context, b ProviderBox, key string) (*Pr
 
 // Claim implements Importer.
 func (s importer) Claim(ctx context.Context, b ProviderBox, o providers.Occurrence) (*ProviderClaim, error) {
+	return s.ClaimAs(ctx, b, o, "", time.Time{})
+}
+
+// ClaimAs implements Importer.
+func (s importer) ClaimAs(ctx context.Context, b ProviderBox, o providers.Occurrence, origin string, date time.Time) (*ProviderClaim, error) {
+	if origin != "" && origin != OriginLive && origin != OriginHistory {
+		return nil, fmt.Errorf("mailboxes: a claim of origin %q", origin)
+	}
 	if err := s.inStep(ctx, b); err != nil {
 		return nil, err
 	}
@@ -622,8 +634,13 @@ func (s importer) Claim(ctx context.Context, b ProviderBox, o providers.Occurren
 		c, e, err := s.readClaim(ctx, b, key)
 		if errors.Is(err, store.ErrNotFound) {
 			now := s.now()
-			c = &ProviderClaim{Occurrence: o, Key: key, State: ClaimImporting}
+			c = &ProviderClaim{Occurrence: o, Key: key, State: ClaimImporting, Origin: origin, Date: date}
 			fresh(c, now, b.RetentionDays)
+			// The write within the step's deadline, whatever the reads
+			// before it took (T196).
+			if err := s.inStep(ctx, b); err != nil {
+				return nil, err
+			}
 			if err := s.putClaim(ctx, b, c, 0, time.Time{}); err == nil {
 				c.Acquired = AcquiredNew
 				return c, nil
@@ -657,8 +674,14 @@ func (s importer) Claim(ctx context.Context, b ProviderBox, o providers.Occurren
 			}
 			// A fresh identifier and received time (I6): no deletion mark or
 			// sweep pass an earlier copy left names the new one.
+			// What the claim taken over contributed goes with it.
+			// A content reason stays with the claim until a copy is stored
+			// (R6): a refusal for the place that follows still counts it.
+			replaced, reason := c.Counts(), c.refusedFor()
 			c.State = ClaimImporting
 			fresh(c, now, b.RetentionDays)
+			c.Replaced, c.Refused = replaced, reason
+			c.Origin, c.Date, c.Kept = origin, date, false
 			c.Acquired = AcquiredFresh
 		case ClaimImporting:
 			if !stale {
@@ -676,12 +699,18 @@ func (s importer) Claim(ctx context.Context, b ProviderBox, o providers.Occurren
 				// stopped (a delete that did not write the claim, as one
 				// before the floor): marked stored and the person's
 				// deletion, nothing of the message written (T121).
-				c.State, c.ExcludedWhy, c.CheckedIn, c.ReconciledIn, storedAt = ClaimStored, "", "", "", now
-				c.Deleted = true
+				c.markStored("")
+				c.Deleted, storedAt = true, now
 				c.Acquired = HeldDeleted
 			} else {
 				c.ClaimedAt = now
 				c.Acquired = AcquiredStale
+				if c.Origin == "" {
+					c.Origin = origin
+				}
+				if c.Date.IsZero() {
+					c.Date = date
+				}
 			}
 		case ClaimChecking:
 			if !stale {
@@ -702,6 +731,9 @@ func (s importer) Claim(ctx context.Context, b ProviderBox, o providers.Occurren
 			return nil, errNotProviderClaim
 		}
 		acquired := c.Acquired
+		if err := s.inStep(ctx, b); err != nil {
+			return nil, err
+		}
 		if err := s.putClaim(ctx, b, c, e.Version, storedAt); err == nil {
 			c.Acquired = acquired
 			return c, nil
@@ -722,6 +754,7 @@ func fresh(c *ProviderClaim, now time.Time, retentionDays int) {
 	c.Message, c.ReceivedAt, c.ClaimedAt = inbox.NewMessageID(now), now, now
 	c.ExpiresAt, c.RetentionDays = now.AddDate(0, 0, retentionDays), retentionDays
 	c.ExcludedWhy, c.CheckedAt, c.CheckedIn, c.ReconciledIn = "", time.Time{}, "", ""
+	c.Size, c.Refused = 0, ""
 }
 
 // Read implements Importer.
@@ -789,6 +822,9 @@ func (s importer) Transit(ctx context.Context, b ProviderBox, c *ProviderClaim, 
 	}
 	next := *c
 	next.State, next.ExcludedWhy, next.CheckedAt, next.CheckedIn, next.ReconciledIn = w.To, w.ExcludedWhy, w.CheckedAt, w.CheckedIn, w.ReconciledIn
+	if w.Refused != "" {
+		next.Refused = w.Refused
+	}
 	if w.To == ClaimChecking || w.To == ClaimDeleting {
 		next.ClaimedAt = s.now()
 	}
@@ -869,9 +905,13 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 		return err
 	}
 	next := *c
-	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimStored, "", m.CheckedIn, ""
+	next.markStored(m.CheckedIn)
+	next.Origin, next.Size = m.Origin, int64(len(m.Raw))
+	if !m.Date.IsZero() {
+		next.Date = m.Date
+	}
 	if err := s.putClaim(ctx, b, &next, c.Version, s.now()); errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
-		return errMarkLost
+		return ErrMarkLost
 	} else if err != nil {
 		return err
 	}
@@ -890,6 +930,14 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 // readable item. Finish's failure is the answer: the claim is deleting, its
 // finish owed to whoever finds it stale.
 func (s importer) notStored(ctx context.Context, b ProviderBox, c *ProviderClaim, why, nonce string) error {
+	if c.Acquired == AcquiredStale {
+		// A bound is no evidence the message is gone: an earlier writer's
+		// published copy stands (F1).
+		kept, err := s.Keep(ctx, b, c, nonce)
+		if err != nil || kept {
+			return err
+		}
+	}
 	w, err := c.Rejection(ClaimExcluded, why)
 	if err != nil {
 		return err
@@ -955,8 +1003,72 @@ func (s *Service) importAuth(ctx context.Context, kind contracts.MailboxKind, ra
 	return auth, false
 }
 
+// Retain implements Importer.
+func (s importer) Retain(ctx context.Context, b ProviderBox, c *ProviderClaim) error {
+	if c.State != ClaimStored || c.Deleted || c.Occurrence.Kind != b.Kind {
+		return ErrTransition
+	}
+	if err := s.inStep(ctx, b); err != nil {
+		return err
+	}
+	next := *c
+	next.Kept = true
+	if err := s.putClaim(ctx, b, &next, c.Version, c.sealed.StoredAt); err != nil {
+		return err
+	}
+	*c = next
+	return nil
+}
+
+// Keep implements Importer.
+func (s importer) Keep(ctx context.Context, b ProviderBox, c *ProviderClaim, checkedIn string) (bool, error) {
+	if c.State != ClaimImporting || c.Acquired != AcquiredStale || c.Occurrence.Kind != b.Kind || c.Deleted {
+		return false, ErrTransition
+	}
+	if err := s.nearExpiry(claimExpiry(c)); err != nil {
+		return false, err
+	}
+	// The item is the last part Store writes: there, the copy was
+	// published whole. A deletion mark (a finish or the person's delete
+	// under way) leaves it to that deletion.
+	history, err := s.reader.History(ctx, b.Box, c.Message)
+	if errors.Is(err, contracts.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	gone, err := s.writer.Gone(ctx, b.Box, c.Message)
+	if err != nil || gone {
+		return false, err
+	}
+	// The mark, within the step's deadline, at the version of the
+	// takeover; no fallback (I6).
+	if err := s.inStep(ctx, b); err != nil {
+		return false, err
+	}
+	next := *c
+	next.markStored(checkedIn)
+	next.CheckedAt = s.now()
+	if err := s.putClaim(ctx, b, &next, c.Version, s.now()); errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
+		return false, ErrMarkLost
+	} else if err != nil {
+		return false, err
+	}
+	*c = next
+	if s.cfg.Arrivals != nil && !history {
+		s.cfg.Arrivals.Arrived(b.Box.MailboxID, c.ReceivedAt)
+	}
+	return true, nil
+}
+
 // Finish implements Importer.
 func (s importer) Finish(ctx context.Context, b ProviderBox, c *ProviderClaim) error {
+	return s.FinishIn(ctx, b, c, "", "")
+}
+
+// FinishIn implements Importer.
+func (s importer) FinishIn(ctx context.Context, b ProviderBox, c *ProviderClaim, checkedIn, reconciledIn string) error {
 	if c.State == ClaimGone {
 		return nil
 	}
@@ -972,8 +1084,13 @@ func (s importer) Finish(ctx context.Context, b ProviderBox, c *ProviderClaim) e
 	if _, err := s.reader.Delete(inbox.MirroredDeletion(ctx), b.Box, []string{c.Message}); err != nil {
 		return err
 	}
+	// The gone write within the step's deadline, whatever the deletion
+	// took (T196): a finish cut there is owed to the next taker.
+	if err := s.inStep(ctx, b); err != nil {
+		return err
+	}
 	next := *c
-	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimGone, "", "", ""
+	next.State, next.ExcludedWhy, next.CheckedIn, next.ReconciledIn = ClaimGone, "", checkedIn, reconciledIn
 	err := s.putClaim(ctx, b, &next, c.Version, time.Time{})
 	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
 		// Another finisher wrote it first: done when it is gone for this

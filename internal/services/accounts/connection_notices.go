@@ -170,8 +170,42 @@ func connectionNotice(app string, n notices.Notice) (string, []mail.Block, error
 		return "Every device was signed out of your Permaily account", connectionBlocks(
 			by+" signed every device out of your Permaily account.",
 			[]mail.Fact{when}, "You can sign in again at "+app+".", "To ask why, write to "+supportAddress+"."), nil
+	case notices.KindMailboxNeedsReauth:
+		return mailboxNeedsReauth(app, f, when)
 	}
 	return "", nil, notices.ErrInvalid
+}
+
+// providerWords name a provider mailbox's kind in a notice (ADR 0042,
+// "Notices by mail"): its fixed word and the article before it. Nothing
+// else of the mailbox is ever said: no label, address, domain or host.
+var providerWords = map[contracts.MailboxKind]struct{ word, article string }{
+	contracts.MailboxGmail:   {"Gmail", "a"},
+	contracts.MailboxOutlook: {"Outlook", "an"},
+	contracts.MailboxIMAP:    {"IMAP", "an"},
+}
+
+// mailboxNeedsReauth words "Permaily can't read one of your mailboxes"
+// (ADR 0042, "Notices by mail"): the kind's fixed word, when, and what to
+// do, in fixed words; an IMAP host that said IMAP is off is told to turn it
+// on. Its mailbox and break name the notice and are never shown.
+func mailboxNeedsReauth(app string, f notices.Facts, when mail.Fact) (string, []mail.Block, error) {
+	kind, known := providerWords[f.Provider]
+	if !known {
+		return "", nil, notices.ErrInvalid
+	}
+	what := mail.Fact{Label: "Mailbox", Value: kind.word}
+	paragraph := "What Permaily already copied stays. To read new mail again, sign in at " + app + ", open Mailboxes and connect it again."
+	switch f.Reason {
+	case notices.ReauthBroken:
+	case notices.ReauthIMAPDisabled:
+		paragraph = "The provider says IMAP is turned off for this account. Turn IMAP access on in its settings, then sign in at " + app + ", open Mailboxes and connect it again. What Permaily already copied stays."
+	default:
+		return "", nil, notices.ErrInvalid
+	}
+	return "Permaily can't read one of your mailboxes", connectionBlocks(
+		"Permaily can no longer read "+kind.article+" "+kind.word+" mailbox in your account.",
+		[]mail.Fact{when, what}, paragraph, "Until then, Permaily doesn't copy new mail from it."), nil
 }
 
 // connectionBlocks are a notice's blocks: a lead, its facts, a paragraph and

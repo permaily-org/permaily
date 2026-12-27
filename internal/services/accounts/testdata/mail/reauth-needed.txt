@@ -1,0 +1,11 @@
+To: ada@example.com
+Subject: Permaily can't read one of your mailboxes
+
+Permaily can no longer read a Gmail mailbox in your account.
+
+    When: 12 November 2026, 09:30 UTC
+    Mailbox: Gmail
+
+What Permaily already copied stays. To read new mail again, sign in at app.permaily.com, open Mailboxes and connect it again.
+
+Until then, Permaily doesn't copy new mail from it.

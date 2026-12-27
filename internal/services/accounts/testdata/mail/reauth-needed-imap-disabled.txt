@@ -1,0 +1,11 @@
+To: ada@example.com
+Subject: Permaily can't read one of your mailboxes
+
+Permaily can no longer read an IMAP mailbox in your account.
+
+    When: 12 November 2026, 09:30 UTC
+    Mailbox: IMAP
+
+The provider says IMAP is turned off for this account. Turn IMAP access on in its settings, then sign in at app.permaily.com, open Mailboxes and connect it again. What Permaily already copied stays.
+
+Until then, Permaily doesn't copy new mail from it.

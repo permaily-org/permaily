@@ -389,14 +389,35 @@ func (f *Fake) LosePosition(testing.TB) {
 		}
 	case contracts.MailboxIMAP:
 		for _, fl := range f.imap {
-			f.validity++
-			msgs := fl.msgs
-			fl.validity, fl.next, fl.msgs = f.validity, 1, map[uint32]*message{}
-			for _, uid := range sortedUIDs(msgs) {
-				fl.msgs[fl.next] = msgs[uid]
-				fl.next++
-			}
+			f.revalidate(fl)
 		}
+	}
+}
+
+// ExpireFolder makes one Graph folder's delta tokens unknown
+// (syncStateNotFound), the other folders' kept: a reset of that folder alone.
+func (f *Fake) ExpireFolder(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seq++
+	f.folders[id].minSeq = f.seq
+}
+
+// Revalidate gives one IMAP folder a greater UIDVALIDITY, its messages
+// renumbered: a folder made again under its name, the others unchanged.
+func (f *Fake) Revalidate(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.revalidate(f.imap[name])
+}
+
+func (f *Fake) revalidate(fl *imapFolder) {
+	f.validity++
+	msgs := fl.msgs
+	fl.validity, fl.next, fl.msgs = f.validity, 1, map[uint32]*message{}
+	for _, uid := range sortedUIDs(msgs) {
+		fl.msgs[fl.next] = msgs[uid]
+		fl.next++
 	}
 }
 
@@ -1039,7 +1060,7 @@ func (s *source) Evidence(ctx context.Context, sc providers.Scope, occs []provid
 			case !ok || fl.gone:
 				e.Fact, e.Proof = providers.FactNotFound, providers.ProofNonexistent
 			case fl.validity > o.UIDValidity:
-				e.Fact, e.Proof = providers.FactNotFound, providers.ProofGreaterValidity
+				e.Fact, e.Proof, e.UIDValidity = providers.FactNotFound, providers.ProofGreaterValidity, fl.validity
 			case fl.validity < o.UIDValidity:
 				e.Proof = providers.ReasonValidityDecreased
 			case fl.msgs[o.UID] == nil:

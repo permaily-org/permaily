@@ -1964,8 +1964,10 @@ func TestImportsRejections(t *testing.T) {
 		t.Fatalf("too complex: %+v", st)
 	}
 
-	// A stale takeover whose message is past a bound: deleting, finished,
-	// what its first writer published gone.
+	// A stale takeover whose message is past a bound, over a copy its
+	// first writer published: a bound is no evidence the message is gone,
+	// so the copy stands, the claim stored over it (the review of #310,
+	// F1), and the import still answers ErrTooComplex.
 	a := c.stoppedBeforeMark(t, c.e, gmailMsg("18c3"), message("first try"))
 	c.clock.add(mailboxes.ClaimStale)
 	b = c.step(t)
@@ -1973,11 +1975,37 @@ func TestImportsRejections(t *testing.T) {
 	if err != nil || taken.Acquired != mailboxes.AcquiredStale {
 		t.Fatal(taken, err)
 	}
+	if err := c.e.Importer().Import(ctx, b, taken, mailboxes.ImportMessage{Raw: message("complex now"), Origin: mailboxes.OriginLive, CheckedIn: "u3"}); !errors.Is(err, mailboxes.ErrTooComplex) {
+		t.Fatalf("a stale takeover past a bound: %v", err)
+	}
+	if st := c.claimState(t, gmailMsg("18c3")); st.State != mailboxes.ClaimStored || st.Message != a.Message || st.CheckedIn != "u3" || !slices.Contains(c.parts(c.id, a.Message), "item") {
+		t.Fatalf("a stale takeover past a bound over a published copy: %+v %v", st, c.parts(c.id, a.Message))
+	}
+
+	// The same over staged parts only (the item never written): deleting,
+	// finished, the parts gone.
+	b = c.step(t)
+	first, err := c.e.Importer().Claim(ctx, b, gmailMsg("18c4"))
+	if err != nil || first.Acquired != mailboxes.AcquiredNew {
+		t.Fatal(first, err)
+	}
+	stop := c.failing(store.StepItem, "", errStopped)
+	err = c.e.Importer().Import(ctx, b, first, mailboxes.ImportMessage{Raw: message("first try"), Origin: mailboxes.OriginLive})
+	stop()
+	if !errors.Is(err, errStopped) || !slices.Contains(c.parts(c.id, first.Message), "raw") || slices.Contains(c.parts(c.id, first.Message), "item") {
+		t.Fatalf("staged: %v %v", err, c.parts(c.id, first.Message))
+	}
+	c.clock.add(mailboxes.ClaimStale)
+	b = c.step(t)
+	taken, err = c.e.Importer().Claim(ctx, b, gmailMsg("18c4"))
+	if err != nil || taken.Acquired != mailboxes.AcquiredStale {
+		t.Fatal(taken, err)
+	}
 	if err := c.e.Importer().Import(ctx, b, taken, mailboxes.ImportMessage{Raw: message("complex now"), Origin: mailboxes.OriginLive}); !errors.Is(err, mailboxes.ErrTooComplex) {
 		t.Fatalf("a stale takeover past a bound: %v", err)
 	}
-	if st := c.claimState(t, gmailMsg("18c3")); st.State != mailboxes.ClaimGone || len(c.parts(c.id, a.Message)) != 0 {
-		t.Fatalf("a stale takeover past a bound: %+v %v", st, c.parts(c.id, a.Message))
+	if st := c.claimState(t, gmailMsg("18c4")); st.State != mailboxes.ClaimGone || len(c.parts(c.id, first.Message)) != 0 {
+		t.Fatalf("a stale takeover past a bound over staged parts: %+v %v", st, c.parts(c.id, first.Message))
 	}
 }
 
@@ -2555,5 +2583,465 @@ func TestAForwardedTakeoverOfADeletedMessageWritesNothing(t *testing.T) {
 	c.setInterrupt(nil)
 	if err != nil || wrote.Load() != 0 || !c.forwardedClaim(t, m.ID, key).Stored {
 		t.Fatalf("the takeover wrote %d parts: %v", wrote.Load(), err)
+	}
+}
+
+// TestImportsKeep: Keep keeps only a stale takeover's published copy (the
+// review of #310, F1): stored over it, with the nonce given; nothing for a
+// claim not taken over stale or for staged parts; ErrMarkLost when another
+// wrote the claim first.
+func TestImportsKeep(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	fresh, err := c.e.Importer().Claim(ctx, b, gmailMsg("18d1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.e.Importer().Keep(ctx, b, fresh, "n"); !errors.Is(err, mailboxes.ErrTransition) {
+		t.Fatalf("a fresh claim: %v", err)
+	}
+	// Staged parts only: nothing kept, nothing written.
+	c.clock.add(mailboxes.ClaimStale)
+	b = c.step(t)
+	taken, err := c.e.Importer().Claim(ctx, b, gmailMsg("18d1"))
+	if err != nil || taken.Acquired != mailboxes.AcquiredStale {
+		t.Fatal(taken, err)
+	}
+	if kept, err := c.e.Importer().Keep(ctx, b, taken, "n"); kept || err != nil {
+		t.Fatalf("nothing published: %v %v", kept, err)
+	}
+	// Published, and another writes the claim first.
+	a := c.stoppedBeforeMark(t, c.e, gmailMsg("18d2"), message("first try"))
+	c.clock.add(mailboxes.ClaimStale)
+	b = c.step(t)
+	taken, err = c.e.Importer().Claim(ctx, b, gmailMsg("18d2"))
+	if err != nil || taken.Acquired != mailboxes.AcquiredStale {
+		t.Fatal(taken, err)
+	}
+	stale := *taken
+	stale.Version--
+	if _, err := c.e.Importer().Keep(ctx, b, &stale, "n"); !errors.Is(err, mailboxes.ErrMarkLost) {
+		t.Fatalf("another version: %v", err)
+	}
+	// A read or a write that fails, and a step past its deadline: nothing
+	// kept, the claim as it was.
+	for name, fail := range map[string]func(store.Step, string, string) bool{
+		"the item's read": func(s store.Step, _, k string) bool { return s == store.StepRead && k == "msg#"+a.Message },
+		"the mark's read": func(s store.Step, p, _ string) bool { return s == store.StepRead && p == inbox.GonePartition },
+		"the mark":        func(s store.Step, _, k string) bool { return s == store.StepEntry && k == taken.Key },
+	} {
+		c.setInterrupt(func(_ context.Context, s store.Step, p, k string) error {
+			if fail(s, p, k) {
+				return errStopped
+			}
+			return nil
+		})
+		kept, err := c.e.Importer().Keep(ctx, b, taken, "n")
+		c.setInterrupt(nil)
+		if kept || !errors.Is(err, errStopped) {
+			t.Fatalf("%s failing: %v %v", name, kept, err)
+		}
+	}
+	late := c.step(t)
+	c.clock.add(mailboxes.IngestDeadline)
+	if kept, err := c.e.Importer().Keep(ctx, late, taken, "n"); kept || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("past the deadline: %v %v", kept, err)
+	}
+	b = c.step(t)
+	// A deletion mark on the copy leaves it to that deletion.
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := &store.Entry{Partition: inbox.GonePartition, Key: inbox.GoneKey(c.id, a.Message), Value: []byte(`{"gone":true}`)}
+	must(c.mem.PutEntry(ctx, mark))
+	if kept, err := c.e.Importer().Keep(ctx, b, taken, "n"); kept || err != nil {
+		t.Fatalf("a copy marked gone: %v %v", kept, err)
+	}
+	got, err := c.mem.GetEntry(ctx, inbox.GonePartition, inbox.GoneKey(c.id, a.Message))
+	must(err)
+	must(c.mem.DeleteEntryAt(ctx, got))
+	// Near the claim's expiry: nothing written.
+	now := c.clock.now()
+	c.clock.set(c.claimEntry(t, c.id, taken.Key).ExpiresAt.Add(-mailboxes.IngestDeadline))
+	if kept, err := c.e.Importer().Keep(ctx, c.step(t), taken, "n"); kept || !errors.Is(err, mailboxes.ErrClaimTooOld) {
+		t.Fatalf("near the expiry: %v %v", kept, err)
+	}
+	c.clock.set(now)
+	b = c.step(t)
+	if kept, err := c.e.Importer().Keep(ctx, b, taken, "n2"); !kept || err != nil || taken.State != mailboxes.ClaimStored {
+		t.Fatalf("published: %v %v %+v", kept, err, taken)
+	}
+	if st := c.claimState(t, gmailMsg("18d2")); st.State != mailboxes.ClaimStored || st.Message != a.Message || st.CheckedIn != "n2" {
+		t.Fatalf("kept: %+v", st)
+	}
+}
+
+// TestImportsFinishIn: a deletion's gone write carries the proof of the pass
+// that decided it; Finish carries none.
+func TestImportsFinishIn(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	for i, proof := range [][2]string{{"u1", ""}, {"", "r1"}, {"", ""}} {
+		o := gmailMsg(fmt.Sprintf("18e%d", i))
+		c.e.imported(t, b, o, message("one"))
+		read, err := c.e.Importer().Read(ctx, b, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.e.Importer().Transit(ctx, b, read, mailboxes.ClaimWrite{To: mailboxes.ClaimChecking}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.e.Importer().Transit(ctx, b, read, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.e.Importer().FinishIn(ctx, b, read, proof[0], proof[1]); err != nil {
+			t.Fatal(err)
+		}
+		if st := c.claimState(t, o); st.State != mailboxes.ClaimGone || st.CheckedIn != proof[0] || st.ReconciledIn != proof[1] {
+			t.Fatalf("%v: %+v", proof, st)
+		}
+	}
+}
+
+// TestImportsStoreOriginAndDate (G8): what the poller knows of a message is
+// stored with its claim: written by ClaimAs into a claim it makes or takes
+// over fresh, filled only where empty by a stale takeover, replaced by the
+// mark's, kept through every transition; Retain marks a stored claim Kept
+// and refuses any other.
+func TestImportsStoreOriginAndDate(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	day := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+	o := gmailMsg("18f1")
+	cl, err := c.e.Importer().ClaimAs(ctx, b, o, mailboxes.OriginLive, day)
+	if err != nil || cl.Origin != mailboxes.OriginLive || !cl.Date.Equal(day) {
+		t.Fatalf("made: %+v %v", cl, err)
+	}
+	if _, err := c.e.Importer().ClaimAs(ctx, b, gmailMsg("18f9"), "sideways", day); err == nil {
+		t.Fatal("an origin outside its words")
+	}
+	// A stale takeover keeps the first writer's.
+	c.clock.add(mailboxes.ClaimStale)
+	b = c.step(t)
+	taken, err := c.e.Importer().ClaimAs(ctx, b, o, mailboxes.OriginHistory, day.AddDate(0, 0, 1))
+	if err != nil || taken.Acquired != mailboxes.AcquiredStale || taken.Origin != mailboxes.OriginLive || !taken.Date.Equal(day) {
+		t.Fatalf("stale: %+v %v", taken, err)
+	}
+	// The mark's replace them; a transition keeps them.
+	if err := c.e.Importer().Import(ctx, b, taken, mailboxes.ImportMessage{Raw: message("one"), Origin: mailboxes.OriginHistory, Date: day.AddDate(0, 0, 2)}); err != nil {
+		t.Fatal(err)
+	}
+	taken = c.claimState(t, o)
+	if err := c.e.Importer().Transit(ctx, b, taken, mailboxes.ClaimWrite{To: mailboxes.ClaimChecking}); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, o); st.Origin != mailboxes.OriginHistory || !st.Date.Equal(day.AddDate(0, 0, 2)) {
+		t.Fatalf("after its mark and a transition: %+v", st)
+	}
+	if err := c.e.Importer().Retain(ctx, b, taken); !errors.Is(err, mailboxes.ErrTransition) {
+		t.Fatalf("Retain of a claim not stored: %v", err)
+	}
+	if err := c.e.Importer().Transit(ctx, b, taken, mailboxes.ClaimWrite{To: mailboxes.ClaimStored}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.e.Importer().Retain(ctx, b, taken); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, o); !st.Kept || st.State != mailboxes.ClaimStored || st.Origin != mailboxes.OriginHistory {
+		t.Fatalf("retained: %+v", st)
+	}
+	// A fresh takeover (after gone) writes its own and drops Kept.
+	b = c.step(t)
+	gone := gmailMsg("18f2")
+	g, err := c.e.Importer().ClaimAs(ctx, b, gone, mailboxes.OriginLive, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rej, err := g.Rejection(mailboxes.ClaimGone, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.e.Importer().Transit(ctx, b, g, rej); err != nil {
+		t.Fatal(err)
+	}
+	again, err := c.e.Importer().ClaimAs(ctx, b, gone, "", time.Time{})
+	if err != nil || again.Acquired != mailboxes.AcquiredFresh || again.Origin != "" || !again.Date.IsZero() {
+		t.Fatalf("fresh: %+v %v", again, err)
+	}
+	// A deadline passed: nothing retained.
+	c.clock.add(mailboxes.IngestDeadline)
+	if err := c.e.Importer().Retain(ctx, b, taken); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Retain past the deadline: %v", err)
+	}
+}
+
+// TestImportsStoreWhatTheClaimCounts (the counts' ruling): the mark writes
+// the copy's size, which every transition keeps, so a history copy counts
+// whatever became of it; a fresh takeover answers what the claim it wrote
+// over counted, and starts from nothing; a stale takeover's rejection
+// keeps why it was refused through deleting and gone.
+func TestImportsStoreWhatTheClaimCounts(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	imp := c.e.Importer()
+	o := gmailMsg("18c1")
+	cl, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginHistory, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := message("one")
+	if err := imp.Import(ctx, b, cl, mailboxes.ImportMessage{Raw: raw, Origin: mailboxes.OriginHistory}); err != nil {
+		t.Fatal(err)
+	}
+	want := mailboxes.ClaimCounts{Stored: 1, Bytes: int64(len(raw))}
+	if st := c.claimState(t, o); st.Size != int64(len(raw)) || st.Counts() != want {
+		t.Fatalf("marked: %+v", st)
+	}
+	st := c.claimState(t, o)
+	for _, to := range []mailboxes.ClaimState{mailboxes.ClaimChecking, mailboxes.ClaimDeleting} {
+		if err := imp.Transit(ctx, b, st, mailboxes.ClaimWrite{To: to}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := imp.Finish(ctx, b, st); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, o); st.State != mailboxes.ClaimGone || st.Counts() != want {
+		t.Fatalf("gone: %+v", st)
+	}
+	again, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil || again.Acquired != mailboxes.AcquiredFresh || again.Replaced != want || again.Size != 0 || again.Counts() != (mailboxes.ClaimCounts{}) {
+		t.Fatalf("fresh: %+v %v", again, err)
+	}
+
+	big := gmailMsg("18c2")
+	if _, err := imp.ClaimAs(ctx, b, big, "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	c.clock.add(mailboxes.ClaimStale)
+	b = c.step(t)
+	stale, err := imp.ClaimAs(ctx, b, big, "", time.Time{})
+	if err != nil || stale.Acquired != mailboxes.AcquiredStale {
+		t.Fatalf("stale: %+v %v", stale, err)
+	}
+	rej, err := stale.Rejection(mailboxes.ClaimExcluded, mailboxes.ExcludedTooLarge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Transit(ctx, b, stale, rej); err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Finish(ctx, b, stale); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, big); st.State != mailboxes.ClaimGone || st.Refused != mailboxes.ExcludedTooLarge || st.Counts() != (mailboxes.ClaimCounts{TooLarge: 1}) {
+		t.Fatalf("refused: %+v", st)
+	}
+}
+
+// TestImportsClaimWritesWithinTheDeadline (T196, found by the fault
+// sweeps): a claim's write is made within the step's deadline whatever its
+// reads before took: a step whose deadline passes during Claim's read
+// writes nothing.
+func TestImportsClaimWritesWithinTheDeadline(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	o := gmailMsg("18a1")
+	var once onlyOnce
+	c.setInterrupt(func(_ context.Context, s store.Step, _, _ string) error {
+		if s == store.StepRead {
+			once.Do(func() { c.clock.add(mailboxes.IngestDeadline) })
+		}
+		return nil
+	})
+	_, err := c.e.Importer().ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	c.setInterrupt(nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a claim past its step's deadline: %v", err)
+	}
+	if _, err := c.e.Importer().Read(ctx, c.step(t), o); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a claim written past the deadline: %v", err)
+	}
+}
+
+// TestImportsWritesRecheckTheDeadline (T196): a takeover's write, Finish's
+// gone write and Retain's write are each made within the step's deadline
+// whatever came before them; a failed write is Retain's answer.
+func TestImportsWritesRecheckTheDeadline(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	o := gmailMsg("18b1")
+	if _, err := c.e.Importer().ClaimAs(ctx, b, o, "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	c.clock.add(mailboxes.ClaimStale)
+	// The takeover: the deadline passes during its read of the deletion mark.
+	b = c.step(t)
+	var once onlyOnce
+	c.setInterrupt(func(_ context.Context, s store.Step, p, _ string) error {
+		if s == store.StepRead && p == inbox.GonePartition {
+			once.Do(func() { c.clock.add(mailboxes.IngestDeadline) })
+		}
+		return nil
+	})
+	_, err := c.e.Importer().ClaimAs(ctx, b, o, "", time.Time{})
+	c.setInterrupt(nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a takeover past its deadline: %v", err)
+	}
+	// Finish: the deadline passes during the deletion.
+	b = c.step(t)
+	stored := gmailMsg("18b2")
+	c.e.imported(t, b, stored, message("one"))
+	read := c.claimState(t, stored)
+	if err := c.e.Importer().Transit(ctx, b, read, mailboxes.ClaimWrite{To: mailboxes.ClaimChecking}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.e.Importer().Transit(ctx, b, read, mailboxes.ClaimWrite{To: mailboxes.ClaimDeleting}); err != nil {
+		t.Fatal(err)
+	}
+	var once2 onlyOnce
+	c.setInterrupt(func(_ context.Context, s store.Step, _, _ string) error {
+		if s == store.StepDeleteItem {
+			once2.Do(func() { c.clock.add(mailboxes.IngestDeadline) })
+		}
+		return nil
+	})
+	err = c.e.Importer().FinishIn(ctx, b, read, "u", "")
+	c.setInterrupt(nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a finish past its deadline: %v", err)
+	}
+	if st := c.claimState(t, stored); st.State != mailboxes.ClaimDeleting {
+		t.Fatalf("gone written past the deadline: %+v", st)
+	}
+	// Retain's write that fails.
+	b = c.step(t)
+	kept := gmailMsg("18b3")
+	c.e.imported(t, b, kept, message("two"))
+	cl := c.claimState(t, kept)
+	stop := c.failing(store.StepEntry, cl.Key, errStopped)
+	err = c.e.Importer().Retain(ctx, b, cl)
+	stop()
+	if !errors.Is(err, errStopped) {
+		t.Fatalf("a failed retain: %v", err)
+	}
+}
+
+// R6 (the fourth review of #310): a takeover of a claim refused for its
+// bytes keeps the reason, which counts again once the import it opens ends
+// refused for its place; only the stored mark clears it.
+func TestATakeoverKeepsTheContentReason(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	imp := c.e.Importer()
+	o := gmailMsg("18d1")
+	cl, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Transit(ctx, b, cl, mailboxes.ClaimWrite{To: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil || again.Acquired != mailboxes.AcquiredFresh || again.Refused != mailboxes.ExcludedTooLarge || again.Counts() != (mailboxes.ClaimCounts{}) {
+		t.Fatalf("taken over: %+v %v", again, err)
+	}
+	if st := c.claimState(t, o); st.Refused != mailboxes.ExcludedTooLarge {
+		t.Fatalf("the takeover's write lost the reason: %+v", st)
+	}
+	if err := imp.Transit(ctx, b, again, mailboxes.ClaimWrite{To: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedPlace}); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, o); st.Counts() != (mailboxes.ClaimCounts{TooLarge: 1}) {
+		t.Fatalf("refused for its place, the content reason not counted: %+v", st)
+	}
+	// The mark clears it.
+	stored, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Import(ctx, b, stored, mailboxes.ImportMessage{Raw: message("one"), Origin: mailboxes.OriginLive}); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.claimState(t, o); st.Refused != "" || st.Counts() != (mailboxes.ClaimCounts{}) {
+		t.Fatalf("stored: %+v", st)
+	}
+}
+
+// S4 (the fifth review of #310): every way a claim becomes stored from
+// importing clears a refusal's reason: here Keep, over an earlier writer's
+// published copy, of a claim whose takeover kept too_large.
+func TestKeepClearsTheReason(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	imp := c.e.Importer()
+	o := gmailMsg("18e1")
+	cl, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Transit(ctx, b, cl, mailboxes.ClaimWrite{To: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil || fresh.Refused != mailboxes.ExcludedTooLarge {
+		t.Fatalf("taken over: %+v %v", fresh, err)
+	}
+	// This writer publishes the copy and stops before its mark.
+	stop := c.failing(store.StepEntry, fresh.Key, errStopped)
+	err = imp.Import(ctx, b, fresh, mailboxes.ImportMessage{Raw: message("one"), Origin: mailboxes.OriginLive, CheckedIn: "n1"})
+	stop()
+	if !errors.Is(err, errStopped) {
+		t.Fatalf("the import stopped before its mark: %v", err)
+	}
+	c.clock.add(mailboxes.ClaimStale)
+	b = c.step(t)
+	stale, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil || stale.Acquired != mailboxes.AcquiredStale {
+		t.Fatalf("stale: %+v %v", stale, err)
+	}
+	if kept, err := imp.Keep(ctx, b, stale, ""); err != nil || !kept {
+		t.Fatalf("kept %v: %v", kept, err)
+	}
+	if st := c.claimState(t, o); st.State != mailboxes.ClaimStored || st.Refused != "" {
+		t.Fatalf("kept: %+v", st)
+	}
+}
+
+// S4 (the fifth review of #310): the person's delete of a message whose
+// claim a takeover holds importing, with too_large kept, over an earlier
+// writer's published copy, writes the claim stored and deleted without the
+// reason, and the takeover that finds it so answers it stored without it.
+func TestThePersonsDeleteClearsTheReason(t *testing.T) {
+	c := newClaims(t)
+	b := c.step(t)
+	imp := c.e.Importer()
+	o := gmailMsg("18e2")
+	cl, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Transit(ctx, b, cl, mailboxes.ClaimWrite{To: mailboxes.ClaimExcluded, ExcludedWhy: mailboxes.ExcludedTooLarge}); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := imp.ClaimAs(ctx, b, o, mailboxes.OriginLive, time.Time{})
+	if err != nil || fresh.Refused != mailboxes.ExcludedTooLarge {
+		t.Fatalf("taken over: %+v %v", fresh, err)
+	}
+	stop := c.failing(store.StepEntry, fresh.Key, errStopped)
+	err = imp.Import(ctx, b, fresh, mailboxes.ImportMessage{Raw: message("one"), Origin: mailboxes.OriginLive, CheckedIn: "n1"})
+	stop()
+	if !errors.Is(err, errStopped) {
+		t.Fatalf("the import stopped before its mark: %v", err)
+	}
+	if n, err := c.r.Delete(ctx, b.Box, []string{fresh.Message}); err != nil || n != 1 {
+		t.Fatalf("deleted %d: %v", n, err)
+	}
+	if st := c.claimState(t, o); st.State != mailboxes.ClaimStored || !st.Deleted || st.Refused != "" {
+		t.Fatalf("the person's delete: %+v", st)
 	}
 }

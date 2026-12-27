@@ -89,7 +89,7 @@ func (s *source) send(ctx context.Context, r request) (*http.Response, context.C
 	if s.ended() {
 		return nil, nil, nil, providers.ErrClosed
 	}
-	cctx, cancel := context.WithTimeout(ctx, callTimeout)
+	cctx, cancel := providers.CallContext(ctx, callTimeout)
 	stop := context.AfterFunc(s.life, cancel)
 	cancelAll := func() { stop(); cancel() }
 	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, "https://"+Host+"/", nil) // a constant URL: never fails
@@ -142,6 +142,15 @@ func (s *source) transportErr(ctx, cctx context.Context, err error) error {
 	}
 	if cctx.Err() != nil {
 		return providers.ErrTimeout
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		// A deadline the transport met an instant before either timer:
+		// the call's own bound when its deadline is earlier than its
+		// caller's, else the caller's end (the eighth review, W6).
+		if providers.OwnBound(ctx, cctx) {
+			return providers.ErrTimeout
+		}
+		return context.DeadlineExceeded
 	}
 	return providers.ErrUnavailable
 }

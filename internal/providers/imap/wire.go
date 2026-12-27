@@ -35,8 +35,9 @@ const (
 	MaxDepth       = 16
 	MaxTokens      = 10_000
 	MaxUnsolicited = 1_000
-	// CommandTimeout is each command's, from its line to its tagged answer.
-	CommandTimeout = 30 * time.Second
+	// CommandTimeout is each command's, from its line to its tagged answer:
+	// providers' CallTimeout (R3).
+	CommandTimeout = providers.CallTimeout
 )
 
 // pending is a command written and not yet answered with its tag.

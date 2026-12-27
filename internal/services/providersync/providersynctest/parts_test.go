@@ -68,11 +68,16 @@ func TestPartsAreLateAndForbiddenAsEntriesAre(t *testing.T) {
 	ended, cancel := context.WithCancel(ctx)
 	cancel()
 	p := inbox.Parse(ctx, raw)
+	// The writer makes no call under an ended context (T196); the store
+	// counts one made anyway as late, and it reaches nothing.
 	if err := w.Store(ended, box(), c, &p, raw, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a late store: %v", err)
 	}
-	if s.Late() != 1 || s.Count(store.StepRaw, "mailbox#mbx_a", "msg#") != 1 {
+	if s.Late() != 0 || s.Count(store.StepRaw, "mailbox#mbx_a", "msg#") != 0 {
 		t.Fatalf("%+v", s.Ops())
+	}
+	if err := s.PutRaw(ended, &store.Message{MailboxID: "mbx_a", ID: c.Seen.Message}, raw); !errors.Is(err, context.Canceled) || s.Late() != 1 {
+		t.Fatalf("a late raw: %v", err)
 	}
 	if _, err := s.ReadRaw(ctx, "mbx_a", c.Seen.Message, 1<<20); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("a late part was written")
