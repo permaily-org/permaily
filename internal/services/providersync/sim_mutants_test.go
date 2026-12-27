@@ -206,6 +206,12 @@ var simMutants = []simMutant{
 	{"r15-kept-first-needs-page", "R15.3: a pending unit goes first only while its page is kept", []simEdit{
 		{"graph.go", "\tfor _, f := range st.cursored() {\n\t\tfe, err := st.readFold(f.Folder)\n\t\tif err != nil {\n\t\t\treturn false, false, err\n\t\t}\n\t\tif fe.c == nil || fe.c.Role == roleGone {", "\tfor _, f := range st.cursored() {\n\t\tif _, kept := st.e.keptPageOf(st.id() + \"\\x00\" + f.Folder); !kept {\n\t\t\tcontinue\n\t\t}\n\t\tfe, err := st.readFold(f.Folder)\n\t\tif err != nil {\n\t\t\treturn false, false, err\n\t\t}\n\t\tif fe.c == nil || fe.c.Role == roleGone {"},
 	}},
+	{"r16-paid-without-time", "R16.1: payDebts answers paid although the step had no time left to clear a debt", []simEdit{
+		{"graph.go", "\t\t\tst.cut.Store(true)\n\t\t\treturn false, nil\n\t\t}\n\t\tfe.c.ResetIn = \"\"", "\t\t\tst.cut.Store(true)\n\t\t\treturn true, nil\n\t\t}\n\t\tfe.c.ResetIn = \"\""},
+	}},
+	{"r16-pays-names-only", "R16.1: a reconciliation pays only the debts and marks that name it, not those older than it", []simEdit{
+		{"graph.go", "return running != \"\" && name == running || st.covers(running, began, owed)", "return running != \"\" && name == running || false && st.covers(running, began, owed)"},
+	}},
 	{"r14-imap-slice-wraps", "R14.1: IMAP's live slice is added before it is bounded, and wraps near the top of the UIDs", []simEdit{
 		{"../../providers/imap/source.go", "if slice := uint32(r.Limit); last-first >= slice {", "if slice := uint32(r.Limit); first+slice-1 < last {"},
 	}},
