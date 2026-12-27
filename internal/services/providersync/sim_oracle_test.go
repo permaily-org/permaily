@@ -94,6 +94,9 @@ type simOracle struct {
 	// retentionBefore: the retention in force before each change of it
 	// (retentionDecided).
 	retentionBefore []simRetention
+	// walkDeadline: by when the claims' walk owes each claim left with no
+	// copy its end (walkOwedUntil).
+	walkDeadline map[string]time.Time
 	// dry: a judgement wouldSettle makes and forgets, not logged.
 	dry bool
 	// writes counts the writes of claims and copies seen.
@@ -669,6 +672,12 @@ func (o *simOracle) settled() {
 					// One whose copy is published is no gap: its import is
 					// owed a decision (the sixth review, U6).
 					o.gap("unplaced_not_terminal")
+				} else if d, ok := o.walkDeadline[c.Key]; !c.Deleted && ok && o.walkOwes(&c, exp) && time.Now().Before(d) {
+					// No copy and none due: the claims' walk ends it, at its
+					// first walk after a TallyEvery of age (leftOver), so
+					// within simWalkOwesFor; the life played on to that
+					// bound (walkOwedUntil), and a claim younger is told.
+					o.gap("owed_by_the_walk")
 				} else if !c.Deleted && time.Since(c.ClaimedAt) > 10*time.Minute && !broken {
 					o.fail("owed", "P2", "%s's claim is still %s at the end", o.name(k), c.State)
 				}
@@ -1038,6 +1047,53 @@ func (o *simOracle) messages() []string {
 		}
 		before = ms[len(ms)-1].ID
 	}
+}
+
+// simWalkOwesFor is the most a claim left importing or checking with no
+// copy waits for the claims' walk to end it: the walk takes over one stale
+// for a whole TallyEvery (leftOver), and a walk begins every TallyEvery, a
+// poll to run it; its takeover then reads the body up to RawTriesMax
+// times, a poll each (6k, Outlook 106833: a message that never reads, left
+// by an excluded folder's unit, 3 h 44 min old at the walk before the end).
+const simWalkOwesFor = 2*providersync.TallyEvery + providersync.PollEvery + providersync.RawTriesMax*(providersync.PollEvery+providersync.PollJitter)
+
+// walkOwes says c, importing or checking, is the claims' walk's to end: it
+// holds no published copy, and none is due (its message need not be held).
+func (o *simOracle) walkOwes(c *mailboxes.ProviderClaim, exp simExpect) bool {
+	if c.State != mailboxes.ClaimImporting && c.State != mailboxes.ClaimChecking {
+		return false
+	}
+	return exp != expMust && (c.Message == "" || !o.itemThere(c.Message))
+}
+
+// walkOwedUntil is when the last claim the walk owes (walkOwes) is past
+// simWalkOwesFor, each claim's deadline fixed now (walkDeadline: a takeover
+// writes the claim again): the life is played on to it before its end is
+// judged, so the walk's part is checked, not excused.
+func (o *simOracle) walkOwedUntil() time.Time {
+	if o.ended() {
+		return time.Time{}
+	}
+	view, _ := o.syncView()
+	var until time.Time
+	for _, c := range o.allClaims() {
+		oc := o.r.prov.occOf(simOccKey(c.Occurrence))
+		if oc == nil || c.Deleted {
+			continue
+		}
+		cc := c
+		if exp, _ := o.expect(oc, cc, view); o.walkOwes(&cc, exp) {
+			t := c.ClaimedAt.Add(simWalkOwesFor)
+			if o.walkDeadline == nil {
+				o.walkDeadline = map[string]time.Time{}
+			}
+			o.walkDeadline[c.Key] = t
+			if t.After(until) {
+				until = t
+			}
+		}
+	}
+	return until
 }
 
 func (o *simOracle) syncView() (contracts.MailboxSync, *providersync.SyncState) {
