@@ -135,7 +135,7 @@ func TestBothTurnsFinishImportsAtOnce(t *testing.T) {
 			defer wg.Done()
 			o := providers.Occurrence{Kind: st.kind, ID: fmt.Sprint(i)}
 			w := &work{o: o, op: opImport, opened: true, adm: admitInfo{listed: i%2 == 0, live: i%2 == 1}, src: ninthConcurrentImportSource{},
-				c: &mailboxes.ProviderClaim{Occurrence: o, Key: fmt.Sprint(i), State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredStale, Origin: mailboxes.OriginLive}}
+				c: &mailboxes.ProviderClaim{Occurrence: o, Key: fmt.Sprintf("seen#p00.%02d", i), Message: fmt.Sprintf("%032d", i), ExpiresAt: st.e.now().Add(time.Hour), State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredStale, Origin: mailboxes.OriginLive}}
 			errs[i] = st.finish(w)
 		}(i)
 	}
