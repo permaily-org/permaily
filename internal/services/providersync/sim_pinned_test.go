@@ -730,6 +730,12 @@ var simPinned = []struct {
 		name: "a folder read in a poll's later step has its passed over mail enumerated", defect: "6m-listing-began", want: "", later: true,
 		script: generate(112418, contracts.MailboxIMAP, 30),
 	},
+	{
+		// A message stored from a folder just back in an included place and
+		// purged before that folder's first round: its copy is watched.
+		name: "a copy stored from a folder with no completed round is watched", defect: "6m-import-watched", want: "", later: true,
+		script: generate(2169, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {

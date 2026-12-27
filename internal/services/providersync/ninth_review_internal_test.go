@@ -117,7 +117,7 @@ func TestNinthConcurrentGraphImportsRaceOnLast401(t *testing.T) {
 			defer wg.Done()
 			defer turns.leave(side)
 			o := providers.Occurrence{Kind: st.kind, ID: fmt.Sprint(side)}
-			w := &work{o: o, op: opImport, opened: true, adm: admitInfo{listed: side == sidePass, live: side == sideLive}, src: &turnSource{Source: ninthConcurrentImportSource{}, t: turns, side: side}, c: &mailboxes.ProviderClaim{Occurrence: o, Key: fmt.Sprint(side), State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredStale, Origin: mailboxes.OriginLive}}
+			w := &work{o: o, op: opImport, opened: true, adm: admitInfo{listed: side == sidePass, live: side == sideLive}, src: &turnSource{Source: ninthConcurrentImportSource{}, t: turns, side: side}, c: &mailboxes.ProviderClaim{Occurrence: o, Key: "seen#p00." + fmt.Sprint(side), Message: strings.Repeat(fmt.Sprint(side), 32), ExpiresAt: st.e.now().Add(time.Hour), State: mailboxes.ClaimImporting, Acquired: mailboxes.AcquiredStale, Origin: mailboxes.OriginLive}}
 			errs[side] = st.finish(w)
 		}(side)
 	}

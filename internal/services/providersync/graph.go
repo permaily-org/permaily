@@ -1081,7 +1081,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 					// was told live: passed over, it was never told live here
 					// (the eighth review's 49293: taken as live, one dated
 					// outside the window was stored).
-					return &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{listed: true}, ch, c), size: ch.Size, settleOnly: true}
+					return &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{listed: true}, ch, c), size: ch.Size, settleOnly: true, from: fe.c.FolderID}
 				case mailboxes.ClaimChecking:
 					return &work{o: ch.Occurrence, op: opCheck, settleOnly: true}
 				}
@@ -1096,7 +1096,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				}
 				// A claim that remembers a live origin keeps it, whatever the
 				// date, when the round takes it over again (R10.3, a).
-				w := &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{listed: true}, ch, c), size: ch.Size, listedParent: listedParent(ch, fe), prior: c}
+				w := &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{listed: true}, ch, c), size: ch.Size, listedParent: listedParent(ch, fe), prior: c, from: fe.c.FolderID}
 				made = append(made, w)
 				return w
 			}
@@ -1113,7 +1113,7 @@ func (st *step) graphUnit(fe *foldEntry, f FolderState, u providers.Unit, round 
 				return nil
 			}
 			live := ch.Date.IsZero() || !ch.Date.Before(st.box.ConnectedAt) || toldLive(c)
-			w := &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{live: live, graphLive: true}, ch, c), size: ch.Size, listedParent: listedParent(ch, fe), prior: c}
+			w := &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{live: live, graphLive: true}, ch, c), size: ch.Size, listedParent: listedParent(ch, fe), prior: c, from: fe.c.FolderID}
 			made = append(made, w)
 			return w
 		},
