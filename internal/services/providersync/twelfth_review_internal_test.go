@@ -42,7 +42,7 @@ func TestTwelfthOwedPreReadKeepsEveryUnfinishedState(t *testing.T) {
 			if got := len(st.e.owedFinishes(st.id())); (got == 0) != done {
 				t.Fatalf("state %s: debts %d, terminal=%v", state, got, done)
 			}
-			if !done && st.e.owedFinish[st.id()][o] != 1 {
+			if !done && st.e.owedFinish[st.id()][o].tries != 1 {
 				t.Fatal("waiting attempt not counted")
 			}
 		})
@@ -59,7 +59,7 @@ func TestTwelfthOwedPreReadKeepsEveryUnfinishedState(t *testing.T) {
 		if len(st.e.owedFinishes(st.id())) != 1 {
 			t.Fatal("failed pre-read dropped an unowned debt")
 		}
-		if st.e.owedFinish[st.id()][o] != 0 {
+		if st.e.owedFinish[st.id()][o].tries != 0 {
 			t.Fatal("pre-read failure unexpectedly used the waiting-attempt budget")
 		}
 	})
