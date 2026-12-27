@@ -1343,6 +1343,7 @@ New mail in a settled mailbox of 190 folders, at 5 ms a store call and 200 ms a 
 The review found nothing and says ready to merge. The simulation still did:
 
 - **An import the claims' walk owes is placed by the links read since its first try (Outlook 441).** `OwedTriesMax` counts on the links read by one try serving the next, but a place that refuses is judged only by links read since the work began, and each try began anew. At 20 s a call a try reads two or three links, so a message left importing whose folder is deeper than that was read from its foot at every poll and its claim taken over for ever; nothing was lost, the calls were wasted. The tries of one debt now share the start of the first, as a unit's steps share its start (`TestAnOwedImportUnderDeepFoldersEnds`).
+- **What a quiet poll costs, measured (12 quiet polls a kind, the played providers).** Gmail makes the one request this record counted on; Outlook makes four requests and IMAP sends five commands, not "one or two provider calls". Outlook and IMAP also write their sync entry in every quiet poll, though only the rotation's place moved, and Outlook writes the fold# of each included folder it read, because Graph returns a new delta link each time. It costs calls and writes, never mail, and nothing polls while the providers are off. Two mends are for before the opening: no sync write when a full turn of the rotation changed nothing, and a quiet folder's new link written at most once an hour.
 
 ### What bounds a lying or broken provider (for the owner)
 
