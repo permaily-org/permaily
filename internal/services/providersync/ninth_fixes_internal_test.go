@@ -342,3 +342,40 @@ func TestAHandoffWaitsForTheFoldersRound(t *testing.T) {
 		})
 	}
 }
+
+// TestDebtsUnpaidForWantOfTimeKeepTheReconciliation (R16.1): the debts a
+// reconciliation pays are cleared one write each before the write that ends
+// it; a step with no time left for one more answers unpaid, keeps the debt
+// and is cut, so the reconciliation ends only once none is left, not with a
+// debt still named that restarts it at the next poll.
+func TestDebtsUnpaidForWantOfTimeKeepTheReconciliation(t *testing.T) {
+	st, _ := boxStep(t, contracts.MailboxOutlook)
+	st.ps = &pollState{foldKeys: map[string]bool{}}
+	st.list = &providers.FolderList{Complete: true, Folders: []providers.Folder{{ID: "F", Class: providers.ClassIncluded}}}
+	h := st.folderHMAC("F")
+	st.sync.Folders = []FolderState{{Folder: h, Included: true, Cursor: true, Live: true}}
+	nonce, began := strings.Repeat("e", 32), st.e.now()
+	must(t, st.writeFold(&foldEntry{key: foldKey(h), c: &FolderCursor{V: 1, FolderID: "F", ResetIn: nonce, OwedAt: began.Add(-time.Hour)}}))
+	ctx, cancel := withDeadline(context.Background(), st.e.clock, st.e.now().Add(StepCutoff-time.Second))
+	defer cancel()
+	st.ctx = ctx
+	paid, err := st.payDebts(nonce, began)
+	if err != nil || paid {
+		t.Fatalf("paid %v (%v) with no time left for its write", paid, err)
+	}
+	fe, err := st.readFold(h)
+	must(t, err)
+	if fe.c.ResetIn != nonce || !st.cut.Load() {
+		t.Fatalf("debt %q, cut %v", fe.c.ResetIn, st.cut.Load())
+	}
+	// With its time, the same step clears it and answers paid.
+	ctx2, cancel2 := withDeadline(context.Background(), st.e.clock, st.e.now().Add(time.Minute))
+	defer cancel2()
+	st.ctx = ctx2
+	if paid, err := st.payDebts(nonce, began); err != nil || !paid {
+		t.Fatalf("with its time: paid %v (%v)", paid, err)
+	}
+	if fe, _ := st.readFold(h); fe.c.ResetIn != "" {
+		t.Fatal("the debt was not cleared")
+	}
+}
