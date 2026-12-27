@@ -286,6 +286,19 @@ func allocatedBy(f func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
+// leastAllocatedBy is the least of eight runs of allocatedBy. One run is not a
+// steady measure: go-msgauth checks each signature in a goroutine of its own,
+// and the same code over the same bytes was seen to allocate up to two steps of
+// 37,104 bytes more in one run than in another, more often under the race
+// detector. What every run allocates is the code's own.
+func leastAllocatedBy(f func()) uint64 {
+	least := allocatedBy(f)
+	for range 7 {
+		least = min(least, allocatedBy(f))
+	}
+	return least
+}
+
 // liveHeap collects and says the heap the collection marked live.
 func liveHeap() uint64 {
 	runtime.GC()

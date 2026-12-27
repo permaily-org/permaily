@@ -176,8 +176,8 @@ func TestT180ForwardedDKIMAllocatesAsBefore(t *testing.T) {
 	lookup := lookupOf(signers)
 	for _, sigs := range []int{1, 3} {
 		raw := signAll(t, []byte(headerOf(false)+strings.Repeat("Hello there.\r\n", 50_000)), signers[:sigs], dkim.CanonicalizationRelaxed)
-		before := allocatedBy(func() { baselineDKIM(lookup)(context.Background(), raw) })
-		after := allocatedBy(func() { DKIM(lookup)(context.Background(), raw) })
+		before := leastAllocatedBy(func() { baselineDKIM(lookup)(context.Background(), raw) })
+		after := leastAllocatedBy(func() { DKIM(lookup)(context.Background(), raw) })
 		t.Logf("%d signatures over %d bytes: %d bytes allocated, %d before the change", sigs, len(raw), after, before)
 		if after > before+before/20 {
 			t.Errorf("%d signatures: %d bytes allocated, %d before the change", sigs, after, before)
