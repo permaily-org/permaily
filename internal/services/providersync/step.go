@@ -83,8 +83,12 @@ type step struct {
 	// reincluded are folders included again; orphans fold# entries whose
 	// folder has no cursor and no listing; foldersDone that every folder's
 	// history was listed.
-	reincluded  []string
-	orphans     []string
+	reincluded []string
+	orphans    []string
+	// cutTurn is the IMAP folder's turn (historyTurns) that a visit was cut
+	// in, "" for none, and cutHistory whose turn it was.
+	cutTurn     string
+	cutHistory  bool
 	foldersDone bool
 	foldMu      sync.Mutex
 }

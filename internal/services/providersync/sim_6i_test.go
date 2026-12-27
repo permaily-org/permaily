@@ -2,7 +2,6 @@ package providersync_test
 
 import (
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -103,25 +102,20 @@ func TestSimGraphUndatedServedLiveOutsideIsToldLive(t *testing.T) {
 	}
 }
 
-// TestSimFindingIMAPHistoryUnitNeverResumesAt5s (6j, IMAP 100424, for the
-// engine's author; run with PROVIDERSYNC_SIM_FINDINGS=1). At about 5 s a
+// TestSimIMAPHistoryUnitResumesAt5s (6j, IMAP 100424): at about 5 s a
 // command (under IMAPSlowestCommand) a step holds the session's opening
-// (20 s) and one call. A history unit needs two, the enumeration's slice
-// (15 s) and then the body (10 s), so it must go on in the next step from
-// its kept slice. The rewind that gives the next step to a cut folder is
-// once in a row (imap.go, the rotation), the history and live turns
-// alternate a visit (imapVisit, historyTurns), and kept slices and turns
-// are each enclave's own while the two enclaves take the polls in turn:
-// every history visit enumerates again and is cut before the body. From
-// 05:11 every poll ends with nothing moved and a unit put off (X2), told as
-// a timeout and backed off up to an hour, and no poll succeeds after the
-// faults stop.
-func TestSimFindingIMAPHistoryUnitNeverResumesAt5s(t *testing.T) {
-	if os.Getenv("PROVIDERSYNC_SIM_FINDINGS") == "" {
-		t.Skip("an open finding of the engine's: PROVIDERSYNC_SIM_FINDINGS=1 runs it")
+// (20 s) and one call, and a history unit needs two: the enumeration's
+// slice (15 s), then the body (10 s). The step after a cut one began with
+// the same folder but with its other turn, its live, so the kept slice
+// waited for the rotation, and the other enclave's polls took the turns
+// between: every history visit read its slice again and was cut before the
+// body, and no poll succeeded. A visit cut in its first part goes on with
+// that part.
+func TestSimIMAPHistoryUnitResumesAt5s(t *testing.T) {
+	if raceOn {
+		t.Skip("a life of the simulation; run without -race")
 	}
-	res := runSim(t, generate(100424, contracts.MailboxIMAP, 30), false)
-	for _, f := range res.findings {
+	for _, f := range runSim(t, generate(100424, contracts.MailboxIMAP, 30), false).findings {
 		t.Errorf("%s", f)
 	}
 }

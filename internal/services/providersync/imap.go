@@ -102,6 +102,15 @@ func (st *step) runIMAP() (bool, error) {
 				st.mu.Lock()
 				st.sync.NextFolder = at
 				st.mu.Unlock()
+				if k := st.cutTurn; k != "" {
+					// It goes on with the turn that was cut, not the other
+					// one: at 5 s a command a step has room for the
+					// session and one call, and a history whose slice was
+					// just read lost the next step to the folder's live,
+					// then its slice to the other enclave's polls, and never
+					// reached a body (IMAP 100424).
+					keepIn(st.e, &st.e.historyTurns, k, st.cutHistory)
+				}
 			}
 			return true, nil
 		}
@@ -241,7 +250,8 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 		return false, true, st.imapReset(fe)
 	}
 	presenceDue := st.e.now().Sub(fe.c.PresenceCheckedAt) >= PresenceEvery
-	historyFirst := false
+	historyFirst, first := false, true
+	st.cutTurn = ""
 	if f.Included && (!fe.c.BackfillDone || presenceDue) {
 		// Every other visit of a folder with history to read, or a
 		// presence check due, goes to that first: at a slow server's pace
@@ -252,6 +262,12 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 		historyFirst = st.e.historyTurns[k]
 		st.e.mu.Unlock()
 		keepIn(st.e, &st.e.historyTurns, k, !historyFirst)
+		defer func() {
+			// Cut in the part its turn put first, and not after it.
+			if first && err == nil && !done && st.cut.Load() {
+				st.cutTurn, st.cutHistory = k, historyFirst
+			}
+		}()
 	}
 	liveRead := false
 	live := func() (done, effected bool, err error) {
@@ -267,6 +283,7 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 		if done, effected, err := live(); err != nil || effected || !done {
 			return done, effected, err
 		}
+		first = false
 	}
 	if f.Included && !fe.c.BackfillDone {
 		if done, effected, err := st.imapBackfill(fe); err != nil || effected || !done {
