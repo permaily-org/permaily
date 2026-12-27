@@ -3,6 +3,7 @@ package providersync
 import (
 	"fmt"
 
+	"bytes"
 	"errors"
 	"maps"
 	"slices"
@@ -156,7 +157,10 @@ func (st *step) run() (bool, error) {
 
 // end is the step's end writes: each changed fold# entry, then the sync
 // entry at the version of its last read or write, then the handoffs that
-// write made safe (L1). A step that changed nothing writes nothing.
+// write made safe (L1). A step that changed nothing writes nothing: nor
+// one whose state marshals to the text it read or wrote, as a quiet poll's
+// full turn of the rotation leaves it, its place where it began (quiet
+// polls, 2026-12-27).
 func (st *step) end() error {
 	for _, h := range slices.Sorted(maps.Keys(st.folds)) {
 		f := st.folds[h]
@@ -167,6 +171,9 @@ func (st *step) end() error {
 			}
 		}
 	}
+	if st.dirty && len(st.handoffs) == 0 && st.syncUnchanged() {
+		st.dirty = false
+	}
 	if st.dirty || len(st.handoffs) > 0 {
 		if err := st.writeSync(); err != nil {
 			return err
@@ -174,6 +181,17 @@ func (st *step) end() error {
 	}
 	st.handoff()
 	return nil
+}
+
+// syncUnchanged says the step's sync state marshals to the text it last
+// read or wrote, every write of it so far having succeeded: writing it
+// would store the same entry again.
+func (st *step) syncUnchanged() bool {
+	if !st.syncOK || st.sync == nil || st.syncText == nil {
+		return false
+	}
+	plain, err := MarshalSync(st.sync)
+	return err == nil && bytes.Equal(plain, st.syncText)
 }
 
 // bootstrap makes the sync state the step found missing. With no provider

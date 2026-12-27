@@ -47,6 +47,9 @@ type step struct {
 	// syncPos is the sync state's positions as last read or written (W1);
 	// syncUnit its unit's.
 	syncPos, syncUnit string
+	// syncText is the sync entry's text as last read or written: a step
+	// whose state still marshals to it changed nothing to write (end).
+	syncText []byte
 	// cut says mayStart said no: the step's time ran out with work left;
 	// both sides of a Graph step's turns set it (an atomic: the race
 	// detector found the two writes, the deep import's test under -race).
@@ -230,13 +233,13 @@ func (st *step) readSync() (found bool, err error) {
 	}
 	ent, err := st.e.cfg.Entries.GetEntry(st.ctx, st.partition(), mailboxes.KeySync)
 	if errors.Is(err, store.ErrNotFound) {
-		st.sync, st.syncVer, st.syncOK = nil, 0, true
+		st.sync, st.syncVer, st.syncOK, st.syncText = nil, 0, true, nil
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	st.syncVer, st.syncOK = ent.Version, true
+	st.syncVer, st.syncOK, st.syncText = ent.Version, true, nil
 	plain, err := envelope.OpenText(st.box.Box.Key, ent.Value, st.aad(PurposeSync, mailboxes.KeySync))
 	if err != nil {
 		st.e.count("sync_unreadable")
@@ -247,7 +250,7 @@ func (st *step) readSync() (found bool, err error) {
 		st.e.count("sync_unreadable")
 		return false, nil
 	}
-	st.sync = s
+	st.sync, st.syncText = s, plain
 	st.syncPos, st.syncUnit = syncPositions(s), unitKey(s.Unit)
 	return true, nil
 }
@@ -308,7 +311,7 @@ func (st *step) writeSync() error {
 		}
 		return err
 	}
-	st.syncVer, st.dirty = ent.Version, false
+	st.syncVer, st.dirty, st.syncText = ent.Version, false, plain
 	if p, u := syncPositions(st.sync), unitKey(st.sync.Unit); p != st.syncPos || unitMoved(st.syncUnit, u) {
 		// A position of the sync state moved: durable progress (W1).
 		st.syncPos, st.syncUnit = p, u

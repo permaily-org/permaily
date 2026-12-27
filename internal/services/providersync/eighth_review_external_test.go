@@ -85,8 +85,17 @@ func eighthResumeUnit(t *testing.T, legacy bool) {
 	a.PollNow(pollCtx, id)
 	w.st.Interrupt = previous
 	g.OnRequest(nil)
+	if !lost {
+		// A step whose sync state is unchanged writes no sync entry (ADR
+		// 0042, "Quiet polls"): the poll ends at the same state, the unit
+		// begun and the inbox's cursor where it was, with no end write to
+		// lose.
+		for _, f := range readFolds(w, a, id) {
+			lost = lost || f.FolderID == inbox && f.Unit != nil && f.Delta != ""
+		}
+	}
 	if !moved || !lost {
-		t.Fatalf("setup: moved %v, end write lost %v", moved, lost)
+		t.Fatalf("setup: moved %v, end write lost or not made %v", moved, lost)
 	}
 	c := w.claim(a, id, occ)
 	if c == nil || c.State != mailboxes.ClaimExcluded {
