@@ -2,6 +2,7 @@ package providersync_test
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -67,5 +68,60 @@ func TestACutImportInAWideMailboxIsTakenFirst(t *testing.T) {
 	const bound = 28
 	if polls := cutImportPolls(t, 120, 22*time.Second, 200); polls > bound {
 		t.Fatalf("three new messages of one folder in a mailbox of 120 at 22 s a request were copied after %d polls, past %d", polls, bound)
+	}
+}
+
+// TestSimGraphUndatedServedLiveOutsideIsToldLive (6j, Outlook 100168): an
+// undated message moved into a folder that went under Deleted Items and back
+// is served by that folder's live delta while it is out (the engine still
+// reads the folder: its listing was older); the engine claims it from that
+// read, told live, and admits it once the folder is back (R10.3: a claim
+// told live whatever its date, and an undated Graph change is no old
+// mail). The simulator marked an occurrence told live only while included,
+// and the oracle asked that the copy not be made.
+func TestSimGraphUndatedServedLiveOutsideIsToldLive(t *testing.T) {
+	p := newSimProvider(contracts.MailboxOutlook, newSimSched())
+	f := p.graphFolderAdd(gInbox)
+	id := p.graphAdd(simNewMsg{n: 1}, f)
+	p.refresh(1)
+	p.mu.Lock()
+	head, err := p.graphDelta(f, providers.Position{}, false)
+	p.mu.Unlock()
+	must(t, err)
+	p.graphFolderMove(f, gDeleted)
+	p.mu.Lock()
+	p.graphEvent(f, id, false)
+	p.mu.Unlock()
+	p.refresh(2)
+	p.mu.Lock()
+	_, err = p.graphDelta(f, head.Head, true)
+	oc := p.occ[simOccKey(providers.Occurrence{Kind: contracts.MailboxOutlook, ID: id})]
+	p.mu.Unlock()
+	must(t, err)
+	if oc == nil || !oc.liveElsewhere {
+		t.Errorf("an undated message served live while its folder was out: told live elsewhere %v", oc != nil && oc.liveElsewhere)
+	}
+}
+
+// TestSimFindingIMAPHistoryUnitNeverResumesAt5s (6j, IMAP 100424, for the
+// engine's author; run with PROVIDERSYNC_SIM_FINDINGS=1). At about 5 s a
+// command (under IMAPSlowestCommand) a step holds the session's opening
+// (20 s) and one call. A history unit needs two, the enumeration's slice
+// (15 s) and then the body (10 s), so it must go on in the next step from
+// its kept slice. The rewind that gives the next step to a cut folder is
+// once in a row (imap.go, the rotation), the history and live turns
+// alternate a visit (imapVisit, historyTurns), and kept slices and turns
+// are each enclave's own while the two enclaves take the polls in turn:
+// every history visit enumerates again and is cut before the body. From
+// 05:11 every poll ends with nothing moved and a unit put off (X2), told as
+// a timeout and backed off up to an hour, and no poll succeeds after the
+// faults stop.
+func TestSimFindingIMAPHistoryUnitNeverResumesAt5s(t *testing.T) {
+	if os.Getenv("PROVIDERSYNC_SIM_FINDINGS") == "" {
+		t.Skip("an open finding of the engine's: PROVIDERSYNC_SIM_FINDINGS=1 runs it")
+	}
+	res := runSim(t, generate(100424, contracts.MailboxIMAP, 30), false)
+	for _, f := range res.findings {
+		t.Errorf("%s", f)
 	}
 }

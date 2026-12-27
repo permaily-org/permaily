@@ -140,6 +140,10 @@ type simOcc struct {
 	// by the history while it was included: the engine admits it by its
 	// date, an undated one always (R10.3; R11.4).
 	labelServed bool
+	// liveElsewhere: an Outlook folder's live delta served it while it was
+	// not included (its folder out, its listing in the engine older): the
+	// engine's claim from that read is told live (6j).
+	liveElsewhere bool
 	// everLive: it was told as a live change in an included place at some
 	// time: a copy the engine made then stays through moves between
 	// included places, which are no evidence ("Deletions").
@@ -615,7 +619,7 @@ func (p *simProvider) graphExpire(id string) {
 	}
 	for _, oc := range p.occ {
 		if m := p.msgs[oc.o.ID]; m != nil && m.parent == id {
-			oc.servedLive, oc.lost = false, true
+			oc.servedLive, oc.liveElsewhere, oc.lost = false, false, true
 		}
 	}
 }
@@ -789,7 +793,7 @@ func (p *simProvider) gmailLose() {
 	p.seq++
 	p.minHist = p.seq
 	for _, oc := range p.occ {
-		oc.servedLive, oc.labelServed, oc.lost = false, false, true
+		oc.servedLive, oc.labelServed, oc.liveElsewhere, oc.lost = false, false, false, true
 	}
 }
 
@@ -1376,6 +1380,8 @@ func (p *simProvider) served(o providers.Occurrence, live bool) {
 	}
 	if oc := p.occ[simOccKey(o)]; oc != nil && oc.status == stIncluded {
 		oc.servedLive, oc.everLive = true, true
+	} else if oc != nil && p.kind == contracts.MailboxOutlook && oc.status != stGone {
+		oc.liveElsewhere = true
 	}
 }
 

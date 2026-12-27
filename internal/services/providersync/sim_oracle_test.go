@@ -894,13 +894,16 @@ func (o *simOracle) admissionByDate(oc *simOcc, c mailboxes.ProviderClaim, view 
 	if oc.servedLive {
 		return expMust, "told as live"
 	}
-	if oc.date.IsZero() && oc.labelServed {
+	if oc.date.IsZero() && (oc.labelServed || oc.liveElsewhere) {
 		// No date proves nothing old: a Gmail label's change of it served
 		// after connecting is admitted (the owner's ruling on the tenth
 		// review, R10.3, b). A Graph delta's change is told live above; an
 		// undated message only ever listed is not admitted (R11.4). Before
 		// the allowances for what dates cannot prove: a served change is no
-		// unseen arrival (the twelfth review, R12.2).
+		// unseen arrival (the twelfth review, R12.2). So is an undated
+		// Graph item a folder's live delta served while the folder was out:
+		// the engine's claim from that read is told live (6j, Outlook
+		// 100168).
 		return expMust, "undated_label_change_served"
 	}
 	if oc.date.After(oc.arrived.Add(mailboxes.ClockSkew)) && !oc.listedNotAhead && !o.heldN[oc.n] && o.otherClaimed(oc) {

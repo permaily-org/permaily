@@ -691,6 +691,13 @@ var simPinned = []struct {
 		name: "a cut graph import's folder goes first, again", defect: "6i-oldest-unit-first", want: "", later: true,
 		script: generate(94117, contracts.MailboxOutlook, 30),
 	},
+	{
+		// 6j, the oracle: an undated message a folder's live delta served
+		// while the folder was under Deleted Items; the engine's claim from
+		// that read is told live and copied once the folder is back.
+		name: "an undated graph item served live while its folder was out is told live", defect: "6j-live-elsewhere", want: "", later: true,
+		script: generate(100168, contracts.MailboxOutlook, 30),
+	},
 }
 
 func TestSimPinned(t *testing.T) {
