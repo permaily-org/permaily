@@ -329,12 +329,13 @@ func TestV32Receipts(t *testing.T) {
 		g := w.grant(s, x, tok.AccessToken)
 		w.disc.pause = func() { w.clock.add(6 * time.Second) }
 		var reads atomic.Int32 // the lease's watcher reads in its own goroutine
-		f.set(func(op, name string) error {
+		count := func(op, name string) error {
 			if op == "get" && strings.HasPrefix(name, RecordConnection) {
 				reads.Add(1)
 			}
 			return nil
-		})
+		}
+		f.set(count)
 		_, rel, err := s.Search(ctx, g, contracts.VendorSearch{})
 		if err != nil || reads.Load() == 0 {
 			t.Fatal(err, reads.Load())
@@ -344,7 +345,11 @@ func TestV32Receipts(t *testing.T) {
 		}
 		rel.Finish(true)
 
-		// A check served from a cache entry 4.9 seconds old.
+		// A check served from a cache entry 4.9 seconds old, by another
+		// enclave: the watcher of the answer above may read late, and would
+		// make this one's entry new.
+		s, f = w.hooked()
+		f.set(count)
 		w.disc.pause = func() { w.clock.add(200 * time.Millisecond) }
 		w.grant(s, x, tok.AccessToken)
 		w.clock.add(4900 * time.Millisecond)
