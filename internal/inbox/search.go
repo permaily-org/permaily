@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -102,21 +103,24 @@ func (r *storeReader) Search(ctx context.Context, b Box, q, before string, limit
 }
 
 // showFound adds to the page the messages of ids, in their order, leaving
-// out those whose item is gone, expired or not the box's.
+// out those whose item is gone, expired or not the box's. It opens each group
+// of items before it reads the next, so it never holds a whole page of them.
 func (r *storeReader) showFound(ctx context.Context, b Box, page *contracts.MessagePage, ids []string) error {
-	items, err := r.items(ctx, b, ids)
-	if err != nil {
-		return err
-	}
-	for _, m := range items {
-		if m == nil {
-			continue
-		}
-		meta, err := openMeta(b, m)
+	for group := range slices.Chunk(ids, SearchItemsAtOnce) {
+		items, err := r.items(ctx, b, group)
 		if err != nil {
-			continue // does not open under this box's key: it is not one of its messages
+			return err
 		}
-		page.Messages = append(page.Messages, summaryOf(m, meta))
+		for _, m := range items {
+			if m == nil {
+				continue
+			}
+			meta, err := openMeta(b, m)
+			if err != nil {
+				continue // does not open under this box's key: it is not one of its messages
+			}
+			page.Messages = append(page.Messages, summaryOf(m, meta))
+		}
 	}
 	return nil
 }
