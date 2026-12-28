@@ -42,6 +42,19 @@ func dialVsock(cid uint32) func(ctx context.Context, port uint32) (net.Conn, err
 	}
 }
 
+// How many idle connections EgressClient keeps, for one host and in all.
+// DynamoDB, S3 and KMS speak only HTTP/1.1, so calls made at once are as
+// many connections, and one that is not kept costs the next call a dial of
+// the parent, a CONNECT and a TLS handshake. Go keeps two for a host unless
+// told otherwise; the service makes up to 32 calls to one at once (the items
+// of four searches, inbox.SearchItemsAtOnce each) and reads 16 commits of a
+// record at once (store.S3Commits). An idle one is closed after
+// IdleConnTimeout, or when AWS closes it.
+const (
+	egressIdlePerHost = 32
+	egressIdle        = 64
+)
+
 // EgressClient returns an HTTP client whose connections go through the host's
 // CONNECT proxy on vsock port proxyPort. Certificates are verified with the
 // Go fallback roots compiled into the binary (the enclave has no /etc/ssl).
@@ -55,7 +68,8 @@ func EgressClient(proxyPort uint32) *http.Client {
 		},
 		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2:   true,
-		MaxIdleConns:        10,
+		MaxIdleConns:        egressIdle,
+		MaxIdleConnsPerHost: egressIdlePerHost,
 		IdleConnTimeout:     90 * time.Second,
 		TLSHandshakeTimeout: 15 * time.Second,
 	}

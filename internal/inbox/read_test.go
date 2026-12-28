@@ -37,7 +37,7 @@ type readStore interface {
 }
 
 type world struct {
-	t   *testing.T
+	t   testing.TB
 	st  readStore
 	mem *store.Memory // nil on the emulators
 	r   inbox.Reader
@@ -45,7 +45,7 @@ type world struct {
 	n   int
 }
 
-func newBox(t *testing.T, id string) inbox.Box {
+func newBox(t testing.TB, id string) inbox.Box {
 	t.Helper()
 	key := make([]byte, envelope.KeySize)
 	if _, err := rand.Read(key); err != nil {
@@ -54,7 +54,7 @@ func newBox(t *testing.T, id string) inbox.Box {
 	return inbox.Box{MailboxID: id, Key: key}
 }
 
-func newWorld(t *testing.T) *world {
+func newWorld(t testing.TB) *world {
 	t.Helper()
 	mem := store.NewMemory()
 	mem.Now = func() time.Time { return now }

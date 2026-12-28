@@ -109,6 +109,9 @@ const (
 	// SearchMaxRead is how many search entries a page of a search reads at
 	// most, expired ones and ones that do not open included.
 	SearchMaxRead = 2000
+	// SearchItemsAtOnce is how many message items a page of a search reads
+	// at once, for the matches it found.
+	SearchItemsAtOnce = 8
 	// SearchTextMax is how much of a message's text its search entry keeps.
 	SearchTextMax = 16 << 10
 	// MessageTextMax is how much text Get returns (TextTruncated past it).
