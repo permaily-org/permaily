@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -19,8 +21,11 @@ import (
 // matched, until limit matches or SearchMaxRead entries read. Every item the
 // store reads counts, an expired one and one that does not open under the
 // key included. A match whose message item is gone is left out (it
-// counted). Next is the message identifier of the last entry the search
-// consumed, matched or not; SearchedTo is when that entry's message arrived.
+// counted). The items of the matches are read SearchItemsAtOnce at a time,
+// never more of them than the page still has room for, so none is read that
+// the page does not show or leave out. Next is the message identifier of the
+// last entry the search consumed, matched or not; SearchedTo is when that
+// entry's message arrived.
 func (r *storeReader) Search(ctx context.Context, b Box, q, before string, limit int) (*contracts.MessagePage, error) {
 	terms := searchTerms(q)
 	page := &contracts.MessagePage{Messages: []contracts.MessageSummary{}}
@@ -32,6 +37,8 @@ func (r *storeReader) Search(ctx context.Context, b Box, q, before string, limit
 	// last is the last entry consumed, and when its message arrived.
 	var last string
 	var lastAt time.Time
+	// found are the matches whose items are not read yet.
+	var found []string
 	for read < SearchMaxRead {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -48,17 +55,17 @@ func (r *storeReader) Search(ctx context.Context, b Box, q, before string, limit
 			e := &scan.Entries[i]
 			id := strings.TrimPrefix(e.Key, KeySearch)
 			entry, ok := openSearchEntry(b, id, e.Value)
-			if !ok || !entry.matches(terms) {
+			if ok && entry.matches(terms) {
+				found = append(found, id)
+			}
+			if len(page.Messages)+len(found) < limit && i < len(scan.Entries)-1 {
 				continue
 			}
-			m, meta, err := r.item(ctx, b, id)
-			if err != nil {
-				if errors.Is(err, contracts.ErrNotFound) {
-					continue // its item is gone or expired: left out, counted
-				}
+			// Enough to fill the page, or the end of the batch.
+			if err := r.showFound(ctx, b, page, found); err != nil {
 				return nil, err
 			}
-			page.Messages = append(page.Messages, summaryOf(m, meta))
+			found = found[:0]
 			if len(page.Messages) == limit && i < len(scan.Entries)-1 {
 				// Stopped inside the batch: the rest of it is read again by
 				// the next page, never skipped.
@@ -92,6 +99,64 @@ func (r *storeReader) Search(ctx context.Context, b Box, q, before string, limit
 	page.Next = last
 	page.SearchedTo = searchedTo(last, lastAt)
 	return answer(ctx, page)
+}
+
+// showFound adds to the page the messages of ids, in their order, leaving
+// out those whose item is gone, expired or not the box's.
+func (r *storeReader) showFound(ctx context.Context, b Box, page *contracts.MessagePage, ids []string) error {
+	items, err := r.items(ctx, b, ids)
+	if err != nil {
+		return err
+	}
+	for _, m := range items {
+		if m == nil {
+			continue
+		}
+		meta, err := openMeta(b, m)
+		if err != nil {
+			continue // does not open under this box's key: it is not one of its messages
+		}
+		page.Messages = append(page.Messages, summaryOf(m, meta))
+	}
+	return nil
+}
+
+// items reads the message items of ids, SearchItemsAtOnce at once, and
+// returns them in their order: nil for one that is gone or expired. The
+// first read that fails, in that order, is the error, and no read starts
+// after one failed. Only the reads run at once: what they answer is opened
+// by the caller.
+func (r *storeReader) items(ctx context.Context, b Box, ids []string) ([]*store.Message, error) {
+	items, errs := make([]*store.Message, len(ids)), make([]error, len(ids))
+	var next atomic.Int64
+	var failed atomic.Bool
+	var wg sync.WaitGroup
+	for range min(SearchItemsAtOnce, len(ids)) {
+		wg.Go(func() {
+			for !failed.Load() {
+				i := int(next.Add(1)) - 1
+				if i >= len(ids) {
+					return
+				}
+				if errs[i] = ctx.Err(); errs[i] == nil {
+					items[i], errs[i] = r.st.Item(ctx, b.MailboxID, ids[i])
+				}
+				if errors.Is(errs[i], store.ErrNotFound) {
+					items[i], errs[i] = nil, nil
+				}
+				if errs[i] != nil {
+					failed.Store(true)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return items, nil
 }
 
 // searchedTo is when the message of the last entry a page consumed arrived:
