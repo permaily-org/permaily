@@ -160,6 +160,17 @@ func TestTwelfthBulkMoveOutageAndRestart(t *testing.T) {
 			settle()
 			// Give deletions from the old IMAP folder their own presence pass.
 			w.settle(b, id, 3)
+			if kind == contracts.MailboxIMAP {
+				// A move creates a new UID. All 500 new copies can arrive,
+				// but only 300 old copies may go in the first hour.
+				if n := len(w.messages(id)); n != 700 {
+					t.Fatalf("after the first pass, %d copies, want 500 new and 200 waiting", n)
+				}
+				w.wantDeferred(a, id, true)
+				w.clock.Advance(time.Hour + 5*time.Minute)
+				w.poll(a, id, providers.OutcomeOK)
+				w.wantDeferred(b, id, false)
+			}
 			if n := len(w.messages(id)); n != 500 {
 				t.Fatalf("after bulk move, %d readable copies, want 500", n)
 			}

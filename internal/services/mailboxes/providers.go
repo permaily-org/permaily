@@ -48,6 +48,9 @@ const (
 	KeyGrant = "grant"
 	// KeySync is the sync state (providersync's, sealed "mailbox-sync").
 	KeySync = "sync"
+	// KeyDeletions holds the shared rolling allowance. The sync prefix
+	// also makes an older image sweep it on disconnect.
+	KeyDeletions = KeySync + "#deletions"
 	// KeyFold + the hex HMAC of a folder is its cursor (providersync's,
 	// sealed "mailbox-fold"); at most 200 a mailbox.
 	KeyFold = "fold#"
@@ -69,10 +72,9 @@ const (
 // Where a provider message came from (inbox.StoredMeta.Origin, pull request
 // 1; ADR 0042, "Storing"): webhooks select only OriginLive (choice 7).
 const (
-	// OriginLive: the live stream's new mail (Gmail's messageAdded after the
-	// baseline, an IMAP UID at or above the folder's baseline, a Graph
-	// delta change after the folder's first round), or a provider date at
-	// or after connected_at.
+	// OriginLive: new mail. A Gmail messageAdded is an arrival. A new
+	// IMAP UID or a Graph delta item may be a move, so the provider date
+	// decides whether the message predates the connection.
 	OriginLive = "live"
 	// OriginHistory: anything else a listing admitted from the past.
 	OriginHistory = "history"
@@ -97,6 +99,9 @@ var (
 	// ErrClaimTooOld: the claim was read less than IngestDeadline plus
 	// ClockSkew before its expiry: no transition is written (H2).
 	ErrClaimTooOld = errors.New("mailboxes: the claim is too near its expiry to change")
+	// ErrDeletionLimited leaves the claim untouched. Check the provider
+	// again before trying to commit this deletion in another poll.
+	ErrDeletionLimited = errors.New("mailboxes: provider deletion deferred")
 	// ErrTransition: a claim write that ADR 0042's transitions do not allow.
 	ErrTransition = errors.New("mailboxes: that claim transition is not allowed")
 )
@@ -213,8 +218,8 @@ func (c *ProviderClaim) MayImport() bool {
 //
 //	importing → excluded, gone   only AcquiredNew or AcquiredFresh
 //	importing → deleting         always (AcquiredStale's only end but Import)
-//	stored    → checking         a claim read by Read or List (a deletion's check)
-//	stored    → deleting         IMAP only, whose evidence cannot be reversed
+//	stored    → checking         a claim read by Read or List, unless retained
+//	stored    → deleting         IMAP only, unless retained
 //	checking  → stored, deleting
 //
 // Every other write is refused: importing ends stored only through Import,
@@ -237,7 +242,7 @@ func (c *ProviderClaim) Allows(w ClaimWrite) error {
 		fresh := c.Acquired == AcquiredNew || c.Acquired == AcquiredFresh
 		ok = w.To == ClaimDeleting || ((w.To == ClaimExcluded || w.To == ClaimGone) && fresh)
 	case ClaimStored:
-		ok = c.Acquired == "" && (w.To == ClaimChecking || (w.To == ClaimDeleting && c.Occurrence.Kind == contracts.MailboxIMAP))
+		ok = !c.Kept && c.Acquired == "" && (w.To == ClaimChecking || (w.To == ClaimDeleting && c.Occurrence.Kind == contracts.MailboxIMAP))
 	case ClaimChecking:
 		ok = w.To == ClaimStored || w.To == ClaimDeleting
 	}
@@ -319,8 +324,8 @@ type ProviderClaim struct {
 	// write; Terminal is true.
 	Deleted bool
 	// Origin and Date are what the poller stored of the message (G8): its
-	// origin (OriginLive or OriginHistory; a claim made by the live stream
-	// holds OriginLive from its first write) and its provider date; written
+	// origin (OriginLive or OriginHistory, with an arrival recorded live
+	// from its first write) and its provider date; written
 	// when the claim is made or taken over (ClaimAs) and at its mark
 	// (ImportMessage), kept through every transition. Empty in a claim
 	// written before they were.
@@ -504,7 +509,9 @@ type Importer interface {
 	// Transit writes c's next state at c.Version and sets c.Version and its
 	// fields; store.ErrConflict when another wrote first, which discards
 	// the caller's observation; ErrTransition for a write c.Allows refuses,
-	// before anything is written; ErrClaimTooOld near its expiry.
+	// before anything is written; ErrClaimTooOld near its expiry. Every
+	// transition to deleting reserves a slot or returns ErrDeletionLimited
+	// or a storage error. Finishing it never needs another slot.
 	Transit(ctx context.Context, b ProviderBox, c *ProviderClaim, w ClaimWrite) error
 	// Import stores m under c, which Claim acquired for import
 	// (c.MayImport) and is ClaimImporting at c.Version: ADR 0026's sequence

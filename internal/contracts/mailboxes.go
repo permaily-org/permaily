@@ -341,6 +341,9 @@ type MailboxSync struct {
 	// PartialFolders says folder discovery did not list everything: folders
 	// not listed are not copied, and nothing is deleted for them.
 	PartialFolders bool `json:"partial_folders"`
+	// DeletionsDeferred says a poll held back provider deletions and
+	// no later successful poll has cleared the notice.
+	DeletionsDeferred bool `json:"deletions_deferred,omitempty"`
 	// CaughtUp says a reset ran (the provider lost Permaily's place): mail
 	// added meanwhile and dated before the history window may not have been
 	// copied (ADR 0042, choice 36).

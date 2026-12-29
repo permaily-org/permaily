@@ -64,6 +64,9 @@ func TestTheFloorsOperationsCutAtEveryCall(t *testing.T) {
 				if _, err := c.e.Record(ctx, id); err != nil {
 					t.Fatalf("a grant without its record: %v", err)
 				}
+				if _, err := c.mem.GetEntry(ctx, e.Partition, mailboxes.KeyDeletions); err != nil {
+					t.Fatalf("a grant without its deletion allowance: %v", err)
+				}
 			}
 		}
 	}
@@ -451,5 +454,30 @@ func TestTheFloorsLesserPaths(t *testing.T) {
 		if err := ge.PutGrant(ctx, gb, gr); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// History must never wake the new-mail webhook worker, including on the
+// ordinary Import path. A live copy still wakes it after the mark.
+func TestOnlyLiveImportsSignalArrivals(t *testing.T) {
+	f := newFloor(t, open(allUses, true))
+	arrived := &arrivalsSeen{}
+	e := f.enclaveWith(func(c *mailboxes.Config) { c.Arrivals = arrived })
+	m := e.connect(t, caller("acc_me", f.clock), gmailSubject)
+	b := e.box(t, m.ID)
+	i := e.Importer()
+	c, err := i.Claim(ctx, b, gmailMsg("18c1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := i.Import(ctx, b, c, mailboxes.ImportMessage{Raw: message("past"), Origin: mailboxes.OriginHistory}); err != nil {
+		t.Fatal(err)
+	}
+	if n := arrived.n.Load(); n != 0 {
+		t.Errorf("history signalled %d arrivals", n)
+	}
+	e.imported(t, b, gmailMsg("18c2"), message("new"))
+	if n := arrived.n.Load(); n != 1 {
+		t.Errorf("one live copy signalled %d arrivals", n)
 	}
 }

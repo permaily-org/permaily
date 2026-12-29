@@ -191,6 +191,8 @@ export type MailboxSync = {
   too_complex: number
   /** Folder discovery did not list everything: what was not listed is not copied, nor deleted. */
   partial_folders: boolean
+  /** The last check held back automatic removals. No message identities or counts. */
+  deletions_deferred?: boolean
   /** A reset ran: mail added meanwhile and dated before the history window may not have been copied. */
   caught_up: boolean
 }
@@ -1629,10 +1631,11 @@ function mailboxOf(answer: Partial<Mailbox> | null): Mailbox {
 /** A provider mailbox's reading with every count there, or nothing when the answer has none. */
 function syncOf(sync: Partial<MailboxSync> | undefined): { sync?: MailboxSync } {
   if (typeof sync !== 'object' || sync === null || typeof sync.connected_at !== 'string') return {}
+  const { deletions_deferred, ...rest } = sync
   const count = (n: unknown) => (typeof n === 'number' && n > 0 ? n : 0)
   return {
     sync: {
-      ...sync,
+      ...rest,
       connected_at: sync.connected_at,
       history_days: count(sync.history_days),
       imported: {
@@ -1642,6 +1645,7 @@ function syncOf(sync: Partial<MailboxSync> | undefined): { sync?: MailboxSync } 
       too_large: count(sync.too_large),
       too_complex: count(sync.too_complex),
       partial_folders: sync.partial_folders === true,
+      ...(deletions_deferred === true ? { deletions_deferred } : {}),
       caught_up: sync.caught_up === true,
     },
   }

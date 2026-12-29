@@ -30,6 +30,7 @@ import (
 
 	"github.com/permaily-org/permaily/internal/contracts"
 	"github.com/permaily-org/permaily/internal/httpapi"
+	"github.com/permaily-org/permaily/internal/inbox"
 	"github.com/permaily-org/permaily/internal/providers"
 	"github.com/permaily-org/permaily/internal/providers/gmail/gmailtest"
 	"github.com/permaily-org/permaily/internal/providers/graph/graphtest"
@@ -361,6 +362,54 @@ func (pw *provWorld) messages(b provBrowser, mailbox string) map[string]string {
 		out[m.Subject] = m.ID
 	}
 	return out
+}
+
+// TestIMAPMovesAndDeferredRemovalsThroughTheApp follows the same routes
+// the app uses, with the real adapter talking to the played IMAP server.
+func TestIMAPMovesAndDeferredRemovalsThroughTheApp(t *testing.T) {
+	w := newPlayedWorld(t)
+	pw := w.start(t, nil, w.lifeProviders())
+	w.setSecrets(t, pw, false)
+	ana, _ := pw.signUp("ana@example.org")
+	var m contracts.Mailbox
+	pw.decode(pw.call(ana, "POST", "/api/v1/mailboxes/connect/imap",
+		`{"host":"fastmail","username":"`+imaptest.Username+`","app_password":"`+imaptest.Password+`","history_days":30,"label":"imap"}`), 201, &m)
+	pw.until(t, 6, "the initial baseline", func() bool {
+		return pw.mailboxState(ana, m.ID) == contracts.MailboxSyncing
+	})
+	move := func(subject string, days int) providers.Occurrence {
+		at := devClock().AddDate(0, 0, -days)
+		return w.im.Move(w.im.AddTo("Junk", rawMail(subject, "Moved", at), at), "INBOX")
+	}
+	move("Too old", 60)
+	recent := move("Recent", 10)
+	pw.until(t, 6, "the move admitted by date", func() bool {
+		return pw.messages(ana, m.ID)["Recent"] != ""
+	})
+	if len(pw.messages(ana, m.ID)) != 1 {
+		t.Fatal("the inbox exposed a message moved in from outside the history window")
+	}
+	if err := pw.shared.mem.DeleteEntry(t.Context(), inbox.Partition(m.ID), mailboxes.KeyDeletions); err != nil {
+		t.Fatal(err)
+	}
+	w.im.Expunge(recent)
+	devAhead.Add(int64(providersync.PresenceEvery))
+	deferred := func() bool {
+		var got contracts.Mailbox
+		pw.decode(pw.call(ana, "GET", "/api/v1/mailboxes/"+m.ID, ""), 200, &got)
+		if got.Sync == nil || got.State != contracts.MailboxSyncing {
+			t.Fatalf("expected the mailbox to keep syncing, got %s", got.State)
+		}
+		return got.Sync.DeletionsDeferred
+	}
+	pw.until(t, 6, "the notice reached the person", deferred)
+	if pw.messages(ana, m.ID)["Recent"] == "" {
+		t.Fatal("the pending copy was already gone")
+	}
+	devAhead.Add(int64(time.Hour + 5*time.Minute))
+	pw.until(t, 6, "the removal finished and the notice cleared", func() bool {
+		return len(pw.messages(ana, m.ID)) == 0 && !deferred()
+	})
 }
 
 // mailboxState is a mailbox's state as the person sees it.

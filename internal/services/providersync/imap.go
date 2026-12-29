@@ -223,8 +223,11 @@ func (st *step) imapVisit(f FolderState) (done, effected bool, err error) {
 	if !listed {
 		return st.imapMissing(fe, f)
 	}
-	if !fe.c.MissingSince.IsZero() {
+	if !fe.c.MissingSince.IsZero() || fe.c.MissingAfter != "" || fe.c.MissingHeld {
+		// A later disappearance starts a new walk. Claims added while
+		// the folder is back can sort before the old position.
 		fe.c.MissingSince = time.Time{}
+		fe.c.MissingAfter, fe.c.MissingHeld = "", false
 		fe.dirty = true
 	}
 	if f.Included && !fe.c.PassedOver.IsZero() && st.listBegan.After(fe.c.PassedOver) {
@@ -497,14 +500,22 @@ func (st *step) imapUnit(fe *foldEntry, u providers.Unit, listed bool) (unitResu
 			if c != nil && c.State == mailboxes.ClaimStored {
 				return nil
 			}
-			// A claim that remembers a live origin keeps it, whatever the
-			// date, when it is taken over again (R10.3, a).
-			adm := importAdmission(admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext, reset: fe.c.Reset}, ch, c)
-			if adm.listed && !adm.live && !claimHeld(c) && !st.preAdmit(ch.Date, adm.reset) {
-				// A claim an earlier attempt opened is finished, refused
-				// (fetch, D6); nothing else is claimed.
+			// A move also assigns a new UID. Judge it by INTERNALDATE
+			// before claiming or fetching the body, just as a Graph change.
+			// A listing still has its stricter bounds. An unfinished claim
+			// must be settled, and a live origin already recorded for this
+			// occurrence survives a retry (R10.3).
+			past := listed || ch.Occurrence.UID < fe.c.BaselineUIDNext
+			var admit, live bool
+			if past {
+				admit = st.preAdmit(ch.Date, fe.c.Reset)
+			} else {
+				admit, live = st.changeAdmission(ch.Date)
+			}
+			if !admit && !claimHeld(c) && !toldLive(c) {
 				return nil
 			}
+			adm := importAdmission(admitInfo{live: live, listed: past, reset: fe.c.Reset}, ch, c)
 			w := &work{o: ch.Occurrence, op: opImport, adm: adm, size: ch.Size}
 			made = append(made, w)
 			return w
@@ -591,6 +602,11 @@ func (st *step) imapPresence(fe *foldEntry) (done, effected bool, err error) {
 		}
 		if len(stored) > 0 {
 			gone, err := st.imapAbsent(fe.c.Name, stored)
+			if errors.Is(err, mailboxes.ErrDeletionLimited) {
+				// Done for this poll only. Neither the page's position nor
+				// PresenceCheckedAt advances. The next poll asks again.
+				return true, effected || gone > 0, nil
+			}
 			if err != nil {
 				return false, effected, err
 			}
@@ -636,6 +652,9 @@ func (st *step) settleClaims(cs []mailboxes.ProviderClaim) error {
 // imapAbsent asks the server about stored claims of one folder and deletes
 // the copies its evidence proves gone, each at the version read.
 func (st *step) imapAbsent(folder string, claims []mailboxes.ProviderClaim) (int, error) {
+	if st.deletionsHeld() {
+		return 0, mailboxes.ErrDeletionLimited
+	}
 	occs := make([]providers.Occurrence, len(claims))
 	for i := range claims {
 		occs[i] = claims[i].Occurrence
@@ -727,6 +746,8 @@ func (st *step) imapMissing(fe *foldEntry, f FolderState) (done, effected bool, 
 	now := st.e.now()
 	if fe.c.MissingSince.IsZero() {
 		fe.c.MissingSince = now
+		// Older cursors could clear only the time on reappearance.
+		fe.c.MissingAfter, fe.c.MissingHeld = "", false
 		fe.dirty = true
 		return true, false, nil
 	}
@@ -749,18 +770,14 @@ func (st *step) imapMissing(fe *foldEntry, f FolderState) (done, effected bool, 
 		if err := st.finishPersons(&c); err != nil {
 			return false, false, err
 		}
-		if claimHeld(&c) {
+		// A retained old-epoch copy belongs to the person until its
+		// expiry. It neither needs an EXAMINE nor keeps the folder alive.
+		if claimHeld(&c) && !c.Kept {
 			held = append(held, c)
 		}
 	}
 	walked := len(page) < ClaimPage
 	sawHeld := fe.c.MissingHeld || len(held) > 0
-	if walked {
-		fe.c.MissingAfter, fe.c.MissingHeld = "", false
-	} else {
-		fe.c.MissingAfter, fe.c.MissingHeld = page[len(page)-1].Key, sawHeld
-	}
-	fe.dirty = true
 	if walked && !sawHeld {
 		if err := st.deleteFold(fe); err != nil {
 			if errors.Is(err, store.ErrConflict) {
@@ -781,11 +798,27 @@ func (st *step) imapMissing(fe *foldEntry, f FolderState) (done, effected bool, 
 			stored = append(stored, c)
 		}
 	}
-	if len(stored) == 0 || !st.mayStart() {
-		return walked, !walked, nil
+	n := 0
+	if len(stored) > 0 {
+		if !st.mayStart() {
+			return false, false, nil
+		}
+		n, err = st.imapAbsent(fe.c.Name, stored)
+		if errors.Is(err, mailboxes.ErrDeletionLimited) {
+			// Retry this page with fresh EXAMINE evidence next poll.
+			return true, n > 0, nil
+		}
+		if err != nil {
+			return false, n > 0, err
+		}
 	}
-	n, err := st.imapAbsent(fe.c.Name, stored)
-	return walked, n > 0 || !walked, err
+	if walked {
+		fe.c.MissingAfter, fe.c.MissingHeld = "", false
+	} else {
+		fe.c.MissingAfter, fe.c.MissingHeld = page[len(page)-1].Key, sawHeld
+	}
+	fe.dirty = true
+	return walked, n > 0 || !walked, nil
 }
 
 // imapBackfillsDone says every included folder with a cursor has listed its

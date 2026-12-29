@@ -188,6 +188,7 @@ func (e *Engine) SyncView(ctx context.Context, b inbox.Box, kind contracts.Mailb
 		return "", out, err
 	default:
 		out.CheckedAt = se.s.LastOK
+		out.DeletionsDeferred = se.s.DeletionsDeferred
 		if se.s.BackoffUntil.After(e.now()) {
 			state, out.BackoffUntil = contracts.MailboxBackoff, se.s.BackoffUntil
 		}

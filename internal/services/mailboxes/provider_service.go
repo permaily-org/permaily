@@ -261,9 +261,9 @@ func (s *Service) makeProvider(ctx context.Context, c Caller, id string, n NewPr
 }
 
 // firstGrant is provisioning's step 6: within IngestDeadline of the strict
-// reads of the record (active) and of the list (open, naming it), the grant
-// at version 0, then the schedule entry. A list that is closed or does not
-// name the mailbox writes nothing.
+// reads of the record (active) and of the list (open, naming it), the empty
+// deletion window and grant at version 0, then the schedule entry.
+// A list that is closed or does not name the mailbox writes nothing.
 func (s *Service) firstGrant(ctx context.Context, id string, g Grant) error {
 	ctx, cancel := context.WithTimeout(ctx, IngestDeadline)
 	defer cancel()
@@ -283,6 +283,12 @@ func (s *Service) firstGrant(ctx context.Context, id string, g Grant) error {
 		return err
 	}
 	b := ProviderBox{Box: inbox.Box{MailboxID: id, Key: key}, Account: l.doc.Account, Kind: l.doc.kind(), Subject: g.Subject, ReadAt: readAt}
+	if err := s.putDeletions(ctx, b, newDeletionWindow(s.now()), 0); err != nil && !errors.Is(err, store.ErrExists) {
+		return err
+	}
+	if err := s.inStep(ctx, b); err != nil {
+		return err
+	}
 	if err := s.PutGrant(ctx, b, &g); err != nil && !errors.Is(err, store.ErrExists) {
 		return err
 	}
@@ -820,6 +826,19 @@ func (s importer) Transit(ctx context.Context, b ProviderBox, c *ProviderClaim, 
 	if err := s.nearExpiry(claimExpiry(c)); err != nil {
 		return err
 	}
+	if w.To == ClaimDeleting {
+		if err := s.reserveDeletion(ctx, b); err != nil {
+			return err
+		}
+		// The reservation made extra round trips. Recheck both bounds
+		// before writing the commitment.
+		if err := s.inStep(ctx, b); err != nil {
+			return err
+		}
+		if err := s.nearExpiry(claimExpiry(c)); err != nil {
+			return err
+		}
+	}
 	next := *c
 	next.State, next.ExcludedWhy, next.CheckedAt, next.CheckedIn, next.ReconciledIn = w.To, w.ExcludedWhy, w.CheckedAt, w.CheckedIn, w.ReconciledIn
 	if w.Refused != "" {
@@ -916,7 +935,7 @@ func (s importer) Import(ctx context.Context, b ProviderBox, c *ProviderClaim, m
 		return err
 	}
 	*c = next
-	if s.cfg.Arrivals != nil {
+	if s.cfg.Arrivals != nil && m.Origin == OriginLive {
 		s.cfg.Arrivals.Arrived(b.Box.MailboxID, c.ReceivedAt)
 	}
 	return nil

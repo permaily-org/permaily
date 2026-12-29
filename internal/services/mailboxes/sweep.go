@@ -274,7 +274,8 @@ func (s *Service) forget(ctx context.Context, e *store.Entry) error {
 
 // partitionPrefixes are the keys of a mailbox's partition that are entries
 // (inbox.Writer, the kept decisions, the settings, and a provider mailbox's
-// grant, sync state, folder cursors and copies kept away, ADR 0042; its
+// grant, sync state and deletion allowance, folder cursors and copies
+// kept away, ADR 0042 and ADR 0045; its
 // provider claims are seen# entries). Its messages (msg#) are deleted only
 // through the message path, the raw object first: on AWS a listing of
 // entries without a prefix reads the message rows too, and deleting those as

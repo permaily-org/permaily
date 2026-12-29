@@ -62,6 +62,9 @@ type pollState struct {
 	// readOK: a read completed; open: the claims the poll wrote and left
 	// unfinished (V2, W1).
 	readOK atomic.Bool
+	// A limit reached on either side of a Graph turn holds further
+	// deletion attempts until the next poll. Other work can continue.
+	deletionsDeferred atomic.Bool
 	// undone: due work the poll put off for its steps' time, or a unit an
 	// earlier poll left that it did not finish (X2).
 	undone   atomic.Bool
@@ -122,6 +125,21 @@ type pollState struct {
 	keptFirst bool
 }
 
+// Once one deletion waits, opening the same check again in another
+// step would spend provider calls and writes without moving its cursor.
+// Work already opened still settles, and other folders can import mail.
+func (st *step) deletionsHeld() bool {
+	return st.ps != nil && st.ps.deletionsDeferred.Load()
+}
+
+// A poll deliberately holding a deletion is not a provider timeout.
+func (ps *pollState) stalled() bool {
+	if ps.outcome != providers.OutcomeOK || ps.steps == 0 || ps.last401.Load() || ps.progressed.Load() || ps.deletionsDeferred.Load() {
+		return false
+	}
+	return !ps.readOK.Load() || ps.claimsOpen() || ps.undone.Load()
+}
+
 // poll is one poll of a mailbox under its lease (ADR 0042, "The lease",
 // "Steps"): the schedule read, the lease taken at the version read, steps
 // while PollBudget and the lease allow, then the lease released by the
@@ -179,7 +197,7 @@ func (e *Engine) poll(ctx context.Context, q queued) string {
 			break
 		}
 	}
-	if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.last401.Load() && !ps.progressed.Load() && (!ps.readOK.Load() || ps.claimsOpen() || ps.undone.Load()) {
+	if ps.stalled() {
 		// No call read mail or folders and nothing moved: nothing was
 		// read, whatever the provider and however its steps ended. It
 		// ends as a timeout, backed off from and shown (CheckedAt stays,
@@ -277,6 +295,11 @@ func (e *Engine) release(ctx context.Context, q queued, se *schedEntry, ps *poll
 		s.Streak = 1
 	}
 	s.LastOutcome = ps.outcome
+	if ps.deletionsDeferred.Load() {
+		s.DeletionsDeferred = true
+	} else if ps.outcome == providers.OutcomeOK && ps.readOK.Load() {
+		s.DeletionsDeferred = false
+	}
 	if ps.auth != "" {
 		s.Auth = ps.auth
 	}

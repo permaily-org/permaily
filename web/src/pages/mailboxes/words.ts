@@ -47,7 +47,7 @@ export function historyChoices(providers: api.MailboxProviders): { days: number[
 
 /** One history choice in words. */
 export function historyWords(days: number): string {
-  return days === 0 ? 'None, only new mail' : `The last ${days} days`
+  return days === 0 ? 'From when you connect' : `The last ${days} days`
 }
 
 /** The brands of the IMAP list, each once, in the list's order: "Yahoo, AOL, iCloud or Fastmail". */
@@ -141,6 +141,7 @@ export function providerStateWords(
         : `Importing: ${stored} so far`
     }
     case 'syncing':
+      if (sync?.deletions_deferred) return 'Some copies are waiting for removal'
       return sync?.checked_at
         ? `Up to date, checked ${ago(sync.checked_at, now)}`
         : 'Up to date, not checked yet'
@@ -165,8 +166,9 @@ export function providerStateWords(
 
 /** Whether a provider mailbox's state reads as fine, as waiting on something, or as needing the person. */
 export function stateTone(mailbox: api.Mailbox): 'ok' | 'attention' | 'danger' {
-  if (mailbox.state === 'syncing' || mailbox.state === 'importing') return 'ok'
   if (mailbox.state === 'needs_reauth' || mailbox.state === 'unreadable') return 'danger'
+  if (mailbox.sync?.deletions_deferred) return 'attention'
+  if (mailbox.state === 'syncing' || mailbox.state === 'importing') return 'ok'
   return 'attention'
 }
 
@@ -203,7 +205,9 @@ export function importFacts(mailbox: api.Mailbox, host?: api.IMAPProvider | null
       `Copied ${messages(sync.imported.stored)} from the last ${days} days; some older ones weren't copied.`,
     )
   } else if (days === 0) {
-    facts.push('No older mail was copied: only mail that arrived after it was connected.')
+    facts.push(
+      'Mail dated up to 10 minutes before you connected may be included to allow for clock differences.',
+    )
   } else if (mailbox.state !== 'importing') {
     facts.push(`Copied ${messages(sync.imported.stored)} from the last ${days} days.`)
   }
@@ -246,8 +250,14 @@ export function readingFacts(kind: api.ProviderKind, retention?: number): string
     'It checks for new mail every five minutes.',
     `It keeps a sealed copy in its enclave, ${kept}, and deletes the copy when you disconnect.`,
     kind === 'imap'
-      ? 'A message you delete there, or move to spam or trash, is deleted here too. One moved to another folder is copied again as a new message.'
+      ? 'A message you delete there, or move to spam or trash, is deleted here too.'
       : `A message you delete in ${kindNames[kind]}, or move to spam or trash, is deleted here too.`,
+    'Permaily removes up to 300 copies per hour per mailbox after changes at your provider. You can still delete copies here yourself.',
+    ...(kind === 'imap'
+      ? [
+          'Moving a message between folders can create a new copy. Permaily checks its date and skips mail outside your history or retention period. Mail dated before you connected is copied as history without triggering a webhook.',
+        ]
+      : []),
   ]
 }
 

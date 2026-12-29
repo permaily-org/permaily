@@ -126,6 +126,7 @@ func TestT76StoppedWorkerReplay(t *testing.T) {
 		{"item", providersynctest.Match{Step: store.StepItem}, false},
 		{"mark", providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2}, false},
 		{"checking", providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 1}, true},
+		{"reservation", providersynctest.Match{Step: store.StepEntry, KeyPrefix: mailboxes.KeyDeletions}, true},
 		{"deleting", providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 2}, true},
 		{"the copy's deletion", providersynctest.Match{Step: store.StepDeleteRaw}, true},
 		{"the claim's gone", providersynctest.Match{Step: store.StepEntry, KeyPrefix: inbox.KeySeenProvider, Nth: 3}, true},
