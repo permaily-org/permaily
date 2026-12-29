@@ -182,6 +182,12 @@ function ProviderMailbox({ mailboxId }: { mailboxId: string }) {
             <p className={cx('font-medium', tone === 'ok' && 'text-ok')}>
               {providerStateWords(mailbox, now, host)}
             </p>
+            {sync?.deletions_deferred && (
+              <p className="mt-1 text-small">
+                Permaily will check your mailbox again before removing copies it held back. You can
+                delete them now in your Permaily inbox.
+              </p>
+            )}
             {mailbox.state === 'needs_reauth' && (
               <p className="mt-1 text-small">
                 {reauthWords(mailbox, host, providers?.gmail_weekly === true)} What it copied stays.

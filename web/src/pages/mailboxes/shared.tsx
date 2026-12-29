@@ -93,8 +93,11 @@ export function HistoryChoice({
 }) {
   const name = useId()
   return (
-    <fieldset className="flex flex-col gap-2">
+    <fieldset className="flex flex-col gap-2" aria-describedby={`${name}-margin`}>
       <legend className="mb-1.5 text-small text-ink-2">Copy older mail</legend>
+      <p id={`${name}-margin`} className="text-small text-ink-2">
+        Each choice may include mail dated up to 10 minutes earlier to allow for clock differences.
+      </p>
       {days.map((d) => (
         <label key={d} className="inline-flex items-start gap-2.5 text-body">
           <input

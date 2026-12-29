@@ -48,9 +48,8 @@ type admitInfo struct {
 	// listed: listed from the past (a backfill, a reset's enumeration, a
 	// Graph round, a folder newly included): admitted only by its date.
 	listed bool
-	// live: from the live stream as new mail (Gmail's messageAdded after
-	// the baseline, an IMAP UID at or above the folder's baseline, a Graph
-	// delta change after the folder's first round).
+	// live: new mail. A new IMAP UID and a Graph delta item can both be
+	// moves, so their provider date decides (changeAdmission).
 	live bool
 	// reset: listed by an IMAP reset's enumeration, which copies again what
 	// the reset's reconciliation deletes: admitted by its date alone, never
@@ -65,7 +64,7 @@ type admitInfo struct {
 	// body (J7).
 	graphLive bool
 	// labelled: a Gmail label's change of a message no copy holds, judged
-	// at its body by its date (labelledAdmits).
+	// at its body by its date (changeAdmission).
 	labelled bool
 }
 
@@ -183,7 +182,7 @@ func (st *step) open(w *work) error {
 		return err
 	}
 	w.c = c
-	if c.Deleted {
+	if c.Deleted || c.Kept {
 		if err := st.finishPersons(c); err != nil {
 			return errWait
 		}
@@ -266,6 +265,9 @@ func (st *step) acquire(w *work) error {
 // checking moves a stored claim to checking at the version read, carrying
 // the other pass's slot (both, for the away pass).
 func (st *step) checking(w *work) error {
+	if st.deletionsHeld() {
+		return errWait
+	}
 	c := w.c
 	cw := mailboxes.ClaimWrite{To: mailboxes.ClaimChecking, CheckedAt: c.CheckedAt}
 	switch w.pass {
@@ -680,6 +682,12 @@ func (st *step) fetch(w *work) error {
 	st.ps.last401.Store(false)
 	class := got.Class
 	date := got.Date
+	if st.kind == contracts.MailboxIMAP && !w.c.Date.IsZero() {
+		// The UID listing requires INTERNALDATE. The body FETCH may omit
+		// it. A later read of the same UID cannot turn a move into new
+		// mail by leaving it out.
+		date = w.c.Date
+	}
 	// Gmail's labels in the answer are evidence (an excluded label); an
 	// IMAP folder's class is not, nor a Graph parent below an excluded
 	// well-known folder (choice 48).
@@ -748,7 +756,7 @@ func (st *step) fetch(w *work) error {
 		// decides by the same four lines (R10.3; Gmail 61934: a label's
 		// change cut by a throttle, its stale claim finished by the walk,
 		// copied an old message the rule refuses).
-		admit, live := st.labelledAdmits(date)
+		admit, live := st.changeAdmission(date)
 		if !admit {
 			return st.refuse(w, mailboxes.ClaimExcluded, mailboxes.ExcludedPlace)
 		}
@@ -839,12 +847,32 @@ func (st *step) finishPersons(c *mailboxes.ProviderClaim) error {
 	return nil
 }
 
+// uncheck gives back the copy without certifying this check. The other
+// pass's proof, if any, still stands.
+func (st *step) uncheck(c *mailboxes.ProviderClaim) error {
+	return st.imp().Transit(st.ctx, st.box, c, mailboxes.ClaimWrite{
+		To: mailboxes.ClaimStored, CheckedAt: c.CheckedAt, CheckedIn: c.CheckedIn, ReconciledIn: c.ReconciledIn,
+	})
+}
+
 // refused answers a write of w's claim the service refused: another write
 // came first (ErrConflict, the person's delete among them), or the claim
 // allows no write (ErrTransition: the person deleted the copy). The claim
 // is read again: one the person deleted is done; another conflict waits
 // for the next step, which reads it afresh.
 func (st *step) refused(w *work, err error) error {
+	if errors.Is(err, mailboxes.ErrDeletionLimited) {
+		// Leave a takeover importing (its publication may be incomplete).
+		// A check with no unit or pass to retry it must stay unfinished
+		// too, so the claims walk can find it even after a restart.
+		if w.c.State != mailboxes.ClaimChecking || w.owed || w.settleOnly {
+			return errWait
+		}
+		// Its unit or pass stays here. Release the copy for a fresh check.
+		if err = st.uncheck(w.c); err == nil {
+			return errWait
+		}
+	}
 	if !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrExists) && !errors.Is(err, mailboxes.ErrTransition) {
 		return err
 	}
@@ -877,15 +905,12 @@ func (st *step) admitted(date time.Time) bool {
 	return !date.Before(from) && !date.Before(now.AddDate(0, 0, -st.box.RetentionDays)) && !date.After(now.Add(clockSkew))
 }
 
-// labelledAdmits is the rule for a Gmail label's change of a message no
-// copy holds and no claim told live (the owner's ruling on the tenth
-// review, R10.3; a claim told live is admitted whatever its date): a date
-// missing, or ahead, proves nothing old: admitted, live, as Graph's; a date
-// within the admission rule's bounds: admitted, live if at or after
-// connected_at, else history; a date older than the bounds: not copied
-// (the accepted cost, beside Outlook's: new mail that arrived in spam with
-// an old date and was rescued, no claim of ours ever told live).
-func (st *step) labelledAdmits(date time.Time) (admit, live bool) {
+// changeAdmission judges an event that need not be an arrival: a Gmail
+// label change, a Graph delta item or an IMAP UID above the baseline.
+// Outside the lower bounds the message stays out. Before connecting it
+// is history. A missing or future date proves nothing old on this path.
+// A backfill still needs a date within both bounds (admitted).
+func (st *step) changeAdmission(date time.Time) (admit, live bool) {
 	switch {
 	case date.IsZero() || date.After(st.e.now().Add(clockSkew)):
 		return true, true
@@ -1108,8 +1133,7 @@ func (st *step) commit(w *work, ev providers.Evidence) error {
 		if fate != fateDelete {
 			// Back stored with the proofs it had: retained (G2), or left
 			// for a later check, never held in checking meanwhile.
-			back := mailboxes.ClaimWrite{To: mailboxes.ClaimStored, CheckedAt: c.CheckedAt, CheckedIn: c.CheckedIn, ReconciledIn: c.ReconciledIn}
-			if err := imp.Transit(st.ctx, st.box, c, back); err != nil {
+			if err := st.uncheck(c); err != nil {
 				return st.refused(w, err)
 			}
 			if fate == fateWait {

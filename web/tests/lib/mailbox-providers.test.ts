@@ -61,10 +61,11 @@ describe('the shapes of a provider mailbox are the contract’s', () => {
             too_large: 2,
             too_complex: 1,
             partial_folders: true,
+            deletions_deferred: true,
             caught_up: true,
           },
         } satisfies api.Mailbox,
-        '{"id":"mbx_i","kind":"imap","address":"","label":"","state":"needs_reauth","created_at":"2026-12-24T10:00:00Z","retention_days":30,"retention_options":[7,30,90,180,365],"confirmations":[],"sync":{"connected_at":"2026-12-24T10:00:00Z","history_days":0,"imap_host":"zoho-eu","reauth_why":"imap_disabled","imported":{"stored":20000,"bounded":true},"too_large":2,"too_complex":1,"partial_folders":true,"caught_up":true}}',
+        '{"id":"mbx_i","kind":"imap","address":"","label":"","state":"needs_reauth","created_at":"2026-12-24T10:00:00Z","retention_days":30,"retention_options":[7,30,90,180,365],"confirmations":[],"sync":{"connected_at":"2026-12-24T10:00:00Z","history_days":0,"imap_host":"zoho-eu","reauth_why":"imap_disabled","imported":{"stored":20000,"bounded":true},"too_large":2,"too_complex":1,"partial_folders":true,"deletions_deferred":true,"caught_up":true}}',
       ],
       [
         'an Outlook mailbox in backoff',
@@ -167,6 +168,7 @@ describe('the shapes of a provider mailbox are the contract’s', () => {
       too_large: 0,
       too_complex: 0,
       partial_folders: false,
+      deletions_deferred: true,
       caught_up: false,
     }
     // MailboxSync's json tags in internal/contracts/mailboxes.go, in order.
@@ -182,6 +184,7 @@ describe('the shapes of a provider mailbox are the contract’s', () => {
       'too_large',
       'too_complex',
       'partial_folders',
+      'deletions_deferred',
       'caught_up',
     ])
     const start: Required<api.ConnectStart> = {
@@ -265,6 +268,13 @@ describe('the shapes of a provider mailbox are the contract’s', () => {
     const got = await api.mailbox('mbx_g')
     expect(got.kind).toBe('gmail')
     expect(got.sync?.imported.stored).toBe(3)
+    for (const value of [true, false, 'true', 1, undefined]) {
+      const sync = { ...answer.sync, deletions_deferred: value }
+      server.on('GET /api/v1/mailboxes/mbx_g', ok({ ...answer, sync }))
+      expect((await api.mailbox('mbx_g')).sync?.deletions_deferred).toBe(
+        value === true ? true : undefined,
+      )
+    }
     // ApiErrorCodes since pull request 8 gave them words: each fails as itself.
     expect(api.CONNECT_ERROR_CODES).toEqual([
       'cancelled',

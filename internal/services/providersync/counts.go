@@ -2,6 +2,7 @@ package providersync
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/permaily-org/permaily/internal/providers"
@@ -55,6 +56,13 @@ func (t tallying) around(c *mailboxes.ProviderClaim, f func() error) error {
 	t.st.tally(c.Key, c.Counts().Less(before))
 	if err == nil {
 		t.st.ps.noteClaim(c)
+	} else if errors.Is(err, mailboxes.ErrDeletionLimited) {
+		// Includes an interrupted import that needs a deleting write
+		// inside Import. Count attempts, never identifiers.
+		if t.st.ps != nil {
+			t.st.ps.deletionsDeferred.Store(true)
+		}
+		t.st.e.count("deletions_deferred")
 	}
 	return err
 }
@@ -135,7 +143,12 @@ func (t tallying) Retain(ctx context.Context, b mailboxes.ProviderBox, c *mailbo
 }
 
 func (t tallying) Transit(ctx context.Context, b mailboxes.ProviderBox, c *mailboxes.ProviderClaim, w mailboxes.ClaimWrite) error {
-	return t.around(c, func() error { return t.Importer.Transit(ctx, b, c, w) })
+	return t.around(c, func() error {
+		if w.To == mailboxes.ClaimDeleting && t.st.deletionsHeld() {
+			return mailboxes.ErrDeletionLimited
+		}
+		return t.Importer.Transit(ctx, b, c, w)
+	})
 }
 
 func (t tallying) Import(ctx context.Context, b mailboxes.ProviderBox, c *mailboxes.ProviderClaim, m mailboxes.ImportMessage) error {

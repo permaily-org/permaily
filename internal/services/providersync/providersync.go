@@ -541,6 +541,8 @@ type Schedule struct {
 	Failures     int                   `json:"failures,omitempty"`
 	LastOK       time.Time             `json:"last_ok,omitzero"`
 	LastOutcome  providers.Outcome     `json:"last_outcome,omitempty"`
+	// A hint for the person, never used to grant or refuse a deletion.
+	DeletionsDeferred bool `json:"deletions_deferred,omitempty"`
 	// Streak is how many polls in a row ended with LastOutcome: the
 	// thresholds of three count one outcome, never a mix (F14), under one
 	// authorisation, Auth (mailboxes.AuthOf then): a reconnection begins

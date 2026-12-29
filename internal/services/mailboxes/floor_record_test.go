@@ -144,7 +144,7 @@ func TestT5T40DisconnectingAndTheSweep(t *testing.T) {
 		}
 	}
 	keys := f.partition(m.ID)
-	for _, p := range []string{mailboxes.KeyGrant, mailboxes.KeySync, mailboxes.KeyFold, mailboxes.KeyAway, mailboxes.KeyProviderSeen, inbox.KeySearch, inbox.KeyDecision, inbox.KeySettings} {
+	for _, p := range []string{mailboxes.KeyGrant, mailboxes.KeySync, mailboxes.KeyDeletions, mailboxes.KeyFold, mailboxes.KeyAway, mailboxes.KeyProviderSeen, inbox.KeySearch, inbox.KeyDecision, inbox.KeySettings} {
 		if keysWith(keys, p) == 0 {
 			t.Fatalf("no %s to sweep: %v", p, keys)
 		}

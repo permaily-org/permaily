@@ -33,12 +33,12 @@ func TestAnIMAPFolderJunkAtItsBodyReadOwesAnEnumeration(t *testing.T) {
 }
 
 // TestAnIMAPClaimToldLiveKeepsItOnItsEnumeration (the tenth review,
-// R10.3, a): a live addition dated three days back, refused for its
+// R10.3, a): a live addition dated three days ahead, refused for its
 // folder's place and so excluded, told live; the folder's add-only
 // enumeration takes the claim over again as a listed message, and the
 // claim's live origin still admits it whatever its date.
 func TestAnIMAPClaimToldLiveKeepsItOnItsEnumeration(t *testing.T) {
-	imapJunkAtBody(t, func(now time.Time) time.Time { return now.AddDate(0, 0, -3) })
+	imapJunkAtBody(t, func(now time.Time) time.Time { return now.AddDate(0, 0, 3) })
 }
 
 func imapJunkAtBody(t *testing.T, date func(now time.Time) time.Time) {

@@ -856,7 +856,7 @@ func (o *simOracle) expect(oc *simOcc, c mailboxes.ProviderClaim, view contracts
 // may read: bound to admit it, free to, or bound not to.
 func (o *simOracle) admission(oc *simOcc, c mailboxes.ProviderClaim, view contracts.MailboxSync) (simExpect, string) {
 	exp, why := o.admissionByDate(oc, c, view)
-	if exp == expMustNot && oc.everLive {
+	if exp == expMustNot && oc.everLive && o.r.script.Kind != contracts.MailboxIMAP {
 		// Told as live in an included place before a move to another: a
 		// copy made then stays, the move no evidence ("Deletions"). It
 		// only excuses a copy that is there, never a missing one the date
@@ -885,20 +885,21 @@ func (o *simOracle) admissionByDate(oc *simOcc, c mailboxes.ProviderClaim, view 
 		// is no excuse.
 		return expEither, "retention_ended"
 	}
-	if oc.servedLive && sc.Kind == contracts.MailboxOutlook && o.graphOld(oc.date) && c.Key == "" {
-		// A Graph change of a message older than the admission rule's
+	datedChange := oc.servedLive && (sc.Kind == contracts.MailboxOutlook || sc.Kind == contracts.MailboxIMAP)
+	if datedChange && o.changeTooOld(oc.date) && c.Key == "" {
+		// A Graph change or new IMAP UID older than the admission rule's
 		// lower bounds, no claim of it made before: not copied, a copy is
 		// a finding (the eighth round's 49293).
-		return expMustNot, "a graph change of a message older than the window"
+		return expMustNot, "a change of a message older than the window"
 	}
-	if oc.servedLive && sc.Kind == contracts.MailboxOutlook && o.graphOld(oc.date) && c.Key != "" && c.Origin != mailboxes.OriginLive {
+	if datedChange && o.changeTooOld(oc.date) && c.Key != "" && c.Origin != mailboxes.OriginLive {
 		// The same change with a claim never told live (one made while the
 		// message was inside the window, then cut): judged by its date as
 		// the engine judges it at the takeover, the retention included; a
 		// copy made inside the window stays, none is owed outside it
 		// (Outlook 70409: the retention lowered to 7 days ended a claim of
 		// a message dated 11 days back).
-		return expEither, "graph_change_dated_out_never_live"
+		return expEither, "change_dated_out_never_live"
 	}
 	if oc.servedLive {
 		return expMust, "told as live"
@@ -1332,12 +1333,9 @@ func (o *simOracle) checkOrigin(oc *simOcc, c mailboxes.ProviderClaim) {
 		o.fail("origin", "P3", "%s, dated after connecting, is stored as history", o.name(oc.key))
 	case c.Origin == mailboxes.OriginLive && oc.date.Before(b.ConnectedAt.Add(-time.Hour)) && !oc.servedLive && oc.arrived.Before(b.ConnectedAt):
 		o.fail("origin", "P3", "%s, there before connecting, dated before it and never live, is stored as live", o.name(oc.key))
-	case c.Origin == mailboxes.OriginLive && oc.date.Before(b.ConnectedAt.Add(-time.Hour)) && o.r.script.Kind == contracts.MailboxOutlook:
-		// A Graph delta item is added or only changed: served live (a
-		// touch set it) is no arrival, and one dated before connecting is
-		// history, never told to a webhook (the eighth round's 49293; the
-		// allowance above, servedLive, hid it).
-		o.fail("origin", "P3", "%s, dated before connecting, is stored as live from a Graph change", o.name(oc.key))
+	case c.Origin == mailboxes.OriginLive && oc.date.Before(b.ConnectedAt) && (o.r.script.Kind == contracts.MailboxOutlook || o.r.script.Kind == contracts.MailboxIMAP):
+		// A change seen on the live stream can be a move or a touch.
+		o.fail("origin", "P3", "%s, dated before connecting, is stored as live from a change", o.name(oc.key))
 	}
 	if !c.Date.IsZero() && !c.Date.Equal(oc.date) {
 		o.fail("claim-date", "P3", "%s's claim stores the provider date %s, the provider says %s", o.name(oc.key), c.Date.UTC().Format(time.RFC3339), oc.date.UTC().Format(time.RFC3339))
@@ -1519,10 +1517,10 @@ func (o *simOracle) otherClaimed(oc *simOcc) bool {
 	return false
 }
 
-// graphOld is the engine's rule for a Graph delta item no claim holds: its
+// changeTooOld judges a Graph change or a new IMAP UID no claim holds: its
 // date older than connected_at less the history and ConnectMargin, or than
 // now less the shortest retention; a date missing or ahead is not.
-func (o *simOracle) graphOld(date time.Time) bool {
+func (o *simOracle) changeTooOld(date time.Time) bool {
 	b := o.readBox()
 	if b == nil || date.IsZero() || date.After(time.Now().Add(mailboxes.ClockSkew)) {
 		return false

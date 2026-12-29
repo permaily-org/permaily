@@ -31,8 +31,7 @@ type simMutant struct {
 
 var simMutants = []simMutant{
 	{"graph-change-live", "the eighth round's 49293: every Graph delta item taken as live, whatever its date", []simEdit{
-		{"graph.go", "if !held && !toldLive(c) && (c == nil || c.State != mailboxes.ClaimImporting) && st.graphOld(ch.Date) {", "if false {"},
-		{"graph.go", "live := ch.Date.IsZero() || !ch.Date.Before(st.box.ConnectedAt) || toldLive(c)", "live := true"},
+		{"graph.go", "admit, live := st.changeAdmission(ch.Date)", "admit, live := true, true"},
 	}},
 	{"u2-no-own-place-mark", "U2: a refusal for the folder's own place marks nothing", []simEdit{
 		{"graph.go", "if w.placeRefused && w.parent == fe.c.FolderID {", "if false && w.placeRefused {"},
@@ -60,7 +59,7 @@ var simMutants = []simMutant{
 		{"step.go", "fl := st.ps.foldList", "fl := (*foldListing)(nil)"},
 	}},
 	{"v2-no-progress-ok", "V2: a poll that read nothing ends OK", []simEdit{
-		{"poll.go", "if ps.outcome == providers.OutcomeOK && ps.steps > 0 && !ps.last401.Load() && !ps.progressed.Load() && (!ps.readOK.Load() || ps.claimsOpen() || ps.undone.Load()) {", "if false {"},
+		{"poll.go", "if ps.stalled() {", "if false {"},
 	}},
 	{"u5-streak-any-authorisation", "U5/V3: a streak counts across reconnections", []simEdit{
 		{"poll.go", "return sched.LastOutcome == o && sched.Auth == mailboxes.AuthOf(g)", "return sched.LastOutcome == o"},
@@ -87,7 +86,7 @@ var simMutants = []simMutant{
 	}},
 	{"person-delete-ignored", "choice 11: the person's delete not held", []simEdit{
 		{"units.go", "if c != nil && c.Deleted {", "if false && c != nil && c.Deleted {"},
-		{"effects.go", "\tif c.Deleted {\n\t\tif err := st.finishPersons(c); err != nil {", "\tif false && c.Deleted {\n\t\tif err := st.finishPersons(c); err != nil {"},
+		{"effects.go", "\tif c.Deleted || c.Kept {", "\tif c.Kept {"},
 		{"../mailboxes/providers.go", "\tif c.Deleted {\n\t\treturn ErrTransition // the person's deletion holds until the claim expires\n\t}\n", ""},
 		{"../mailboxes/provider_service.go", "\t\tif c.Deleted {\n", "\t\tif false && c.Deleted {\n"},
 	}},
@@ -103,8 +102,8 @@ var simMutants = []simMutant{
 	{"backfill-skips-unfinished", "F2: Gmail's backfill passes over claims not stored", []simEdit{
 		{"gmail.go", "if c != nil && c.State == mailboxes.ClaimStored || closed && !claimHeld(c) || tooLarge(c) || !resync && excludedAs(c, mailboxes.ExcludedTooComplex) {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{listed: true, gmailBackfill: !resync}", "if c != nil {\n\t\t\t\t\treturn nil\n\t\t\t\t}\n\t\t\t\treturn &work{o: ch.Occurrence, op: opImport, adm: importAdmission(admitInfo{listed: true, gmailBackfill: !resync}"},
 	}},
-	{"imap-live-as-history", "Bootstrap: IMAP UIDs above the baseline admitted by date", []simEdit{
-		{"imap.go", "adm := importAdmission(admitInfo{live: !listed && ch.Occurrence.UID >= fe.c.BaselineUIDNext, listed: listed || ch.Occurrence.UID < fe.c.BaselineUIDNext,", "adm := importAdmission(admitInfo{live: false, listed: true,"},
+	{"imap-move-live", "every IMAP UID above the baseline treated as a new arrival", []simEdit{
+		{"imap.go", "admit, live = st.changeAdmission(ch.Date)", "admit, live = true, true"},
 	}},
 	{"window-too-wide", "admission: history_days ignored", []simEdit{
 		{"effects.go", "from := st.box.ConnectedAt.AddDate(0, 0, -st.box.HistoryDays).Add(-ConnectMargin)", "from := st.box.ConnectedAt.AddDate(0, 0, -st.box.HistoryDays-60).Add(-ConnectMargin)"},

@@ -114,6 +114,20 @@ describe('T51: a provider mailbox’s page in every state', () => {
     await expectAccessible()
   })
 
+  it('shows delayed removals in the state and keeps more urgent notices visible', async () => {
+    at(now)
+    await openPage(gmailOf({}, { deletions_deferred: true }))
+    expect(state().getByText('Some copies are waiting for removal')).toBeTruthy()
+    expect(state().getByText(/Permaily will check your mailbox again before removing/)).toBeTruthy()
+    expect(state().queryByText(/Up to date/)).toBeNull()
+    await expectAccessible()
+    await openPage(gmailOf({ state: 'backoff' }, { deletions_deferred: true }))
+    expect(state().getByText(/Checking again/)).toBeTruthy()
+    expect(state().getByText(/Permaily will check your mailbox again before removing/)).toBeTruthy()
+    await openPage(gmailOf({}, {}))
+    expect(state().queryByText(/waiting for removal/)).toBeNull()
+  })
+
   it('shows the kind, the account, when it was connected, how far back, and what the import copied and did not', async () => {
     at(now)
     await openPage(
@@ -156,6 +170,7 @@ describe('T51: a provider mailbox’s page in every state', () => {
       'It checks for new mail every five minutes.',
       'It keeps a sealed copy in its enclave, each message for 90 days from when it copied it, and deletes the copy when you disconnect.',
       'A message you delete in Gmail, or move to spam or trash, is deleted here too.',
+      'Permaily removes up to 300 copies per hour per mailbox after changes at your provider. You can still delete copies here yourself.',
     ])
     expect(screen.getByRole('link', { name: 'Open inbox' }).getAttribute('href')).toBe(
       '/inbox/mbx_gmail',
@@ -169,7 +184,7 @@ describe('T51: a provider mailbox’s page in every state', () => {
     await openPage(gmailOf({}, { history_days: 0, imported: { stored: 0, bounded: false } }))
     expect(facts()[2]).toEqual([
       'History',
-      'No older mail was copied: only mail that arrived after it was connected.',
+      'Mail dated up to 10 minutes before you connected may be included to allow for clock differences.',
     ])
     // While importing, the state says how far it got; the facts add nothing.
     await openPage(gmailOf({ state: 'importing' }))

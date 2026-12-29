@@ -27,8 +27,8 @@ func TestProviderMailboxShapes(t *testing.T) {
 		{"an IMAP mailbox that needs its app password again", Mailbox{
 			ID: "mbx_i", Kind: MailboxIMAP, State: MailboxNeedsReauth, CreatedAt: at,
 			RetentionDays: 30, RetentionOptions: MailboxRetentionDays, Confirmations: []ForwardingConfirmation{},
-			Sync: &MailboxSync{ConnectedAt: at, IMAPHost: "zoho-eu", ReauthWhy: ReauthIMAPDisabled, Imported: MailboxImported{Stored: 20000, Bounded: true}, TooLarge: 2, TooComplex: 1, PartialFolders: true, CaughtUp: true},
-		}, `{"id":"mbx_i","kind":"imap","address":"","label":"","state":"needs_reauth","created_at":"2026-12-24T10:00:00Z","retention_days":30,"retention_options":[7,30,90,180,365],"confirmations":[],"sync":{"connected_at":"2026-12-24T10:00:00Z","history_days":0,"imap_host":"zoho-eu","reauth_why":"imap_disabled","imported":{"stored":20000,"bounded":true},"too_large":2,"too_complex":1,"partial_folders":true,"caught_up":true}}`},
+			Sync: &MailboxSync{ConnectedAt: at, IMAPHost: "zoho-eu", ReauthWhy: ReauthIMAPDisabled, Imported: MailboxImported{Stored: 20000, Bounded: true}, TooLarge: 2, TooComplex: 1, PartialFolders: true, DeletionsDeferred: true, CaughtUp: true},
+		}, `{"id":"mbx_i","kind":"imap","address":"","label":"","state":"needs_reauth","created_at":"2026-12-24T10:00:00Z","retention_days":30,"retention_options":[7,30,90,180,365],"confirmations":[],"sync":{"connected_at":"2026-12-24T10:00:00Z","history_days":0,"imap_host":"zoho-eu","reauth_why":"imap_disabled","imported":{"stored":20000,"bounded":true},"too_large":2,"too_complex":1,"partial_folders":true,"deletions_deferred":true,"caught_up":true}}`},
 		{"an Outlook mailbox in backoff", MailboxSync{ConnectedAt: at, HistoryDays: 90, BackoffUntil: at},
 			`{"connected_at":"2026-12-24T10:00:00Z","history_days":90,"backoff_until":"2026-12-24T10:00:00Z","imported":{"stored":0,"bounded":false},"too_large":0,"too_complex":0,"partial_folders":false,"caught_up":false}`},
 		{"starting a new connection", ConnectStart{Provider: MailboxGmail, HistoryDays: 30, Label: "Work"},

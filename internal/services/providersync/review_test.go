@@ -788,14 +788,20 @@ func TestG5APersonsDeleteDuringACheckIsFinished(t *testing.T) {
 }
 
 // G2: a UIDVALIDITY change never takes away the only copy of a message
-// the new epoch's enumeration would refuse. Live mail appended with an
-// old INTERNALDATE is copied (above the baseline, always admitted); the
-// folder's UIDVALIDITY changes: its old copy stays, kept (checked by nothing
+// the new epoch's enumeration would refuse. Seed a copy made by the old
+// engine, which admitted any UID above the baseline as live. The folder's
+// UIDVALIDITY changes: its old copy stays, kept (checked by nothing
 // more), and no second one is made. A message the enumeration admits is
 // copied again once its enumeration has finished, and its old copy goes.
 func TestG2AResetKeepsWhatItsEnumerationRefuses(t *testing.T) {
 	w, a, _, id := imapWorld(t)
-	old := w.fake.Add(t, providerstest.Message(1), w.clock.Now().AddDate(0, 0, -10))
+	date := w.clock.Now().AddDate(0, 0, -10)
+	old := w.fake.Add(t, providerstest.Message(1), date)
+	b := w.box(a, id)
+	imp := a.mb.Importer()
+	legacy, err := imp.ClaimAs(bg, b, old, mailboxes.OriginLive, date)
+	must(t, err)
+	must(t, imp.Import(bg, b, legacy, mailboxes.ImportMessage{Raw: providerstest.Message(1), Origin: mailboxes.OriginLive, Date: date}))
 	fresh := w.fake.Add(t, providerstest.Message(2), w.clock.Now())
 	w.settle(a, id, 2)
 	if !w.stored(a, id, old) || !w.stored(a, id, fresh) {

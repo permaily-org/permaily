@@ -343,7 +343,7 @@ func TestT123AnIMAPRangeHalved(t *testing.T) {
 
 // T80, T143 (IMAP): with 0 days, a message arriving between connecting and
 // the first poll is stored as new mail; one appended above the baseline
-// with an old INTERNALDATE is stored as live.
+// with an INTERNALDATE outside the window is skipped before its body.
 func TestT80T143IMAPAboveTheBaseline(t *testing.T) {
 	w := newWorld(t, contracts.MailboxIMAP)
 	w.history = 0
@@ -353,20 +353,14 @@ func TestT80T143IMAPAboveTheBaseline(t *testing.T) {
 	between := w.fake.Add(t, providerstest.Message(1), w.clock.Now())
 	w.clock.Advance(10 * time.Minute)
 	w.settle(a, id, 2)
-	if !w.stored(a, id, between) {
+	if !w.stored(a, id, between) || w.claim(a, id, between).Origin != mailboxes.OriginLive {
 		t.Fatal("a message between connecting and the first poll was not stored")
 	}
 	old := w.fake.Add(t, providerstest.Message(2), w.clock.Now().AddDate(-1, 0, 0))
+	before := w.calls("raw")
 	w.settle(a, id, 2)
-	if !w.stored(a, id, old) {
-		t.Fatal("a backdated message above the baseline was not stored")
-	}
-	box, err := a.mb.Open(bg, caller(), id, mailboxes.AccessReadMessage)
-	must(t, err)
-	hist, err := inbox.NewReaderAt(w.st, w.clock.Now).History(bg, box, w.claim(a, id, old).Message)
-	must(t, err)
-	if hist {
-		t.Fatal("a UID above the baseline is history")
+	if w.claim(a, id, old) != nil || w.calls("raw") != before {
+		t.Fatal("a backdated message outside the window was claimed or fetched")
 	}
 }
 

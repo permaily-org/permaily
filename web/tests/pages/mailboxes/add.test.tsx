@@ -126,11 +126,17 @@ describe('T49: the add screen offers a provider only when the server does', () =
       'It checks for new mail every five minutes.',
       'It keeps a sealed copy in its enclave, each message for 90 days from when it copies it (you can change that later), and deletes the copy when you disconnect.',
       'A message you delete in Gmail, or move to spam or trash, is deleted here too.',
+      'Permaily removes up to 300 copies per hour per mailbox after changes at your provider. You can still delete copies here yourself.',
       "You'll need to connect Gmail again every 7 days.",
     ])
-    const history = within(screen.getByRole('group', { name: 'Copy older mail' }))
+    const history = within(
+      screen.getByRole('group', {
+        name: 'Copy older mail',
+        description: /up to 10 minutes earlier/,
+      }),
+    )
     expect(history.getAllByRole('radio').map((r) => r.closest('label')?.textContent)).toEqual([
-      'None, only new mail',
+      'From when you connect',
       'The last 30 days',
       'The last 90 days',
     ])
@@ -268,7 +274,7 @@ describe('T50: the IMAP form', () => {
       within(
         screen.getByRole('region', { name: 'What Permaily does with this mailbox' }),
       ).getByText(
-        'A message you delete there, or move to spam or trash, is deleted here too. One moved to another folder is copied again as a new message.',
+        'Moving a message between folders can create a new copy. Permaily checks its date and skips mail outside your history or retention period. Mail dated before you connected is copied as history without triggering a webhook.',
       ),
     ).toBeTruthy()
     const provider = screen.getByLabelText('Provider') as HTMLSelectElement
@@ -296,7 +302,7 @@ describe('T50: the IMAP form', () => {
     ).toBeTruthy()
     await user.type(screen.getByLabelText('Username'), ' ana.ruiz@yahoo.com ')
     await user.type(field, ` ${password} `)
-    await user.click(screen.getByRole('radio', { name: 'None, only new mail' }))
+    await user.click(screen.getByRole('radio', { name: 'From when you connect' }))
     await user.type(screen.getByLabelText('Label (optional)'), 'Yahoo')
     await expectAccessible()
     await user.click(screen.getByRole('button', { name: 'Connect' }))
