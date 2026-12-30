@@ -1,0 +1,47 @@
+name: root-certificates
+
+# The certificate authorities the enclave accepts are compiled into it
+# (golang.org/x/crypto/x509roots/fallback). Dependabot cannot update that
+# module, so this opens a pull request into develop in the weeks the list
+# changed. CI then shows how the PCRs change.
+#
+# The permaily-release app pushes the branch and opens the pull request, for
+# the reasons in flake-lock.yml.
+
+on:
+  schedule:
+    - cron: "30 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: root-certificates
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: permaily
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Update the root certificates
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: scripts/root-certificates.sh --pr
