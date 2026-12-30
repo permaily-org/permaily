@@ -92,14 +92,18 @@ func TestT35ThePreflightsBounds(t *testing.T) {
 	if err := scan("UID FETCH", true, "* 1 FETCH (UID 1 BODY[] NIL MODSEQ (5) FLAGS (\\Seen))\r\n* 2 FETCH (UID 2 INTERNALDATE \"x\" BODY[] {0}\r\n)\r\n* 3 FETCH (UID 3 BODY[] \"hello\")\r\n"); err != nil {
 		t.Errorf("a body of NIL, an empty one and a quoted one: %v", err)
 	}
-	// A capability list holds atoms only: go-imap's client spins on a
-	// parenthesis in one (found by FuzzWire).
-	for _, answer := range []string{"* OK [CAPABILITY IMAP4rev1 (v] hi\r\n", "* CAPABILITY a (\r\n", "* CAPABILITY a\x01\r\n", "* CAPABILITY(0\r\n", "* OK [CAPABILITY(a)] x\r\n", "T1 OK [CAPABILITY \"x\"] in\r\n"} {
+	// A capability list holds atoms only, wherever go-imap's client reads
+	// one: it spins on a parenthesis in it (found by FuzzWire).
+	for _, answer := range []string{"* OK [CAPABILITY IMAP4rev1 (v] hi\r\n", "* CAPABILITY a (\r\n", "* CAPABILITY a\x01\r\n", "* CAPABILITY(0\r\n", "* OK [CAPABILITY(a)] x\r\n", "T1 OK [CAPABILITY \"x\"] in\r\n",
+		// go-imap's client reads a status or a list behind a number too.
+		"* 1 OK [CAPABILITY IMAP4rev1 COST(", "* 01 ok [CAPABILITY(", "* 1 CAPABILITY a(", "* 1 PREAUTH hi\r\n",
+		// ENABLED holds the same list.
+		"* ENABLED CONDSTORE (", "* ENABLED(", "* 1 ENABLED X"} {
 		if err := scan("CAPABILITY", false, answer); !errors.Is(err, providers.ErrInvalid) {
 			t.Fatalf("%q: %v", answer, err)
 		}
 	}
-	if err := scan("CAPABILITY", false, "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN X-[A]] (hi) \"there\r\n* CAPABILITY IMAP4rev1 [x\r\n"); err != nil {
+	if err := scan("CAPABILITY", false, "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN X-[A]] (hi) \"there\r\n* CAPABILITY IMAP4rev1 [x\r\n* ENABLED CONDSTORE\r\n* ENABLED\r\n"); err != nil {
 		t.Fatalf("atoms: %v", err)
 	}
 	// A status's text is no structure: its parentheses, brackets and quotes

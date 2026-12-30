@@ -827,7 +827,7 @@ func (s *scanner) plain(c byte) error {
 		}
 	}
 	if s.capList && (strings.IndexByte(`(){%*"\`, c) >= 0 || c < 0x20 || c == 0x7f) {
-		// go-imap v2.0.0-beta.9's client never returns from a capability
+		// go-imap v2.0.0-beta.10's client never returns from a capability
 		// list holding a parenthesis (it spins): a list is atoms, or
 		// refused before the decoder sees it.
 		return providers.ErrInvalid
@@ -949,8 +949,12 @@ func (s *scanner) endToken() error {
 			s.text = true
 		case len(s.words) == 2 && isStatus(t):
 			s.afterStatus = true
-		case len(s.words) == 2 && s.words[0] == "*" && t == "CAPABILITY":
+		case len(s.words) == 2 && s.words[0] == "*" && isCapList(t):
 			s.capList = true
+		case len(s.words) == 3 && s.words[0] == "*" && isNumber(s.words[1]) && (isStatus(t) || isCapList(t)):
+			// "* 1 OK": no response, but go-imap's client drops the number
+			// and reads the status, its code and its list with it.
+			return providers.ErrInvalid
 		}
 	case s.depth == 1 && s.code == 0 && s.kind() == "FETCH":
 		return s.fetchItem(prev, t)
@@ -1098,6 +1102,10 @@ func isStatus(t string) bool {
 	}
 	return false
 }
+
+// isCapList says whether a response is a list go-imap's client reads as
+// capabilities.
+func isCapList(t string) bool { return t == "CAPABILITY" || t == "ENABLED" }
 
 // startLiteral checks a literal's announced length before any of it is
 // read: a body's only in the answer to a command that asked for one.
