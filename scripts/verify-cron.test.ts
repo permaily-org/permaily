@@ -46,7 +46,8 @@ case "$1 $2" in
     [[ -e "$FAKE/no-download-$tag" ]] && exit 1
     printf '{}' > "$d/pcrs.json"
     for a in amd64 arm64; do
-      printf '#!/usr/bin/env bash\\necho ran >> "%s/ran-%s"\\nexit 0\\n' "$FAKE" "$tag" > "$d/permaily-verify-linux-$a"
+      printf '#!/usr/bin/env bash\\necho ran >> "%s/ran-%s"\\n[[ -e "%s/play-%s" ]] && . "%s/play-%s"\\nexit 0\\n' \\
+        "$FAKE" "$tag" "$FAKE" "$tag" "$FAKE" "$tag" > "$d/permaily-verify-linux-$a"
     done ;;
   "attestation verify")
     case $3 in */v0.2.0/*) tag=v0.2.0 ;; */v0.1.0/*) tag=v0.1.0 ;; esac
@@ -150,6 +151,101 @@ describe('verify-production.sh runs only a verifier whose provenance verifies', 
   })
 })
 
+// The verifier's report when the certificates' check failed with ERROR and every other passed.
+const failedCertificates = (error: string) => `cat <<'REPORT'
+PASS  https://app.permaily.com
+FAIL  certificates outside the enclave
+      ${error}
+REPORT
+exit 1
+`
+const SILENT = failedCertificates(
+  'certificate transparency: HTTP 503: {"code":"service_outage","message":"temporarily unavailable"}',
+)
+const ran = (f: string, tag: string) =>
+  existsSync(join(f, `ran-${tag}`))
+    ? readFileSync(join(f, `ran-${tag}`), 'utf8')
+        .trim()
+        .split('\n').length
+    : 0
+
+describe('verify-production.sh when the Certificate Transparency search does not answer', () => {
+  const waits = { PERMAILY_CT_WAITS: '0 0' }
+
+  test('it answers on a later try: passes', async () => {
+    const f = fake(['v0.2.0', 'v0.1.0'])
+    writeFileSync(
+      join(f, 'play-v0.2.0'),
+      `[[ $(wc -l < "$FAKE/ran-v0.2.0") -ge 3 ]] || {\n${SILENT}}\n`,
+    )
+    const r = await run('verify-production.sh', { FAKE: f, ...waits })
+    expect(r.exit).toBe(0)
+    expect(ran(f, 'v0.2.0')).toBe(3)
+    expect(r.stdout).toContain('passes every check.')
+  })
+
+  for (const [name, error] of [
+    ['a server error', 'certificate transparency: HTTP 503: down'],
+    ['too many requests', 'certificate transparency: HTTP 429: slow down'],
+    [
+      'a timeout',
+      'certificate transparency: Get "https://api.certspotter.com/v1/issuances": context deadline exceeded',
+    ],
+  ] as const) {
+    test(`${name} on every try: exit 3, and the previous release is not tried`, async () => {
+      const f = fake(['v0.2.0', 'v0.1.0'])
+      writeFileSync(join(f, 'play-v0.2.0'), failedCertificates(error))
+      const r = await run('verify-production.sh', { FAKE: f, ...waits })
+      expect(r.exit).toBe(3)
+      expect(ran(f, 'v0.2.0')).toBe(3)
+      expect(ran(f, 'v0.1.0')).toBe(0)
+      expect(r.stdout).toContain(error)
+      expect(r.stdout).toContain('did not answer, so this run does not say')
+    })
+  }
+
+  test('the latest is not deployed and the search is silent for the previous: exit 3', async () => {
+    const f = fake(['v0.2.0', 'v0.1.0'])
+    writeFileSync(join(f, 'play-v0.2.0'), 'echo "FAIL  https://app.permaily.com"; exit 1\n')
+    writeFileSync(join(f, 'play-v0.1.0'), SILENT)
+    const r = await run('verify-production.sh', { FAKE: f, ...waits })
+    expect(r.exit).toBe(3)
+    expect(r.stdout).toContain('the latest release v0.2.0 is not deployed')
+  })
+
+  for (const [name, play] of [
+    [
+      'a certificate with another key',
+      failedCertificates(
+        '1 certificate(s) valid for the enclave hosts have a key the enclave does not hold: HTTP 503: ',
+      ),
+    ],
+    [
+      'a CAA record that cannot be read',
+      failedCertificates('CAA of app.permaily.com: HTTP 503: down'),
+    ],
+    [
+      'a malformed answer',
+      failedCertificates('certificate transparency: certwatch: malformed answer: HTTP 503: '),
+    ],
+    [
+      'a request the search refuses',
+      failedCertificates('certificate transparency: HTTP 403: Get "x"'),
+    ],
+    ['another check that fails too', `echo "FAIL  mail to inbox.permaily.com"\n${SILENT}`],
+    ['a verifier that stops with another status', SILENT.replace('exit 1', 'exit 2')],
+  ] as const) {
+    test(`${name} is a failure, at once`, async () => {
+      const f = fake(['v0.2.0'])
+      writeFileSync(join(f, 'play-v0.2.0'), play)
+      const r = await run('verify-production.sh', { FAKE: f, ...waits })
+      expect(r.exit).toBe(1)
+      expect(ran(f, 'v0.2.0')).toBe(1)
+      expect(r.stdout).toContain('RESULT: production does not verify')
+    })
+  }
+})
+
 describe('verify-cron.sh', () => {
   // cronEnv is a state directory and an alert command that copies the report to alert.txt.
   function cronEnv(f: string, extra: Record<string, string> = {}) {
@@ -167,6 +263,16 @@ describe('verify-cron.sh', () => {
     expect(r.exit).toBe(0)
     expect(r.stdout).toBe('')
     expect(existsSync(join(f, 'alert.txt'))).toBe(false)
+  })
+
+  test('passes quietly when only the certificate search did not answer', async () => {
+    const f = fake(['v0.2.0'])
+    writeFileSync(join(f, 'play-v0.2.0'), SILENT)
+    const r = await run('verify-cron.sh', cronEnv(f, { PERMAILY_CT_WAITS: '0' }))
+    expect(r.exit).toBe(0)
+    expect(existsSync(join(f, 'alert.txt'))).toBe(false)
+    const report = join(f, 'state', 'permaily-verify-cron', 'last.txt')
+    expect(readFileSync(report, 'utf8')).toContain('did not answer')
   })
 
   test('provenance rejected for both releases: fails and alerts, and runs no verifier', async () => {

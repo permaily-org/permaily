@@ -19,7 +19,11 @@
 # one leaves it be; a lock held past the deadline, or one that cannot be taken,
 # is a failure.
 #
-# On success it prints nothing. On failure it prints the report and exits 1,
+# On success it prints nothing, and neither does a run in which only the
+# Certificate Transparency search did not answer (exit 3 of
+# verify-production.sh): port 25 was checked, which is what this run is for, and
+# the workflow verify-production fails when that search stays silent (ADR 0046).
+# On failure it prints the report and exits 1,
 # and when PERMAILY_ALERT_CMD is set it runs it with the report on standard
 # input (on the instance, deploy/port25/alert.sh, which publishes to SNS).
 # The lock is released before the alert command runs, which never holds it,
@@ -110,7 +114,7 @@ run=$!
 set +m
 supervise "$run" "$limit" "$grace"
 case $? in
-  0) exit 0 ;;
+  0 | 3) exit 0 ;;
   124) alert "$(cat "$report")
 
 RESULT: the verification did not finish within $limit s and was stopped." ;;

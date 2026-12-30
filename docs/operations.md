@@ -280,6 +280,8 @@ PERMAILY_RELEASE=<tag> go test -tags production -run TestProductionMITM -v ./cmd
 
 The workflow `verify-production` runs `scripts/verify-production.sh` every half hour: the latest release's verifier against production, or the previous release's while the latest is not deployed. Its output is in each run's summary, public. A failed run is an incident: read which check failed and since when.
 
+One failure is not about production: `The Certificate Transparency search has answered no run in the last 6 hours`. Every other check passed, but Cert Spotter's API, which says whether someone else holds a certificate for the service's names, is down or refuses GitHub's runners (ADR 0046). Shorter silences are a warning on a run that passes. Ask it by hand from another network with `scripts/verify-production.sh`; if it answers nobody for a day, read <https://sslmate.com/account/ct_search_api>, whose paid plan has priority.
+
 Two things start it:
 
 - **EventBridge**, at minutes 7 and 37 (`deploy/tofu/verify.tf`, which also starts `sigstore-watch` once a day): a rule in the AWS account calls GitHub's API to start the workflow. It only says "run now"; the check runs on GitHub with the repository's code. These runs show as started by hand (`workflow_dispatch`), by the owner of the token.
