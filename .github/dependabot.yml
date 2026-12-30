@@ -7,6 +7,10 @@ updates:
     commit-message: { prefix: build }
     groups:
       go: { patterns: ["*"] }
+    ignore:
+      # It has commits and no versions: Dependabot asks for x/crypto's version
+      # and the update fails. The workflow root-certificates updates it.
+      - dependency-name: golang.org/x/crypto/x509roots/fallback
   - package-ecosystem: bun
     directories: [/, /web, /site]
     target-branch: develop
