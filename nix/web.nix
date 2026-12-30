@@ -47,8 +47,8 @@ let
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
     outputHash = {
-      x86_64-linux = "sha256-24KkoCYNIan8mSCBdJ/KFidQBboYaPQCdueXupdNb/s=";
-      aarch64-linux = "sha256-Dm7ZZTyB/8gWiHbpxUpuy9EM44RWuBkjGsKSNBK9VWo=";
+      x86_64-linux = "sha256-JifyL21JCJY0FEAfXOC0K2x8Y/M4B3QvT/Mcwo5fD8Y=";
+      aarch64-linux = "sha256-LKQGcP8sK0KktB3slBX0CZcZgsB9Ns8JXI18bqXrkyo=";
     }.${stdenv.hostPlatform.system};
   };
 in
