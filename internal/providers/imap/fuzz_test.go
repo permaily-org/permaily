@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +45,33 @@ type fixed struct {
 }
 
 func (f *fixed) Read(p []byte) (int, error) { return f.r.Read(p) }
+
+// watched keeps the input of an execution that hangs, with every goroutine's
+// stack, in $FUZZ_FAILURES (scripts/fuzz.sh), and returns what ends the watch.
+// Go stops a hung execution after ten seconds without saying where it was, and
+// when it was minimising it writes the input it started from, which may pass.
+func watched(args ...any) (stop func() bool) {
+	dir := os.Getenv("FUZZ_FAILURES")
+	if dir == "" {
+		return func() bool { return true }
+	}
+	return time.AfterFunc(5*time.Second, func() {
+		corpus := "go test fuzz v1\n"
+		for _, a := range args {
+			switch a := a.(type) {
+			case []byte:
+				corpus += fmt.Sprintf("[]byte(%q)\n", a)
+			default:
+				corpus += fmt.Sprintf("%T(%#v)\n", a, a)
+			}
+		}
+		stacks := make([]byte, 1<<20)
+		stacks = stacks[:runtime.Stack(stacks, true)]
+		name := filepath.Join(dir, fmt.Sprintf("hung-%d", os.Getpid()))
+		_ = os.WriteFile(name+".input", []byte(corpus), 0o600)
+		_ = os.WriteFile(name+".stacks", stacks, 0o600)
+	}).Stop
+}
 
 // FuzzScanner (T39): the preflight over any bytes, cut anywhere, under any
 // command: it never panics, and neither whether it refuses nor what it
@@ -97,6 +128,7 @@ func FuzzWire(f *testing.F) {
 		f.Add([]byte(seedAnswers[0] + s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
+		defer watched(data)()
 		conn := &fixed{recording: recording{done: make(chan struct{})}, r: bytes.NewReader(data)}
 		w := newWire(conn, time.Second)
 		for range 16 {
@@ -150,6 +182,7 @@ func FuzzList(f *testing.F) {
 	f.Add("* LIST () \".\" &-\r\n* LIST () NIL Flat\r\n* LIST () \"/\" {3}\r\na/b\r\n")
 	f.Add("* LIST () \"/\" &AGE-\r\n* LIST (\\All \\Trash) \"/\" \"x\\\\y\"\r\n")
 	f.Fuzz(func(t *testing.T, answer string) {
+		defer watched(answer)()
 		s := fuzzSession(t, func(tag, line string) string {
 			if strings.HasPrefix(line, "LIST") {
 				return answer + tag + " OK\r\n"
@@ -213,6 +246,7 @@ func FuzzFetch(f *testing.F) {
 	f.Add("* 1 FETCH (UID 15 BODY[] \"\")\r\n")
 	f.Add("* 1 FETCH (UID 15 BODY[] NIL)\r\n")
 	f.Fuzz(func(t *testing.T, answer string) {
+		defer watched(answer)()
 		s := fuzzSession(t, func(tag, line string) string {
 			switch {
 			case strings.HasPrefix(line, "EXAMINE"):
@@ -281,6 +315,7 @@ func FuzzSearch(f *testing.F) {
 	f.Add("* ESEARCH (TAG \"{tag}\") UID ALL 15:16 COUNT 2 COUNT 1\r\n", "")
 	f.Add("* ESEARCH (TAG \"{tag}\") UID ALL 15 MAX 17\r\n", "")
 	f.Fuzz(func(t *testing.T, answer, early string) {
+		defer watched(answer, early)()
 		var mu sync.Mutex
 		var sent string
 		s := fuzzSession(t, func(tag, line string) string {
