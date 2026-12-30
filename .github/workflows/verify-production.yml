@@ -5,6 +5,11 @@ name: verify-production
 # changed and changed back between two manual checks shows up here, or in the
 # history the enclave reports (ADR 0013). A failed run is an incident.
 #
+# One check asks a Certificate Transparency search that others run. When it does
+# not answer, the run passes with a warning if a run of the last hours got its
+# answer, and fails if none did (ADR 0046). The step "Certificate Transparency
+# answered" is the record of that: scripts/ct-answered.sh looks for it by name.
+#
 # GitHub starts scheduled runs only a few times a day, so an EventBridge rule
 # (deploy/tofu/verify.tf) starts this workflow at the same minutes through
 # workflow_dispatch. The schedule stays as a trigger the operator does not time.
@@ -22,6 +27,7 @@ on:
 permissions:
   contents: read
   attestations: read
+  actions: read # the steps of this workflow's earlier runs
 
 concurrency:
   group: verify-production
@@ -36,6 +42,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify production
+        id: verify
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -47,4 +54,16 @@ jobs:
             cat verify.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
+          case $status in
+            0) echo "ct=answered" >> "$GITHUB_OUTPUT" ;;
+            3) echo "ct=silent" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+      - name: Certificate Transparency answered
+        if: steps.verify.outputs.ct == 'answered'
+        run: echo "No certificate for the service's names has a key the enclave does not hold."
+      - name: Certificate Transparency did not answer, and did in the last hours
+        if: steps.verify.outputs.ct == 'silent'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ct-answered.sh
