@@ -92,10 +92,8 @@ async function run(next: Root[], flags: string[] = []) {
     writeFileSync(join(root, version, 'bundle', 'bundle.go'), bundle(roots as Root[]))
   }
   for (const f of flags) writeFileSync(join(root, f), '')
-  copyFileSync(
-    join(import.meta.dir, 'root-certificates.sh'),
-    join(repo, 'scripts/root-certificates.sh'),
-  )
+  for (const f of ['root-certificates.sh', 'nix-hashes.sh'])
+    copyFileSync(join(import.meta.dir, f), join(repo, 'scripts', f))
   writeFileSync(join(repo, 'go.mod'), `require (\n\t${MODULE} v1-old\n\tgolang.org/x/net v1\n)\n`)
   writeFileSync(join(repo, 'go.sum'), 'old\n')
   writeFileSync(join(repo, 'nix/go.nix'), `    vendorHash = "sha256-${'a'.repeat(43)}=";\n`)
