@@ -8,7 +8,7 @@
         "@astrojs/sitemap": "^3.7.8",
         "@astrojs/starlight": "^0.43.4",
         "@fontsource-variable/instrument-sans": "^6.0.0",
-        "@fontsource-variable/jetbrains-mono": "^6.0.0",
+        "@fontsource-variable/jetbrains-mono": "^6.0.1",
         "astro": "^7.5.3",
       },
       "devDependencies": {
@@ -142,7 +142,7 @@
 
     "@fontsource-variable/instrument-sans": ["@fontsource-variable/instrument-sans@6.0.0", "", {}, "sha512-UJWJYFz3JCywONO20dGkJZKIUUgQqQ0RmjMrI57pbz+YbujPUWU1bwyvLo+/mNy/e0Hi6H7qJwVdtkD0zrQn2A=="],
 
-    "@fontsource-variable/jetbrains-mono": ["@fontsource-variable/jetbrains-mono@6.0.0", "", {}, "sha512-AT+eaG6UbSPcSRfaavnNI7qQMYWUW8lZEOM88VXM5LnTjCyIcLEkQvq8SK2/tvMpSUnBB3m40Ac6WoqhVR4eXg=="],
+    "@fontsource-variable/jetbrains-mono": ["@fontsource-variable/jetbrains-mono@6.0.1", "", {}, "sha512-pEUszzkFWBr/FrxImOcZTdfCiTFD1iZZzgQUfz78UpTJdCBpvJvixxseHjzBzlwPRW31JtKlJ8xT7jCurnUqOg=="],
 
     "@img/colour": ["@img/colour@1.1.0", "", {}, "sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ=="],
 
