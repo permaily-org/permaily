@@ -77,6 +77,15 @@ func TestLoginAnswers(t *testing.T) {
 			}
 		})
 	}
+	// A greeting without capabilities: go-imap's client asks for them by
+	// itself, at once, and the permit is always there first.
+	for range 300 {
+		s, _, err := open(t, &scripted{greeting: "* OK hi\r\n", caps: "IMAP4rev1 AUTH=PLAIN"}, time.Second)
+		if err != nil {
+			t.Fatalf("a greeting without capabilities: %v", err)
+		}
+		s.kill()
+	}
 	// LOGIN without AUTH=PLAIN, and the capabilities asked after an OK
 	// that does not carry them.
 	h := &scripted{caps: "IMAP4rev1", answer: func(tag, line string) string {

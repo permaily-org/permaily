@@ -222,6 +222,14 @@ func (a *Adapter) connect(ctx context.Context, acct providers.IMAPAccount, b pro
 func (a *Adapter) start(ctx context.Context, conn net.Conn, h Host, acct providers.IMAPAccount, b providers.Budget) (*session, error) {
 	w := newWire(conn, a.timeout)
 	s := &session{a: a, host: h, w: w, budget: b}
+	// Charged before the client exists: when the greeting carries no
+	// capabilities, go-imap's client asks for them as soon as it reads it,
+	// from a goroutine of its own, and a permit given after the greeting may
+	// come too late.
+	if err := s.charge(ctx); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
 	s.c = imapclient.New(w, &imapclient.Options{})
 	stop := context.AfterFunc(ctx, func() { _ = w.fail(ctx.Err()) })
 	defer stop()
@@ -256,10 +264,7 @@ func (s *session) login(ctx context.Context, acct providers.IMAPAccount) error {
 	if s.c.State() != imap.ConnStateNotAuthenticated {
 		return providers.ErrUnavailable // PREAUTH: a session not this account's login made
 	}
-	if err := s.charge(ctx); err != nil {
-		return err
-	}
-	caps := s.c.Caps()
+	caps := s.c.Caps() // on the permit start charged
 	s.w.revoke()
 	if caps == nil {
 		return s.fault(ctx, nil)
