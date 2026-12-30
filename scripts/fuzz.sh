@@ -11,6 +11,15 @@
 # "context deadline exceeded" when a time limit ends mid-execution. The
 # seconds are one target's on a runner of develop (2026-11-15), to keep the
 # groups balanced when a target is added.
+#
+# When a target fails, the input the fuzzer wrote is printed and run once more
+# alone, for at most a minute. A target that hung may have hung on another one:
+# Go stops it without saying where, and while it was minimising an input it
+# writes the one it started from. So the targets of a network client keep the
+# input that hung and the stacks themselves (watched, in
+# internal/providers/imap/fuzz_test.go), and those are printed too.
+# Everything is left in FUZZ_FAILURES (a temporary directory by default), which
+# CI uploads.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -73,8 +82,37 @@ if [[ -n $want ]] && ! groups | grep -qx -- "$want"; then
   echo "fuzz.sh: no group named $want (groups: $(groups | tr '\n' ' '))" >&2
   exit 2
 fi
+failures=${FUZZ_FAILURES:-$(mktemp -d)}
+mkdir -p "$failures"
+FUZZ_FAILURES=$(cd "$failures" && pwd)
+export FUZZ_FAILURES
+
+# explain PKG TARGET: shows what is known of TARGET's failure.
+explain() {
+  local pkg=$1 target=$2 file
+  while read -r file; do
+    echo "== the input the fuzzer wrote, $file"
+    head -c 4000 "$file"
+    mkdir -p "$FUZZ_FAILURES/$(dirname "$file")"
+    cp "$file" "$FUZZ_FAILURES/$file"
+    echo "== $target with that input alone"
+    go test -run="^${target}\$/^$(basename "$file")\$" -timeout=60s "$pkg" || true
+  done < <(git ls-files --others -- "${pkg#./}/testdata/fuzz/$target")
+  for file in "$FUZZ_FAILURES"/hung-*.input; do
+    [[ -e $file ]] || continue
+    echo "== an input that hung"
+    head -c 4000 "$file"
+    echo "== and where"
+    head -c 20000 "${file%.input}.stacks"
+  done
+  echo "== kept in $FUZZ_FAILURES"
+}
+
 while read -r group pkg target execs _; do
   [[ -z $group || (-n $want && $group != "$want") ]] && continue
   echo "== $pkg $target ${execs}x"
-  go test -run='^$' -fuzz="^${target}\$" -fuzztime="${execs}x" "$pkg"
+  go test -run='^$' -fuzz="^${target}\$" -fuzztime="${execs}x" "$pkg" || {
+    explain "$pkg" "$target"
+    exit 1
+  }
 done <<<"$targets"

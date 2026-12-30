@@ -143,7 +143,7 @@
 | X7 | U2's IMAP twin: a refusal for the folder's own place marks its fold# | see U2 | see U2 | yes: `TestAnIMAPFolderJunkAtItsBodyReadOwesAnEnumeration`, `TestOldEpoch` |
 | X8 | A refusal for place whose mark is lost is judged again on resumption | yes (no mark needed, `placeMarked` true): `TestTwinX8GmailResumedUnitKeepsARefusalForPlace` | yes: `TestAResumedUnitJudgesARefusalAgain` (`runUnit`) | yes (`passed_over`): `TestTwinX8IMAPResumedUnitJudgesARefusalAgainOnlyWithoutItsMark` |
 
-Fuzz runs are bounded by a number of executions (`-fuzztime=<n>x`), not by time: with a time limit Go's fuzzer sometimes fails with `context deadline exceeded` when the limit ends in the middle of an execution, which broke CI without a real finding.
+Fuzz runs are bounded by a number of executions (`-fuzztime=<n>x`), not by time: with a time limit Go's fuzzer sometimes fails with `context deadline exceeded` when the limit ends in the middle of an execution, which broke CI without a real finding. When a target fails, `scripts/fuzz.sh` prints the input the fuzzer wrote and runs it once more alone, and CI keeps it in the run's `fuzz-failures-<group>` artifact. `hung or terminated unexpectedly` is a finding, not noise: read it before running the job again. If it says `while minimizing`, the input the fuzzer wrote is the one it started from and may pass; the targets that drive go-imap's client therefore keep the input that hung, with the stacks (`watched`), and those are printed and uploaded too. Commit the input that fails under the package's `testdata/fuzz/<target>` with the fix.
 
 ## Thresholds
 
