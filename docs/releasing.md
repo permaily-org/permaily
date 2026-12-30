@@ -37,5 +37,5 @@ The tag points at the built commit; there is no release commit. So `scripts/veri
 ## Depends on
 
 - Branch rulesets on `develop` and `main` (required checks, pull requests only; admins can bypass).
-- The `permaily-release` GitHub App (installed on this repository only; contents, workflows and pull requests write) is the only actor allowed to bypass the `develop` ruleset. `release.yml` uses it, through `RELEASE_APP_CLIENT_ID` (variable) and `RELEASE_APP_PRIVATE_KEY` (secret), to fast-forward `develop` to `main` after each release, so both branches point at the same commit.
+- The `permaily-release` GitHub App (installed on this repository only; contents, workflows and pull requests write) is the only actor allowed to bypass the `develop` ruleset. `release.yml` uses it, through `RELEASE_APP_CLIENT_ID` (variable) and `RELEASE_APP_PRIVATE_KEY` (secret), to fast-forward `develop` to `main` after each release, so both branches point at the same commit. `flake-lock`, `root-certificates`, `sigstore-watch` and `dependabot-hashes` use it too, with a token that can write contents (and pull requests, except the last), to push their branches so that CI starts. Its token can write to `develop`, so no job that holds one may run a pull request's code (ADR 0047).
 - Deploying a release is manual, and starts by building its image ([operations.md](operations.md)).

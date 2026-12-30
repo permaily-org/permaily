@@ -65,17 +65,7 @@ if git diff -U0 -- go.mod | grep '^[-+][^-+]' | grep -vF "$module "; then
   exit 1
 fi
 
-# Nix says the hash of the modules when the one it is given is wrong.
-fake=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-sed -i "s#vendorHash = \"[^\"]*\"#vendorHash = \"$fake\"#" nix/go.nix
-nix build .#permaily-verify --no-link >"$work/nix" 2>&1 || true
-hash=$(sed -nE 's/^ *got: +(sha256-[A-Za-z0-9+/]{43}=).*$/\1/p' "$work/nix")
-if [[ $(wc -l <<<"$hash") != 1 || -z $hash ]]; then
-  cat "$work/nix" >&2
-  echo "Nix did not say the hash of the Go modules" >&2
-  exit 1
-fi
-sed -i "s#$fake#$hash#" nix/go.nix
+scripts/nix-hashes.sh compute go
 
 {
   echo "Go published a newer list of the certificate authorities compiled into the enclave (\`$module\`, Mozilla's list), which decide whose certificates it accepts when it calls out. It goes from \`$from\` to \`$to\`, with the Nix hash of the Go modules."
